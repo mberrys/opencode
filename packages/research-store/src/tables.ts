@@ -63,11 +63,15 @@ export function openWriter(file: string, projectId: string, busyTimeoutMs: numbe
   const db = new Database(file, { create: true, strict: true })
   try {
     db.run(`PRAGMA busy_timeout = ${busyTimeoutMs}`)
+    // A connection that has read nothing yet does not know the record is already in WAL mode, and setting the mode
+    // then waits for the write lock: behind writers committing back to back, past the deadline. After a read it is a
+    // no-op, so the record is read first.
+    const existing = retry(() => hasMeta(db), deadline)
     // SQLite does not wait out a lock when switching the journal mode, so several processes opening a new record at
     // once retry it until the deadline.
     retry(() => db.run("PRAGMA journal_mode = WAL"), deadline)
     db.run("PRAGMA synchronous = FULL")
-    if (retry(() => hasMeta(db), deadline)) {
+    if (existing) {
       assertMatches(db, projectId)
       if (Number(meta(db, "schema_version")) !== SCHEMA_VERSION) retry(() => upgrade(db), deadline)
       return db
