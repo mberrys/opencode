@@ -71,7 +71,9 @@ export function openWriter(file: string, projectId: string, busyTimeoutMs: numbe
     // once retry it until the deadline.
     retry(() => db.run("PRAGMA journal_mode = WAL"), deadline)
     db.run("PRAGMA synchronous = FULL")
-    if (existing) {
+    // Processes opening a new record at once find it empty; one creates it, and the rest find its schema with a read
+    // instead of queueing for the write lock behind its first commits.
+    if (existing || retry(() => hasMeta(db), deadline)) {
       assertMatches(db, projectId)
       if (Number(meta(db, "schema_version")) !== SCHEMA_VERSION) retry(() => upgrade(db), deadline)
       return db
