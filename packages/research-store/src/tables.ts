@@ -56,13 +56,18 @@ const SCHEMA = [
 /**
  * Opens the one connection a writing process uses, creating the record when it is new. An existing record is checked
  * with a read, so opening never queues behind a long commit; a new one creates its schema inside an immediate
- * transaction, so processes opening it at once agree on one schema.
+ * transaction, so processes opening it at once agree on one schema. Opening waits for locks in its own short steps, as
+ * `immediate` does, not in SQLite's backoff; the connection gets its busy timeout once it is open.
  */
 export function openWriter(file: string, projectId: string, busyTimeoutMs: number) {
   const deadline = Date.now() + busyTimeoutMs
   const db = new Database(file, { create: true, strict: true })
-  try {
+  const ready = () => {
     db.run(`PRAGMA busy_timeout = ${busyTimeoutMs}`)
+    return db
+  }
+  try {
+    db.run("PRAGMA busy_timeout = 0")
     // A connection that has read nothing yet does not know the record is already in WAL mode, and setting the mode
     // then waits for the write lock: behind writers committing back to back, past the deadline. After a read it is a
     // no-op, so the record is read first.
@@ -74,9 +79,10 @@ export function openWriter(file: string, projectId: string, busyTimeoutMs: numbe
     // Processes opening a new record at once find it empty; one creates it, and the rest find its schema with a read
     // instead of queueing for the write lock behind its first commits.
     if (existing || retry(() => hasMeta(db), deadline)) {
-      assertMatches(db, projectId)
-      if (Number(meta(db, "schema_version")) !== SCHEMA_VERSION) retry(() => upgrade(db), deadline)
-      return db
+      retry(() => assertMatches(db, projectId), deadline)
+      const version = retry(() => Number(meta(db, "schema_version")), deadline)
+      if (version !== SCHEMA_VERSION) retry(() => upgrade(db), deadline)
+      return ready()
     }
     retry(
       () =>
@@ -94,7 +100,7 @@ export function openWriter(file: string, projectId: string, busyTimeoutMs: numbe
           .immediate(),
       deadline,
     )
-    return db
+    return ready()
   } catch (error) {
     db.close()
     throw notARecord(error, file)
@@ -162,7 +168,7 @@ function retry<T>(run: () => T, deadline: number): T {
       if (!isBusy(error)) throw error
       if (Date.now() >= deadline)
         throw new StoreError("writer-busy", "another process held the record past the busy timeout")
-      Bun.sleepSync(5)
+      Bun.sleepSync(1 + Math.random() * 4)
     }
   }
 }
