@@ -39,7 +39,7 @@ Migrating on open or on the next write was rejected: either would rewrite thousa
 2. Every blob the revisions need (`ResearchRecord.blobs`) must be admitted and intact; every fragment's quote must equal its stored text. Hashing happens here, before the write lock.
 3. Under `BEGIN IMMEDIATE`: revisions already committed together return their commit with `replayed: true`, whatever key the retry carries, in any order and even if only some are resent; new revisions under a key already used are refused with `idempotency-conflict`, naming the commit the key made. Then `Graph.make` over the whole record plus the new revisions enforces every contract rule, and the rows are written, with a row for each small blob the handle holds and the commit needs. Another writer may have committed the same bytes meanwhile; its row is kept.
 
-A refusal writes nothing and takes no sequence number. Concurrent writers, in one process or several, queue on SQLite's lock; one held past the busy timeout is refused with `writer-busy`.
+A refusal writes nothing and takes no sequence number. Concurrent writers, in one process or several, wait for SQLite's write lock; one held past the busy timeout is refused with `writer-busy`. The store waits itself, trying `BEGIN IMMEDIATE` every 1 to 5 ms, rather than through SQLite's busy handler. That handler backs off to 100 ms sleeps, so with writers committing back to back the writer that had waited longest looked least often and lost the lock to each new arrival. Opening waits the same way, and reads the record before setting its journal mode, which otherwise waits for the write lock.
 
 Each commit's digest is chained:
 
@@ -103,4 +103,4 @@ A step that cannot be rechecked is `unverifiable`, never a pass: `ok` needs at l
 
 - Garbage collection of unreferenced blobs, and change notices for a UI.
 - How skill files stay reachable: a skill pin digests a file map that no revision names.
-- Scale: each commit rebuilds the graph over the whole record, O(N); `busy_timeout` blocks the caller's thread while it waits. The 1.5 gate measures both.
+- Scale: each commit rebuilds the graph over the whole record, O(N); waiting for the lock blocks the caller's thread. The 1.5 gate measures both.
