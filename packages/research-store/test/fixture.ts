@@ -160,7 +160,8 @@ export function storedBytes(directory: string, digest: string) {
 
 /** Replaces a stored blob's bytes where it is, row or file, as damage from outside the store would. */
 export function overwriteBlob(directory: string, digest: string, bytes: Uint8Array) {
-  if (storedAs(directory, digest) === "file") return fs.writeFileSync(Layout.blobPath(Layout.of(directory), digest), bytes)
+  if (storedAs(directory, digest) === "file")
+    return fs.writeFileSync(Layout.blobPath(Layout.of(directory), digest), bytes)
   raw(directory, (db) => db.query("UPDATE blobs SET bytes = ? WHERE digest = ?").run(bytes, digest))
 }
 

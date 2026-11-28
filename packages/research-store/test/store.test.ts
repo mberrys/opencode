@@ -447,9 +447,7 @@ describe("a handle that is behind", () => {
     const first = a.graph().entries[0]
     b.graph()
     const kept = b.graph().entries[0]
-    Array.from({ length: 6 }, (_, index) =>
-      (index % 2 === 0 ? b : a).commit({ revisions: claims(`turn-${index}`, 2) }),
-    )
+    Array.from({ length: 6 }, (_, index) => (index % 2 === 0 ? b : a).commit({ revisions: claims(`turn-${index}`, 2) }))
     // A handle that read the whole record again would hold newly parsed revisions, not the ones it parsed first.
     expect(a.graph().entries[0]).toBe(first)
     expect(b.graph().entries[0]).toBe(kept)

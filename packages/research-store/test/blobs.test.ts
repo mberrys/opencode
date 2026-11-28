@@ -226,7 +226,9 @@ describe("reading", () => {
 
   test("refuses a missing blob", () => {
     const where = layout()
-    expect(refusal(() => Blobs.read(Blobs.noRows, where, Canonical.blobDigest(bytes("never stored")))).code).toBe("blob-missing")
+    expect(refusal(() => Blobs.read(Blobs.noRows, where, Canonical.blobDigest(bytes("never stored")))).code).toBe(
+      "blob-missing",
+    )
   })
 })
 

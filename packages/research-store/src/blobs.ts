@@ -101,12 +101,7 @@ export function admit(layout: Layout.Layout, bytes: Uint8Array, ops: Ops = defau
  * until a commit that needs them writes their row in its own transaction, so a refused or rolled-back commit leaves
  * no row behind. Bytes already stored, as a row or as an older record's file, are checked and reused.
  */
-export function hold(
-  held: Map<string, Uint8Array>,
-  found: Rows,
-  layout: Layout.Layout,
-  bytes: Uint8Array,
-): Admitted {
+export function hold(held: Map<string, Uint8Array>, found: Rows, layout: Layout.Layout, bytes: Uint8Array): Admitted {
   const digest = Canonical.blobDigest(bytes)
   if (held.has(digest)) return { digest, existed: true }
   const stored = load(found, layout, digest)
@@ -162,7 +157,11 @@ export function read(found: Rows, layout: Layout.Layout, digest: string) {
 }
 
 /** The bytes of a stored blob, row or file, checked against its digest in the one read, or why they cannot be had. */
-export function load(found: Rows, layout: Layout.Layout, digest: Canonical.Digest): Uint8Array | Exclude<Check, "valid"> {
+export function load(
+  found: Rows,
+  layout: Layout.Layout,
+  digest: Canonical.Digest,
+): Uint8Array | Exclude<Check, "valid"> {
   const bytes = found(digest) ?? readFile(Layout.blobPath(layout, digest))
   if (typeof bytes === "string") return bytes
   return Canonical.blobDigest(bytes) === digest ? bytes : "corrupt"
