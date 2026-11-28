@@ -4,7 +4,9 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import { StoreError, codeOf } from "./error.js"
 
-export const SCHEMA_VERSION = 1
+/** Schema 2 added the `blobs` table. A schema 1 record still opens: a writer adds the table, a reader reads its files. */
+export const SCHEMA_VERSION = 2
+const READABLE = [1, SCHEMA_VERSION]
 
 export interface CommitRow {
   readonly seq: number
@@ -15,10 +17,14 @@ export interface CommitRow {
   readonly revisions: string
 }
 
+// A rowid table: rows of up to 100 KB spill onto overflow pages, which a WITHOUT ROWID table handles badly.
+const BLOBS = "CREATE TABLE blobs (digest TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT"
+
 /**
  * `commits` is the chain: each row's digest covers its sequence, the previous digest, its idempotency key and the
  * digest of its ordered revision ids. `revisions` holds each revision's canonical JSON. `blob_refs` is an index derived
- * from the revisions, which verify recomputes; it is not chained.
+ * from the revisions, which verify recomputes; it is not chained. `blobs` holds the bytes of each blob small enough to be
+ * a row (`Blobs.INLINE_MAX_BYTES`) under its digest; larger blobs are files.
  */
 const SCHEMA = [
   "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
@@ -44,6 +50,7 @@ const SCHEMA = [
     seq INTEGER NOT NULL,
     PRIMARY KEY (digest, seq)
   ) STRICT`,
+  BLOBS,
 ]
 
 /**
@@ -62,6 +69,7 @@ export function openWriter(file: string, projectId: string, busyTimeoutMs: numbe
     db.run("PRAGMA synchronous = FULL")
     if (retry(() => hasMeta(db), deadline)) {
       assertMatches(db, projectId)
+      if (Number(meta(db, "schema_version")) !== SCHEMA_VERSION) retry(() => upgrade(db), deadline)
       return db
     }
     retry(
@@ -136,6 +144,18 @@ function retry<T>(run: () => T, deadline: number): T {
   }
 }
 
+/**
+ * Adds the `blobs` table to a schema 1 record. Its blobs stay files where they are; nothing is moved. Once upgraded,
+ * a build that reads only schema 1 refuses the record instead of reporting its rows as missing files.
+ */
+function upgrade(db: Database) {
+  db.transaction(() => {
+    if (Number(meta(db, "schema_version")) === SCHEMA_VERSION) return
+    db.run(BLOBS)
+    db.query("UPDATE meta SET value = ? WHERE key = 'schema_version'").run(String(SCHEMA_VERSION))
+  }).immediate()
+}
+
 function isBusy(error: unknown) {
   const code = codeOf(error)
   return code.startsWith("SQLITE_BUSY") || code.startsWith("SQLITE_LOCKED")
@@ -159,6 +179,9 @@ function assertMatches(db: Database, projectId: string) {
 
 function assertSchema(db: Database) {
   const version = Number(meta(db, "schema_version"))
-  if (version !== SCHEMA_VERSION)
-    throw new StoreError("unsupported-schema", `the record has schema ${version}; this build reads ${SCHEMA_VERSION}`)
+  if (!READABLE.includes(version))
+    throw new StoreError(
+      "unsupported-schema",
+      `the record has schema ${version}; this build reads ${READABLE.join(" and ")}`,
+    )
 }

@@ -1,8 +1,10 @@
+import { Database } from "bun:sqlite"
 import { Canonical, ResearchRecord } from "@opencode/research-record"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { Layout } from "../src/layout.js"
 import { Store } from "../src/store.js"
 
 export const PROJECT = "project-1"
@@ -131,9 +133,77 @@ export function refusal(run: () => unknown) {
   throw new Error("expected a refusal")
 }
 
-/** A paper named `name`: 32 bytes derived from the name, and the source and copy that record it. */
-export function paper(name: string) {
-  const bytes = new Uint8Array(createHash("sha256").update(name).digest())
+/** A paper named `name`: `size` bytes derived from the name (32 by default), and the source and copy that record it. */
+export function paper(name: string, size = 32) {
+  const bytes = derived(name, size)
   const { source, copy } = acquired(name, bytes)
   return { bytes, revisions: [source, copy] }
+}
+
+/** `size` bytes derived from `name`, different for every name. */
+export function derived(name: string, size: number) {
+  const seed = createHash("sha256").update(name).digest()
+  return new Uint8Array(size).map((_, index) => seed[index % seed.length] ^ (index >> 5))
+}
+
+/** Where a stored blob is: a row of `record.db`, a file, or nowhere. */
+export function storedAs(directory: string, digest: string) {
+  const layout = Layout.of(directory)
+  if (row(directory, digest) !== undefined) return "row"
+  return fs.existsSync(Layout.blobPath(layout, digest)) ? "file" : "none"
+}
+
+/** A stored blob's bytes as they are on disk, row or file, without the store's checks. */
+export function storedBytes(directory: string, digest: string) {
+  return row(directory, digest) ?? new Uint8Array(fs.readFileSync(Layout.blobPath(Layout.of(directory), digest)))
+}
+
+/** Replaces a stored blob's bytes where it is, row or file, as damage from outside the store would. */
+export function overwriteBlob(directory: string, digest: string, bytes: Uint8Array) {
+  if (storedAs(directory, digest) === "file") return fs.writeFileSync(Layout.blobPath(Layout.of(directory), digest), bytes)
+  raw(directory, (db) => db.query("UPDATE blobs SET bytes = ? WHERE digest = ?").run(bytes, digest))
+}
+
+/** Deletes a stored blob, row or file. */
+export function removeBlob(directory: string, digest: string) {
+  if (storedAs(directory, digest) === "file") return fs.rmSync(Layout.blobPath(Layout.of(directory), digest))
+  raw(directory, (db) => db.query("DELETE FROM blobs WHERE digest = ?").run(digest))
+}
+
+/**
+ * Rewrites a record as a build before inline blobs left it (schema 1): every row becomes its file under
+ * `blobs/sha256/ab/cd/`, and the `blobs` table is dropped. Schema 1 differs from schema 2 only by that table.
+ */
+export function toFileLayout(directory: string) {
+  const layout = Layout.of(directory)
+  raw(directory, (db) => {
+    db.query<{ digest: string; bytes: Uint8Array }, []>("SELECT digest, bytes FROM blobs")
+      .all()
+      .forEach((stored) => {
+        const file = Layout.blobPath(layout, stored.digest)
+        fs.mkdirSync(path.dirname(file), { recursive: true })
+        fs.writeFileSync(file, stored.bytes)
+      })
+    db.run("DROP TABLE blobs")
+    db.run("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+  })
+}
+
+function row(directory: string, digest: string) {
+  const db = new Database(Layout.of(directory).database, { readonly: true })
+  try {
+    if (db.query("SELECT 1 FROM sqlite_master WHERE name = 'blobs'").get() === null) return undefined
+    return db.query<{ bytes: Uint8Array }, [string]>("SELECT bytes FROM blobs WHERE digest = ?").get(digest)?.bytes
+  } finally {
+    db.close()
+  }
+}
+
+function raw(directory: string, statements: (db: Database) => void) {
+  const db = new Database(Layout.of(directory).database)
+  try {
+    statements(db)
+  } finally {
+    db.close()
+  }
 }

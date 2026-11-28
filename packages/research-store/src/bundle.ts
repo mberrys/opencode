@@ -4,12 +4,14 @@ import type { Database } from "bun:sqlite"
 import fs from "node:fs"
 import path from "node:path"
 import { Canonical } from "@opencode/research-record"
+import { Blobs } from "./blobs.js"
 import { StoreError } from "./error.js"
 import { Layout } from "./layout.js"
 import { Tables } from "./tables.js"
 import { Verify } from "./verify.js"
 
-export const FORMAT = "research-bundle@1"
+/** `@2` packs small blobs into `packed.bin`; `verify.mjs` still reads `@1` bundles, whose blobs are all files. */
+export const FORMAT = "research-bundle@2"
 
 /** What `export` wrote. `verified` is the store's own verify of the record it exported. */
 export interface Exported {
@@ -29,8 +31,9 @@ Check it with Node alone, with no OpenCode, SQLite, model or dependencies:
 
 log.jsonl holds one commit per line. Each commit names the commit before it by digest, back to a genesis bound to the
 project, and lists its revisions in full. Each revision's id is the digest of its content.
-blobs/ holds every file the revisions cite, named by the SHA-256 of its bytes. A fragment quotes a byte range of one of
-those files, and verify.mjs checks the quote against the bytes.
+Every file the revisions cite is named by the SHA-256 of its bytes. Files over 102,400 bytes are in blobs/, by name;
+smaller ones are packed end to end in packed.bin, and packed.json gives each one's offset and length there. A fragment
+quotes a byte range of one of those files, and verify.mjs checks the quote against the bytes.
 manifest.json names the head commit. A reader who pins its digest can tell if commits were later removed.
 `
 
@@ -59,12 +62,26 @@ export function write(db: Database, layout: Layout.Layout, projectId: string, di
   )
   fs.writeFileSync(path.join(directory, "log.jsonl"), lines.map((line) => `${line}\n`).join(""))
   const digests = db.query<{ digest: string }, []>("SELECT DISTINCT digest FROM blob_refs ORDER BY digest").all()
+  const rows = Blobs.rows(db)
+  // Small blobs, rows or an older record's files, are packed into one file, so a copied bundle is not thousands of
+  // files either. Larger ones are copied as files.
+  const packed: { hex: string; bytes: Uint8Array }[] = []
   const copied = digests.filter((row) => {
+    const hex = row.digest.slice("sha256:".length)
     const from = Layout.blobPath(layout, row.digest)
+    const bytes = rows(row.digest) ?? small(from)
+    if (bytes !== undefined) return packed.push({ hex, bytes })
     if (!fs.existsSync(from)) return false
-    fs.copyFileSync(from, path.join(directory, "blobs", row.digest.slice("sha256:".length)))
+    fs.copyFileSync(from, path.join(directory, "blobs", hex))
     return true
   })
+  const index: Record<string, readonly [number, number]> = {}
+  packed.reduce((offset, item) => {
+    index[item.hex] = [offset, item.bytes.length]
+    return offset + item.bytes.length
+  }, 0)
+  fs.writeFileSync(path.join(directory, "packed.bin"), Buffer.concat(packed.map((item) => item.bytes)))
+  fs.writeFileSync(path.join(directory, "packed.json"), `${JSON.stringify(index)}\n`)
   fs.copyFileSync(new URL("./bundle/verify.mjs", import.meta.url), path.join(directory, "verify.mjs"))
   fs.writeFileSync(path.join(directory, "README.txt"), README)
   const last = commits.at(-1)
@@ -80,6 +97,13 @@ export function write(db: Database, layout: Layout.Layout, projectId: string, di
     blobs: copied.length,
     verified: Verify.run(db, layout, projectId),
   }
+}
+
+/** An older record's small blob file, read for packing; `undefined` for a larger one, a directory or no file. */
+function small(file: string) {
+  const stat = fs.statSync(file, { throwIfNoEntry: false })
+  if (stat === undefined || !stat.isFile() || stat.size > Blobs.INLINE_MAX_BYTES) return undefined
+  return new Uint8Array(fs.readFileSync(file))
 }
 
 /** The stored revisions in the order the commit lists them; any it does not list follow, so nothing is dropped. */

@@ -68,7 +68,11 @@ export interface Reader {
 export interface Store extends Reader {
   /** The pids of dead processes whose staged files were swept when the record was opened. */
   readonly swept: readonly number[]
-  /** Stores bytes under their digest. Identical bytes are stored once. */
+  /**
+   * Stores bytes under their digest. Identical bytes are stored once. Bytes of `Blobs.INLINE_MAX_BYTES` or fewer are
+   * kept by this handle until one of its commits needs them and writes them into `record.db` in the same transaction;
+   * another handle cannot commit them, and bytes no commit needed are gone when the handle closes.
+   */
   admit(bytes: Uint8Array): Blobs.Admitted
   commit(request: CommitRequest): Committed
 }
@@ -91,16 +95,20 @@ export function open(directory: string, options: Options): Store {
   const swept = Blobs.sweep(layout)
   const db = Tables.openWriter(layout.database, options.projectId, options.busyTimeoutMs ?? BUSY_TIMEOUT_MS)
   const opened = read(db, layout, options.projectId)
+  // Small blobs admitted and not yet committed, by digest.
+  const held = new Map<string, Uint8Array>()
   return {
     ...opened.reader,
     swept,
     admit: (bytes) => {
       opened.assertOpen()
-      return Blobs.admit(layout, bytes)
+      if (!(bytes instanceof Uint8Array)) throw new StoreError("invalid-argument", "a blob is bytes")
+      if (!Blobs.inline(bytes)) return Blobs.admit(layout, bytes)
+      return Blobs.hold(held, Blobs.rows(db), layout, bytes)
     },
     commit: (request) => {
       opened.assertOpen()
-      return commit(db, layout, opened.cache, options.projectId, request)
+      return commit(db, layout, opened.cache, held, options.projectId, request)
     },
   }
 }
@@ -161,7 +169,7 @@ function read(db: Database, layout: Layout.Layout, projectId: string) {
       if (!Canonical.isDigest(digest)) throw new StoreError("invalid-argument", "a blob is read by its sha256 digest")
       if (db.query("SELECT 1 FROM blob_refs WHERE digest = ? LIMIT 1").get(digest) === null)
         throw new StoreError("blob-unreferenced", `no commit references the blob ${digest}`)
-      return Blobs.read(layout, digest)
+      return Blobs.read(Blobs.rows(db), layout, digest)
     },
     copiesOf: (digest) => {
       const graph = current()
@@ -194,6 +202,7 @@ function commit(
   db: Database,
   layout: Layout.Layout,
   cache: Cache,
+  held: Map<string, Uint8Array>,
   projectId: string,
   request: CommitRequest,
 ): Committed {
@@ -210,18 +219,24 @@ function commit(
   const digestOfRequest = Chain.request(ids)
   const required = [...new Set(revisions.flatMap(ResearchRecord.blobs))].toSorted() as Canonical.Digest[]
   // Hashing happens before the write lock, so a large file never holds it. Nothing deletes blobs, so inside the
-  // lock it is enough that each is still there. A quoted text is read once, and that read is its check.
+  // lock it is enough that each is still there. A quoted text is read once, and that read is its check. Bytes this
+  // handle holds were hashed when they were admitted.
   const quoted = new Set(
     revisions.flatMap((revision) => (revision.kind === "fragment" ? [revision.body.representationDigest] : [])),
   )
+  const blobRows = Blobs.rows(db)
   const texts = new Map<string, Uint8Array>(
-    required.filter((digest) => quoted.has(digest)).map((digest) => [digest, Blobs.read(layout, digest)] as const),
+    required
+      .filter((digest) => quoted.has(digest))
+      .map((digest) => [digest, held.get(digest) ?? Blobs.read(blobRows, layout, digest)] as const),
   )
   const sizes = new Map<string, number>(
     required
       .filter((digest) => !quoted.has(digest))
       .map((digest) => {
-        const found = Blobs.measure(Layout.blobPath(layout, digest), digest)
+        const bytes = held.get(digest)
+        if (bytes !== undefined) return [digest, bytes.length] as const
+        const found = Blobs.measureStored(blobRows, layout, digest)
         if (found.check === "missing") throw new StoreError("blob-missing", `the blob ${digest} has not been admitted`)
         if (found.check === "corrupt")
           throw new StoreError("blob-corrupt", `the blob ${digest} does not match its digest`)
@@ -256,8 +271,14 @@ function commit(
         const current = refresh(db, projectId, cache)
         const head = current.head
         const seq = (head?.seq ?? 0) + 1
+        // Held bytes are written here, in the commit's own transaction, so a refused or rolled-back commit leaves no
+        // row. Another writer may have committed the same bytes meanwhile, and its row is kept.
+        const insertBlob = db.query("INSERT INTO blobs(digest, bytes) VALUES (?, ?) ON CONFLICT(digest) DO NOTHING")
+        const hasRow = db.query<{ found: number }, [string]>("SELECT 1 AS found FROM blobs WHERE digest = ?")
         required.forEach((digest) => {
-          if (!fs.existsSync(Layout.blobPath(layout, digest)))
+          const bytes = held.get(digest)
+          if (bytes !== undefined) return void insertBlob.run(digest, bytes)
+          if (hasRow.get(digest) === null && !fs.existsSync(Layout.blobPath(layout, digest)))
             throw new StoreError("blob-missing", `the blob ${digest} disappeared before the commit`)
         })
         const added = revisions.map((revision) => ({ seq, revision }))
@@ -286,6 +307,8 @@ function commit(
       .immediate(),
   )
   Failpoint.hit("afterDbCommit")
+  // The bytes are stored now, by this commit or by the earlier one a replay found. A refusal keeps them for a retry.
+  required.forEach((digest) => held.delete(digest))
   // The cache moves only once the commit is durable.
   if (outcome.graph !== undefined) {
     cache.head = { seq: outcome.committed.seq, digest: outcome.committed.digest }
