@@ -93,7 +93,8 @@ export function open(directory: string, options: Options): Store {
   const layout = Layout.of(directory)
   fs.mkdirSync(layout.root, { recursive: true })
   const swept = Blobs.sweep(layout)
-  const db = Tables.openWriter(layout.database, options.projectId, options.busyTimeoutMs ?? BUSY_TIMEOUT_MS)
+  const busyTimeoutMs = options.busyTimeoutMs ?? BUSY_TIMEOUT_MS
+  const db = Tables.openWriter(layout.database, options.projectId, busyTimeoutMs)
   const opened = read(db, layout, options.projectId)
   // Small blobs admitted and not yet committed, by digest.
   const held = new Map<string, Uint8Array>()
@@ -108,7 +109,7 @@ export function open(directory: string, options: Options): Store {
     },
     commit: (request) => {
       opened.assertOpen()
-      return commit(db, layout, opened.cache, held, options.projectId, request)
+      return commit(db, layout, opened.cache, held, options.projectId, busyTimeoutMs, request)
     },
   }
 }
@@ -204,6 +205,7 @@ function commit(
   cache: Cache,
   held: Map<string, Uint8Array>,
   projectId: string,
+  busyTimeoutMs: number,
   request: CommitRequest,
 ): Committed {
   const key = parseKey(request.key)
@@ -263,49 +265,45 @@ function commit(
   const listed = Canonical.json(ids)
   catchUp(db, projectId, cache)
 
-  const outcome = Tables.busy(() =>
-    db
-      .transaction((): { committed: Committed; graph?: Graph.Graph } => {
-        const replay = replayOf(db, key, ids, refs)
-        if (replay !== undefined) return { committed: replay }
-        const current = refresh(db, projectId, cache)
-        const head = current.head
-        const seq = (head?.seq ?? 0) + 1
-        // Held bytes are written here, in the commit's own transaction, so a refused or rolled-back commit leaves no
-        // row. Another writer may have committed the same bytes meanwhile, and its row is kept.
-        const insertBlob = db.query("INSERT INTO blobs(digest, bytes) VALUES (?, ?) ON CONFLICT(digest) DO NOTHING")
-        const hasRow = db.query<{ found: number }, [string]>("SELECT 1 AS found FROM blobs WHERE digest = ?")
-        required.forEach((digest) => {
-          const bytes = held.get(digest)
-          if (bytes !== undefined) return void insertBlob.run(digest, bytes)
-          if (hasRow.get(digest) === null && !fs.existsSync(Layout.blobPath(layout, digest)))
-            throw new StoreError("blob-missing", `the blob ${digest} disappeared before the commit`)
-        })
-        const added = revisions.map((revision) => ({ seq, revision }))
-        const next = Graph.extend(current.graph, added)
-        const insertRevision = db.query(
-          "INSERT INTO revisions(revision_id, seq, object_id, kind, json) VALUES (?, ?, ?, ?, ?)",
-        )
-        revisions.forEach((revision, index) =>
-          insertRevision.run(revision.revisionId, seq, revision.objectId, revision.kind, rows[index]),
-        )
-        const insertRef = db.query("INSERT INTO blob_refs(digest, seq) VALUES (?, ?)")
-        required.forEach((digest) => insertRef.run(digest, seq))
-        const prev = head?.digest ?? Chain.genesis(projectId)
-        const digest = Chain.digest({ seq, prev, key, request: digestOfRequest })
-        db.query("INSERT INTO commits(seq, prev, digest, key, request, revisions) VALUES (?, ?, ?, ?, ?, ?)").run(
-          seq,
-          prev,
-          digest,
-          key,
-          digestOfRequest,
-          listed,
-        )
-        Failpoint.hit("beforeDbCommit")
-        return { committed: { seq, digest, revisions: refs, replayed: false }, graph: next }
-      })
-      .immediate(),
-  )
+  const outcome = Tables.immediate(db, busyTimeoutMs, (): { committed: Committed; graph?: Graph.Graph } => {
+    const replay = replayOf(db, key, ids, refs)
+    if (replay !== undefined) return { committed: replay }
+    const current = refresh(db, projectId, cache)
+    const head = current.head
+    const seq = (head?.seq ?? 0) + 1
+    // Held bytes are written here, in the commit's own transaction, so a refused or rolled-back commit leaves no
+    // row. Another writer may have committed the same bytes meanwhile, and its row is kept.
+    const insertBlob = db.query("INSERT INTO blobs(digest, bytes) VALUES (?, ?) ON CONFLICT(digest) DO NOTHING")
+    const hasRow = db.query<{ found: number }, [string]>("SELECT 1 AS found FROM blobs WHERE digest = ?")
+    required.forEach((digest) => {
+      const bytes = held.get(digest)
+      if (bytes !== undefined) return void insertBlob.run(digest, bytes)
+      if (hasRow.get(digest) === null && !fs.existsSync(Layout.blobPath(layout, digest)))
+        throw new StoreError("blob-missing", `the blob ${digest} disappeared before the commit`)
+    })
+    const added = revisions.map((revision) => ({ seq, revision }))
+    const next = Graph.extend(current.graph, added)
+    const insertRevision = db.query(
+      "INSERT INTO revisions(revision_id, seq, object_id, kind, json) VALUES (?, ?, ?, ?, ?)",
+    )
+    revisions.forEach((revision, index) =>
+      insertRevision.run(revision.revisionId, seq, revision.objectId, revision.kind, rows[index]),
+    )
+    const insertRef = db.query("INSERT INTO blob_refs(digest, seq) VALUES (?, ?)")
+    required.forEach((digest) => insertRef.run(digest, seq))
+    const prev = head?.digest ?? Chain.genesis(projectId)
+    const digest = Chain.digest({ seq, prev, key, request: digestOfRequest })
+    db.query("INSERT INTO commits(seq, prev, digest, key, request, revisions) VALUES (?, ?, ?, ?, ?, ?)").run(
+      seq,
+      prev,
+      digest,
+      key,
+      digestOfRequest,
+      listed,
+    )
+    Failpoint.hit("beforeDbCommit")
+    return { committed: { seq, digest, revisions: refs, replayed: false }, graph: next }
+  })
   Failpoint.hit("afterDbCommit")
   // The bytes are stored now, by this commit or by the earlier one a replay found. A refusal keeps them for a retry.
   required.forEach((digest) => held.delete(digest))

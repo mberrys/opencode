@@ -126,13 +126,30 @@ export function meta(db: Database, key: string) {
   return row?.value
 }
 
-/** Runs `run`, turning SQLite's lock timeout into a typed refusal. */
-export function busy<T>(run: () => T): T {
+/**
+ * Runs `run` in an immediate transaction, waiting up to `busyTimeoutMs` for the write lock, and refuses with
+ * `writer-busy` after that. The store waits itself rather than through SQLite's busy handler, which backs off to
+ * 100 ms sleeps: with writers committing back to back the lock is nearly always held, and the writer that has waited
+ * longest would look least often and lose it to each new arrival. Here every waiter looks every few milliseconds. Only
+ * a transaction refused at `BEGIN`, before it wrote anything, is tried again.
+ */
+export function immediate<T>(db: Database, busyTimeoutMs: number, run: () => T): T {
+  const deadline = Date.now() + busyTimeoutMs
+  db.run("PRAGMA busy_timeout = 0")
   try {
-    return run()
-  } catch (error) {
-    if (isBusy(error)) throw new StoreError("writer-busy", "another writer held the record past the busy timeout")
-    throw error
+    for (;;) {
+      try {
+        return db.transaction(run).immediate()
+      } catch (error) {
+        if (!isBusy(error)) throw error
+        if (Date.now() >= deadline)
+          throw new StoreError("writer-busy", "another writer held the record past the busy timeout")
+        // Jittered, so waiters that woke together do not keep colliding.
+        Bun.sleepSync(1 + Math.random() * 4)
+      }
+    }
+  } finally {
+    db.run(`PRAGMA busy_timeout = ${busyTimeoutMs}`)
   }
 }
 
