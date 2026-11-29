@@ -9,7 +9,9 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-export const BUNDLE = "research-bundle@1"
+export const BUNDLE = "research-bundle@2"
+// `@1` holds every file in blobs/; `@2` packs the small ones into packed.bin, indexed by packed.json.
+export const BUNDLES = ["research-bundle@1", BUNDLE]
 export const CHAIN = "research-commit@1"
 export const PREIMAGE_FIELDS = ["projectId", "kind", "schema", "objectId", "parent", "author", "context", "body"]
 
@@ -152,7 +154,7 @@ export function verifyBundle(directory) {
   const problems = []
   const report = (problem) => problems.push(problem)
   const manifest = readJson(path.join(directory, "manifest.json"))
-  if (manifest?.format !== BUNDLE || typeof manifest.projectId !== "string") {
+  if (!BUNDLES.includes(manifest?.format) || typeof manifest.projectId !== "string") {
     report({ reason: "manifest-invalid", message: `manifest.json is not a ${BUNDLE} manifest` })
     return { ok: false, headSeq: 0, headDigest: undefined, problems }
   }
@@ -200,15 +202,21 @@ function checkCommit(commit, previous, report) {
   if (safeDigest(link) !== commit.digest) report({ reason: "digest-mismatch", ...at })
 }
 
-/** Hashes each needed file once and keeps the quoted texts. */
+/**
+ * Hashes each needed file once and keeps the quoted texts. A file is read from packed.bin when packed.json lists it,
+ * else from blobs/; a packed file and a loose one that are missing or damaged are reported alike.
+ */
 function checkBlobs(directory, revisions, report) {
   const files = new Map()
+  const packed = packedOf(directory)
   revisions.forEach((entry) =>
     blobsOf(entry.revision).forEach((wanted) => {
       if (files.has(wanted)) return
-      const file = path.join(directory, "blobs", String(wanted).slice("sha256:".length))
+      const hex = String(wanted).slice("sha256:".length)
+      const file = path.join(directory, "blobs", hex)
       const bytes =
-        fs.existsSync(file) && fs.statSync(file).isFile() ? new Uint8Array(fs.readFileSync(file)) : undefined
+        packed(hex) ??
+        (fs.existsSync(file) && fs.statSync(file).isFile() ? new Uint8Array(fs.readFileSync(file)) : undefined)
       files.set(wanted, bytes !== undefined && blobDigest(bytes) === wanted ? bytes : undefined)
       if (bytes === undefined) report({ reason: "blob-missing", seq: entry.seq, digest: wanted })
       if (bytes !== undefined && blobDigest(bytes) !== wanted)
@@ -216,6 +224,25 @@ function checkBlobs(directory, revisions, report) {
     }),
   )
   return files
+}
+
+/**
+ * Looks a file up in packed.bin by its hex digest: its bytes, or `undefined` when packed.json does not list it. An entry
+ * whose span is not inside packed.bin yields the bytes that are there, which fail their digest as damage.
+ */
+function packedOf(directory) {
+  const index = readJson(path.join(directory, "packed.json"))
+  if (index === null || typeof index !== "object") return () => undefined
+  const file = path.join(directory, "packed.bin")
+  const pack = fs.existsSync(file) && fs.statSync(file).isFile() ? new Uint8Array(fs.readFileSync(file)) : undefined
+  return (hex) => {
+    if (!Object.hasOwn(index, hex)) return undefined
+    const [offset, length] = Array.isArray(index[hex]) ? index[hex] : []
+    if (pack === undefined) return undefined
+    if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0)
+      return new Uint8Array(0)
+    return pack.subarray(offset, offset + length)
+  }
 }
 
 function checkContent(entry, files, report) {

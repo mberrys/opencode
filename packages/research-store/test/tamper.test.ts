@@ -1,11 +1,25 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { Canonical, ResearchRecord } from "@opencode/research-record"
-import fs from "node:fs"
 import { Layout } from "../src/layout.js"
 import { Store } from "../src/store.js"
 import { Verify } from "../src/verify.js"
-import { acquired, claim, cleanup, encoder, extracted, open, project, quoted, track } from "./fixture.js"
+import {
+  acquired,
+  claim,
+  cleanup,
+  encoder,
+  extracted,
+  open,
+  overwriteBlob,
+  project,
+  quoted,
+  removeBlob,
+  storedAs,
+  storedBytes,
+  toFileLayout,
+  track,
+} from "./fixture.js"
 
 // Ported from Ivory's commit-chain and verify tests: each kind of damage is reported at the item it hits, and a
 // damaged commit does not blame the commits after it.
@@ -154,33 +168,50 @@ describe("a tampered revision", () => {
   })
 })
 
+// Every blob check runs on both layouts: a blob that is a row of record.db, and the same record rewritten as a build
+// before inline blobs left it, with every blob a file. Damage to either is reported the same way.
+for (const layout of ["rows", "files"] as const) {
+  describe(`a tampered blob, stored as ${layout}`, () => {
+    const stored = () => {
+      const record = recorded()
+      if (layout === "files") toFileLayout(record.directory)
+      expect(storedAs(record.directory, Canonical.blobDigest(TEXT))).toBe(layout === "rows" ? "row" : "file")
+      expect(verify(record.directory).ok).toBe(true)
+      return record
+    }
+
+    test("one flipped byte is reported at the blob", () => {
+      const record = stored()
+      const bytes = storedBytes(record.directory, Canonical.blobDigest(PDF)).slice()
+      bytes[5] ^= 0x01
+      overwriteBlob(record.directory, Canonical.blobDigest(PDF), bytes)
+      expect(verify(record.directory).problems).toEqual([
+        { reason: "blob-corrupt", seq: 1, digest: Canonical.blobDigest(PDF) },
+      ])
+    })
+
+    test("a deleted blob is reported missing", () => {
+      const record = stored()
+      removeBlob(record.directory, Canonical.blobDigest(TREE))
+      expect(storedAs(record.directory, Canonical.blobDigest(TREE))).toBe("none")
+      expect(verify(record.directory).problems).toEqual([
+        { reason: "blob-missing", seq: 2, digest: Canonical.blobDigest(TREE) },
+      ])
+    })
+
+    test("a damaged text is reported at the blob; quotes on bytes that do not verify are not rechecked", () => {
+      const record = stored()
+      overwriteBlob(
+        record.directory,
+        Canonical.blobDigest(TEXT),
+        encoder.encode("Union density rose from 35% to 11% between 1979 and 2019."),
+      )
+      expect(reasons(verify(record.directory))).toEqual([{ reason: "blob-corrupt", seq: 2 }])
+    })
+  })
+}
+
 describe("a tampered blob", () => {
-  test("one flipped byte in a stored file is reported at the blob", () => {
-    const record = recorded()
-    const file = Layout.blobPath(record.layout, Canonical.blobDigest(PDF))
-    const bytes = fs.readFileSync(file)
-    bytes[5] ^= 0x01
-    fs.writeFileSync(file, bytes)
-    expect(verify(record.directory).problems).toEqual([
-      { reason: "blob-corrupt", seq: 1, digest: Canonical.blobDigest(PDF) },
-    ])
-  })
-
-  test("a deleted file is reported missing", () => {
-    const record = recorded()
-    fs.rmSync(Layout.blobPath(record.layout, Canonical.blobDigest(TREE)))
-    expect(verify(record.directory).problems).toEqual([
-      { reason: "blob-missing", seq: 2, digest: Canonical.blobDigest(TREE) },
-    ])
-  })
-
-  test("a damaged text is reported at the blob; quotes on bytes that do not verify are not rechecked", () => {
-    const record = recorded()
-    const file = Layout.blobPath(record.layout, Canonical.blobDigest(TEXT))
-    fs.writeFileSync(file, "Union density rose from 35% to 11% between 1979 and 2019.")
-    expect(reasons(verify(record.directory))).toEqual([{ reason: "blob-corrupt", seq: 2 }])
-  })
-
   test("a removed blob index row is reported", () => {
     const record = recorded()
     tamper(record.directory, (db) => db.query("DELETE FROM blob_refs WHERE digest = ?").run(Canonical.blobDigest(TREE)))

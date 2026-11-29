@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import { Add, Compute, Find, Receipt } from "@opencode/research-library"
 import { Canonical, ResearchRecord } from "@opencode/research-record"
-import { Layout, Store } from "@opencode/research-store"
+import { Store } from "@opencode/research-store"
 import { Session } from "@opencode/schema/session"
 import { Effect } from "effect"
 import fs from "node:fs"
@@ -284,10 +285,12 @@ describe("a computation", () => {
     const graph = run.lib.store.graph()
     const receipt = graph.heads(graph.lastSeq).find((entry) => entry.revision.objectId === computed.receipt)!.revision
     if (receipt.kind !== "receipt" || receipt.body.step.kind !== "script") throw new Error("expected a script receipt")
-    fs.writeFileSync(
-      Layout.blobPath(run.lib.store.layout, receipt.body.step.script.digest),
-      '{"expression":"1","inputs":{}}',
-    )
+    // The script is small, so the store keeps it as a row of record.db.
+    const raw = new Database(run.lib.store.layout.database)
+    raw
+      .query("UPDATE blobs SET bytes = ? WHERE digest = ?")
+      .run(new TextEncoder().encode('{"expression":"1","inputs":{}}'), receipt.body.step.script.digest)
+    raw.close()
     const answered = answer(run.lib, run.started.run, claimed.claim)
     expect(answered.markdown).toContain("Tier: **unsupported**")
     expect(answered.markdown).toContain("the computation does not replay to its recorded result")

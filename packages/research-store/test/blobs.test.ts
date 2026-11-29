@@ -137,7 +137,7 @@ describe("an install that fails", () => {
         },
       })
       expect(digest).toBe(Canonical.blobDigest(data))
-      expect(Blobs.read(where, digest)).toEqual(data)
+      expect(Blobs.read(Blobs.noRows, where, digest)).toEqual(data)
       expect(staged(where)).toEqual([])
     },
   )
@@ -211,7 +211,7 @@ describe("installation corruption", () => {
 describe("reading", () => {
   test("returns the stored bytes", () => {
     const where = layout()
-    expect(Blobs.read(where, Blobs.admit(where, bytes("read me")).digest)).toEqual(bytes("read me"))
+    expect(Blobs.read(Blobs.noRows, where, Blobs.admit(where, bytes("read me")).digest)).toEqual(bytes("read me"))
   })
 
   test("refuses a blob with one flipped byte", () => {
@@ -221,12 +221,14 @@ describe("reading", () => {
     const stored = fs.readFileSync(file)
     stored[0] ^= 0x01
     fs.writeFileSync(file, stored)
-    expect(refusal(() => Blobs.read(where, digest)).code).toBe("blob-corrupt")
+    expect(refusal(() => Blobs.read(Blobs.noRows, where, digest)).code).toBe("blob-corrupt")
   })
 
   test("refuses a missing blob", () => {
     const where = layout()
-    expect(refusal(() => Blobs.read(where, Canonical.blobDigest(bytes("never stored")))).code).toBe("blob-missing")
+    expect(refusal(() => Blobs.read(Blobs.noRows, where, Canonical.blobDigest(bytes("never stored")))).code).toBe(
+      "blob-missing",
+    )
   })
 })
 

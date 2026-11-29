@@ -3,7 +3,23 @@ import { Canonical, ResearchRecord } from "@opencode/research-record"
 import fs from "node:fs"
 import path from "node:path"
 import { blobsOf, canonical, digest, revisionId, verifyBundle, verifyFragment } from "../src/bundle/verify.mjs"
-import { acquired, claim, cleanup, encoder, extracted, open, project, quoted, refusal } from "./fixture.js"
+import { Blobs } from "../src/blobs.js"
+import { Store } from "../src/store.js"
+import {
+  acquired,
+  claim,
+  cleanup,
+  derived,
+  encoder,
+  extracted,
+  open,
+  project,
+  quoted,
+  refusal,
+  storedAs,
+  toFileLayout,
+  track,
+} from "./fixture.js"
 
 afterEach(cleanup)
 // Every admission and commit flushes to disk, which is slow on Windows.
@@ -12,12 +28,14 @@ setDefaultTimeout(30_000)
 const PDF = encoder.encode("%PDF-1.7 exported paper")
 const TEXT = encoder.encode("Union density fell from 35% to 11% between 1979 and 2019.")
 const TREE = encoder.encode('{"sections":[]}')
+// A paper over the inline limit, which stays a file in the record and in its bundle.
+const LARGE = derived("a large exported paper", Blobs.INLINE_MAX_BYTES + 1)
 
-/** Four commits: a source with its copy, its text, a quote and a claim, exported to a new directory. */
-function exported() {
+/** Four commits: a source with its copy of `pdf`, its text, a quote and a claim, exported to a new directory. */
+function exported(pdf = PDF) {
   const store = open()
-  ;[PDF, TEXT, TREE].forEach((bytes) => store.admit(bytes))
-  const { source, copy } = acquired("paper", PDF)
+  ;[pdf, TEXT, TREE].forEach((bytes) => store.admit(bytes))
+  const { source, copy } = acquired("paper", pdf)
   const representation = extracted(copy, TEXT, TREE)
   const fragment = quoted(representation, TEXT, 0, 13, "Union density")
   ;[[source, copy], [representation], [fragment], [claim("claim-1", "Union density fell.")]].forEach((revisions) =>
@@ -40,6 +58,27 @@ const lines = (directory: string) =>
     .split("\n")
     .map((line) => JSON.parse(line))
 
+const hexOf = (bytes: Uint8Array) => Canonical.blobDigest(bytes).slice("sha256:".length)
+const packedIndex = (directory: string): Record<string, [number, number]> =>
+  JSON.parse(fs.readFileSync(path.join(directory, "packed.json"), "utf8"))
+
+/** Flips one byte of a bundled file, packed or loose. */
+function flip(directory: string, bytes: Uint8Array) {
+  const at = packedIndex(directory)[hexOf(bytes)]
+  const file = path.join(directory, at === undefined ? path.join("blobs", hexOf(bytes)) : "packed.bin")
+  const stored = fs.readFileSync(file)
+  stored[(at?.[0] ?? 0) + 3] ^= 0x01
+  fs.writeFileSync(file, stored)
+}
+
+/** Deletes a bundled file: its loose file, or its entry in packed.json. */
+function remove(directory: string, bytes: Uint8Array) {
+  const index = packedIndex(directory)
+  if (index[hexOf(bytes)] === undefined) return fs.rmSync(path.join(directory, "blobs", hexOf(bytes)))
+  delete index[hexOf(bytes)]
+  fs.writeFileSync(path.join(directory, "packed.json"), JSON.stringify(index))
+}
+
 const rewrite = (directory: string, commits: unknown[]) =>
   fs.writeFileSync(path.join(directory, "log.jsonl"), commits.map((commit) => `${JSON.stringify(commit)}\n`).join(""))
 
@@ -50,10 +89,10 @@ describe("an exported record", () => {
     expect(record.result).toMatchObject({ headSeq: 4, headDigest: head.digest, commits: 4, blobs: 3 })
     expect(record.result.verified.ok).toBe(true)
     expect(fs.readdirSync(record.directory).toSorted()).toEqual(
-      ["README.txt", "blobs", "log.jsonl", "manifest.json", "verify.mjs"].toSorted(),
+      ["README.txt", "blobs", "log.jsonl", "manifest.json", "packed.bin", "packed.json", "verify.mjs"].toSorted(),
     )
     expect(JSON.parse(fs.readFileSync(path.join(record.directory, "manifest.json"), "utf8"))).toEqual({
-      format: "research-bundle@1",
+      format: "research-bundle@2",
       contract: "research-record@1",
       projectId: record.store.projectId,
       headSeq: 4,
@@ -82,20 +121,82 @@ describe("an exported record", () => {
   })
 })
 
-describe("a tampered bundle", () => {
-  test("a flipped byte in a file is reported at the blob", () => {
-    const record = exported()
-    const file = path.join(record.directory, "blobs", Canonical.blobDigest(PDF).slice("sha256:".length))
-    const bytes = fs.readFileSync(file)
-    bytes[3] ^= 0x01
-    fs.writeFileSync(file, bytes)
-    expect(reasons(record.directory)).toEqual([{ reason: "blob-corrupt", seq: 1 }])
+describe("an exported record's files", () => {
+  test("are packed into one file when small and copied as files when large; a copy verifies under Node alone", () => {
+    const record = exported(LARGE)
+    expect(fs.readdirSync(path.join(record.directory, "blobs"))).toEqual([hexOf(LARGE)])
+    const index = packedIndex(record.directory)
+    expect(Object.keys(index).toSorted()).toEqual([hexOf(TEXT), hexOf(TREE)].toSorted())
+    const pack = fs.readFileSync(path.join(record.directory, "packed.bin"))
+    expect(pack.length).toBe(TEXT.length + TREE.length)
+    const [offset] = index[hexOf(TEXT)]
+    expect(new Uint8Array(pack.subarray(offset, offset + TEXT.length))).toEqual(TEXT)
+    expect(record.result).toMatchObject({ blobs: 3, verified: { ok: true } })
+    // A copy somewhere else, checked by the verifier it carries, with no OpenCode and no SQLite.
+    const copy = path.join(project(), "copied")
+    fs.cpSync(record.directory, copy, { recursive: true })
+    const run = Bun.spawnSync(["node", path.join(copy, "verify.mjs"), copy, "--json"])
+    expect(run.exitCode).toBe(0)
+    expect(JSON.parse(run.stdout.toString())).toMatchObject({ ok: true, headSeq: 4, problems: [] })
   })
 
-  test("a deleted file is reported missing", () => {
+  test("of a record written before inline blobs are packed the same way", () => {
+    const store = open()
+    const directory = path.dirname(store.layout.root)
+    ;[LARGE, TEXT, TREE].forEach((bytes) => store.admit(bytes))
+    const { source, copy } = acquired("paper", LARGE)
+    store.commit({ revisions: [source, copy, extracted(copy, TEXT, TREE)] })
+    store.close()
+    toFileLayout(directory)
+    expect(storedAs(directory, Canonical.blobDigest(TEXT))).toBe("file")
+    const bundle = path.join(project(), "bundle")
+    const result = track(Store.openReadOnly(directory)).exportTo(bundle)
+    expect(result).toMatchObject({ blobs: 3, verified: { ok: true } })
+    expect(Object.keys(packedIndex(bundle)).toSorted()).toEqual([hexOf(TEXT), hexOf(TREE)].toSorted())
+    expect(fs.readdirSync(path.join(bundle, "blobs"))).toEqual([hexOf(LARGE)])
+    expect(verifyBundle(bundle)).toMatchObject({ ok: true, headSeq: 1 })
+  })
+
+  test("in a research-bundle@1 bundle, every one loose in blobs/, still verify", () => {
     const record = exported()
-    fs.rmSync(path.join(record.directory, "blobs", Canonical.blobDigest(TREE).slice("sha256:".length)))
-    expect(reasons(record.directory)).toEqual([{ reason: "blob-missing", seq: 2 }])
+    const index = packedIndex(record.directory)
+    const pack = fs.readFileSync(path.join(record.directory, "packed.bin"))
+    Object.entries(index).forEach(([hex, [offset, length]]) =>
+      fs.writeFileSync(path.join(record.directory, "blobs", hex), pack.subarray(offset, offset + length)),
+    )
+    fs.rmSync(path.join(record.directory, "packed.bin"))
+    fs.rmSync(path.join(record.directory, "packed.json"))
+    const manifest = path.join(record.directory, "manifest.json")
+    const previous = JSON.parse(fs.readFileSync(manifest, "utf8"))
+    fs.writeFileSync(manifest, JSON.stringify({ ...previous, format: "research-bundle@1" }))
+    expect(verifyBundle(record.directory)).toMatchObject({ ok: true, headSeq: 4, problems: [] })
+  })
+})
+
+describe("a tampered bundle", () => {
+  for (const [where, pdf] of [
+    ["packed", PDF],
+    ["a loose file", LARGE],
+  ] as const) {
+    test(`a flipped byte, ${where}, is reported at the blob`, () => {
+      const record = exported(pdf)
+      flip(record.directory, pdf)
+      expect(reasons(record.directory)).toEqual([{ reason: "blob-corrupt", seq: 1 }])
+    })
+
+    test(`a deleted file, ${where}, is reported missing`, () => {
+      const record = exported(pdf)
+      remove(record.directory, pdf)
+      expect(reasons(record.directory)).toEqual([{ reason: "blob-missing", seq: 1 }])
+    })
+  }
+
+  test("a packed entry pointing outside packed.bin is reported as damage", () => {
+    const record = exported()
+    const index = packedIndex(record.directory)
+    index[hexOf(TREE)] = [1_000_000, TREE.length]
+    fs.writeFileSync(path.join(record.directory, "packed.json"), JSON.stringify(index))
+    expect(reasons(record.directory)).toEqual([{ reason: "blob-corrupt", seq: 2 }])
   })
 
   test("an edited body under its old id is reported at its revision", () => {
@@ -147,7 +248,7 @@ describe("a tampered bundle", () => {
 
   test("the verifier exits non-zero and names the problem", () => {
     const record = exported()
-    fs.rmSync(path.join(record.directory, "blobs", Canonical.blobDigest(TREE).slice("sha256:".length)))
+    remove(record.directory, TREE)
     const run = Bun.spawnSync(["node", path.join(record.directory, "verify.mjs"), record.directory])
     expect(run.exitCode).toBe(1)
     expect(run.stdout.toString()).toContain("blob-missing at commit 2")

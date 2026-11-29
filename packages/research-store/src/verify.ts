@@ -146,7 +146,9 @@ export function run(db: Database, layout: Layout.Layout, projectId: string): Ver
 
   // Each blob is read once, and that read decides both whether it is intact and what is checked against it: a file
   // that changes or vanishes while verify runs is reported, never thrown. A quoted text is kept for its quotes; any
-  // other blob is only hashed and measured.
+  // other blob is only hashed and measured. A blob is its row when `record.db` holds one, else its file; a missing or
+  // damaged row is reported exactly as a missing or damaged file is.
+  const rows = Blobs.rows(db)
   const quoted = new Set(
     entries.flatMap((entry) => (entry.revision.kind === "fragment" ? [entry.revision.body.representationDigest] : [])),
   )
@@ -160,13 +162,13 @@ export function run(db: Database, layout: Layout.Layout, projectId: string): Ver
       const damaged = (check: Blobs.Check) =>
         report({ reason: check === "missing" ? "blob-missing" : "blob-corrupt", seq: entry.seq, digest })
       if (quoted.has(digest)) {
-        const text = Blobs.load(layout, digest)
+        const text = Blobs.load(rows, layout, digest)
         if (typeof text === "string") return damaged(text)
         texts.set(digest, text)
         sizes.set(digest, text.length)
         return
       }
-      const found = Blobs.measure(Layout.blobPath(layout, digest), digest)
+      const found = Blobs.measureStored(rows, layout, digest)
       if (found.check !== "valid") return damaged(found.check)
       sizes.set(digest, found.size)
     }),
