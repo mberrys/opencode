@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { Canonical, ResearchRecord } from "@opencode/research-record"
-import fs from "node:fs"
-import { Layout } from "../src/layout.js"
+import path from "node:path"
 import { Replay } from "../src/replay.js"
-import { PROJECT, cleanup, encoder, open } from "./fixture.js"
+import { PROJECT, cleanup, encoder, open, overwriteBlob } from "./fixture.js"
 
 afterEach(cleanup)
 // Every admission and commit flushes to disk, which is slow on Windows.
@@ -133,7 +132,7 @@ describe("replaying a record's receipts", () => {
 
   test("a stored file that was damaged after the commit is a mismatch", () => {
     const store = recorded(receipt("stored", tool("stored")))
-    fs.writeFileSync(Layout.blobPath(store.layout, Canonical.blobDigest(RESULTS)), "damaged")
+    overwriteBlob(path.dirname(store.layout.root), Canonical.blobDigest(RESULTS), encoder.encode("damaged"))
     const report = Replay.run(store, { rerun })
     expect(report).toMatchObject({ ok: false, mismatches: 1 })
     expect(report.entries[0].detail).toContain("cannot be read")

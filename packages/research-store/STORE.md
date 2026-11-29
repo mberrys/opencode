@@ -6,16 +6,30 @@ The research record on disk: content-addressed blobs and a hash-chained commit l
 
 ```text
 .research/
-  record.db              SQLite (WAL, synchronous=FULL): meta, commits, revisions, blob_refs
-  blobs/sha256/ab/cd/<64 hex>
+  record.db              SQLite (WAL, synchronous=FULL): meta, commits, revisions, blob_refs, blobs
+  blobs/sha256/ab/cd/<64 hex>    blobs over 100 KB
   staging/<pid>-<random>.tmp
 ```
 
 ## Blobs
 
-`admit(bytes)` returns `{ digest, existed }`. The bytes are written to a staged file, flushed, hashed, and only then hard-linked to their name, so a name always holds complete bytes. Where the filesystem has no hard links (FAT, exFAT, some network shares), the checked staged file is renamed into place instead. Identical bytes are stored once. A name that holds other bytes is never overwritten. Admission happens outside any transaction; bytes no commit references stay unreadable (`blob-unreferenced`).
+`admit(bytes)` returns `{ digest, existed }`. Identical bytes are stored once. Where a blob lives depends on its size, and readers never need to know: `readBlob`, `verify` and `export` look for its row first, then its file.
+
+- **100 KB or less (`Blobs.INLINE_MAX_BYTES`, 102,400 bytes): a row of `blobs` in `record.db`**, keyed by its digest. `admit` hashes the bytes and keeps them in the handle; nothing is written. The commit that needs them writes their rows in its own transaction, so a refused or rolled-back commit leaves no row, and the handle keeps the bytes for a retry. Only the admitting handle can commit them; bytes it never commits are gone when it closes. Bytes already stored, as a row or as an older record's file, are checked and reused (`existed: true`).
+- **Over 100 KB: a file.** The bytes are written to a staged file, flushed, hashed, and only then hard-linked to their name, so a name always holds complete bytes. Where the filesystem has no hard links (FAT, exFAT, some network shares), the checked staged file is renamed into place instead. A name that holds other bytes is never overwritten. Admission happens outside any transaction; bytes no commit references stay unreadable (`blob-unreferenced`).
+
+Why rows: Windows Defender scans a file on its first open after a system copy (`CopyFile`, as `fs.cpSync`, robocopy and Explorer use), at about 6 ms a file whatever its size. A 10,000-entry record held 4,412 blobs of 100 KB or less, and its first verify after such a copy took 17 to 29 s, against about 1 s of verify's own work (gate 1.5). 100 KB is where SQLite's own measurements put a separate file starting to read faster than a row, and it falls between what a tool call writes (inputs, outputs, extracted texts and their trees) and the papers themselves, so `record.db` does not grow by whole papers.
 
 On open, staged files of dead processes, or older than a day, are removed, including ones named with the opening process's own pid, which a restart under the same pid can leave; a file that vanishes or is held open meanwhile is left alone. Nothing deletes blobs yet: there is no garbage collection.
+
+### Records written before inline blobs
+
+A record whose blobs are all files (schema 1) is read as it is, and its files are never moved.
+
+- A read-only open, such as `opencode research verify`, reads it without changing it.
+- Opening it for writing adds the empty `blobs` table and marks it schema 2. From then on its new small blobs are rows, and its old ones stay files. A build that reads only schema 1 refuses the record with `unsupported-schema`, instead of reporting its rows as missing files.
+
+Migrating on open or on the next write was rejected: either would rewrite thousands of blobs in one transaction under the write lock, and then delete files the record already vouches for, while no part of the store deletes blobs today. An older record keeps the first-read cost of its old small files. A copy made with `export` packs them anyway.
 
 ## Commits
 
@@ -23,9 +37,9 @@ On open, staged files of dead processes, or older than a day, are removed, inclu
 
 1. Each revision is parsed, its id checked against its content, and its project checked.
 2. Every blob the revisions need (`ResearchRecord.blobs`) must be admitted and intact; every fragment's quote must equal its stored text. Hashing happens here, before the write lock.
-3. Under `BEGIN IMMEDIATE`: revisions already committed together return their commit with `replayed: true`, whatever key the retry carries, in any order and even if only some are resent; new revisions under a key already used are refused with `idempotency-conflict`, naming the commit the key made. Then `Graph.make` over the whole record plus the new revisions enforces every contract rule, and the rows are written.
+3. Under `BEGIN IMMEDIATE`: revisions already committed together return their commit with `replayed: true`, whatever key the retry carries, in any order and even if only some are resent; new revisions under a key already used are refused with `idempotency-conflict`, naming the commit the key made. Then `Graph.make` over the whole record plus the new revisions enforces every contract rule, and the rows are written, with a row for each small blob the handle holds and the commit needs. Another writer may have committed the same bytes meanwhile; its row is kept.
 
-A refusal writes nothing and takes no sequence number. Concurrent writers, in one process or several, queue on SQLite's lock; one held past the busy timeout is refused with `writer-busy`.
+A refusal writes nothing and takes no sequence number. Concurrent writers, in one process or several, wait for SQLite's write lock; one held past the busy timeout is refused with `writer-busy`. The store waits itself, trying `BEGIN IMMEDIATE` every 1 to 5 ms, rather than through SQLite's busy handler. That handler backs off to 100 ms sleeps, so with writers committing back to back the writer that had waited longest looked least often and lost the lock to each new arrival. Opening waits the same way, and reads the record before setting its journal mode, which otherwise waits for the write lock.
 
 Each commit's digest is chained:
 
@@ -53,7 +67,7 @@ Revision content is covered through the ids. `blob_refs` is an index derived fro
 | Every contract rule, located at the first commit that breaks one | `history-invalid`                                                                     |
 | Every fragment's quote against its stored text                   | `fragment-mismatch`                                                                   |
 
-Each blob is read once, so one that changes or vanishes while verify runs is reported, not thrown. Quotes are checked even when a contract rule breaks elsewhere; only the check that a fragment's representation names its digest needs the whole history to hold.
+Each blob is read once, so one that changes or vanishes while verify runs is reported, not thrown. A row is hashed like a file: a missing or damaged row is `blob-missing` or `blob-corrupt`, exactly as a file would be. Quotes are checked even when a contract rule breaks elsewhere; only the check that a fragment's representation names its digest needs the whole history to hold.
 
 Deleting the newest commits leaves a valid record; only `headDigest` shows it, so it is what an outside reader pins.
 
@@ -62,16 +76,18 @@ Deleting the newest commits leaves a valid record; only `headDigest` shows it, s
 `exportTo(directory)` writes the record, in one read transaction, to a new or empty directory a reader can check with Node alone:
 
 ```text
-manifest.json   research-bundle@1: the project, and the head commit's seq and digest
+manifest.json   research-bundle@2: the project, and the head commit's seq and digest
 log.jsonl       one commit per line: seq, prev, digest, key, request, and its revisions in full, in commit order
-blobs/<64 hex>  every file the revisions cite
+blobs/<64 hex>  every cited file over 100 KB
+packed.bin      every smaller cited file, end to end
+packed.json     { "<64 hex>": [offset, length] } for each file in packed.bin
 verify.mjs      the verifier: node verify.mjs [directory] [--json]
 README.txt
 ```
 
-Damage is exported as it is so the reader's verifier reports it; a missing file is left out. The result also carries the store's own `verify` of what it exported.
+Small files are packed for the reason the record keeps them as rows: a bundle is what gets copied, and a copy of thousands of files is slow to read once on Windows. Packing is by size, so an older record's small files are packed too. Damage is exported as it is so the reader's verifier reports it; a missing file is left out. The result also carries the store's own `verify` of what it exported.
 
-`verify.mjs` has no dependencies and shares no code with `research-record`; like the Python verifier, it is held to `research-record`'s frozen vectors. It checks the manifest, the chain from genesis (`seq-gap`, `prev-mismatch`, `request-mismatch`, `digest-mismatch`), each revision's id, kind, schema, voice and project (`revision-invalid`), every cited file (`blob-missing`, `blob-corrupt`), each copy's size and each quote (`size-mismatch`, `fragment-mismatch`), and that the log ends at the manifest's head (`head-mismatch`). It does not check the cross-record contract rules; the store's `verify` does.
+`verify.mjs` has no dependencies and shares no code with `research-record`; like the Python verifier, it is held to `research-record`'s frozen vectors. It reads `research-bundle@1` bundles too, whose files are all in `blobs/`. It checks the manifest, the chain from genesis (`seq-gap`, `prev-mismatch`, `request-mismatch`, `digest-mismatch`), each revision's id, kind, schema, voice and project (`revision-invalid`), every cited file, packed or loose (`blob-missing`, `blob-corrupt`; a packed entry whose span falls outside `packed.bin` is corrupt), each copy's size and each quote (`size-mismatch`, `fragment-mismatch`), and that the log ends at the manifest's head (`head-mismatch`). It does not check the cross-record contract rules; the store's `verify` does.
 
 ## Replay
 
@@ -87,4 +103,4 @@ A step that cannot be rechecked is `unverifiable`, never a pass: `ok` needs at l
 
 - Garbage collection of unreferenced blobs, and change notices for a UI.
 - How skill files stay reachable: a skill pin digests a file map that no revision names.
-- Scale: each commit rebuilds the graph over the whole record, O(N); `busy_timeout` blocks the caller's thread while it waits. The 1.5 gate measures both.
+- Scale: each commit rebuilds the graph over the whole record, O(N); waiting for the lock blocks the caller's thread. The 1.5 gate measures both.
