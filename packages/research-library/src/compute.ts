@@ -66,7 +66,7 @@ export function record(
     lenses: [],
     outcome: { status: "ok" },
   })
-  store.commit({ ...(actor.key === undefined ? {} : { key: actor.key }), revisions: [artifact, receipt] })
+  Receipt.write(store, { ...(actor.key === undefined ? {} : { key: actor.key }), revisions: [artifact, receipt] })
   return {
     artifact: ResearchRecord.refOf(artifact),
     receipt: ResearchRecord.refOf(receipt),
