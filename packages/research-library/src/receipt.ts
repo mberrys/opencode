@@ -1,7 +1,7 @@
 export * as Receipt from "./receipt.js"
 
 import { Canonical, Ref, ResearchRecord } from "@opencode/research-record"
-import type { Store } from "@opencode/research-store"
+import type { Store, StoreError } from "@opencode/research-store"
 import { randomBytes } from "node:crypto"
 
 /** Who is acting: the program that writes measurements, and the context of the call that asked for them. */
@@ -22,6 +22,38 @@ export interface Tool {
   readonly input: unknown
   readonly output: unknown
   readonly schema: { readonly input: string; readonly output: string }
+}
+
+/**
+ * How many times a commit refused with `writer-busy` is made in all. Each attempt waits the store's busy timeout for
+ * the lock, so at the default 2 s a tool call waits up to about 6 s before it fails. Separate processes writing one
+ * record queue for one lock, and one slow commit can hold the last writer in line past a single timeout.
+ */
+export const COMMIT_ATTEMPTS = 3
+
+export interface Written extends Store.Committed {
+  /** How many times the commit was made: 1 unless another writer held the lock past the busy timeout. */
+  readonly attempts: number
+}
+
+/**
+ * Commits `request`, making it again while the store refuses it with `writer-busy`, up to `attempts` times in all; the
+ * last refusal is thrown. A commit refused at the lock wrote nothing, and the handle still holds the bytes it admitted,
+ * so the same request is sent again. It is never rebuilt: a rebuilt receipt has a new id, and only the same revisions
+ * replay a commit that landed.
+ */
+export function write(
+  store: Pick<Store.Store, "commit">,
+  request: Store.CommitRequest,
+  attempts = COMMIT_ATTEMPTS,
+): Written {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return { ...store.commit(request), attempts: attempt }
+    } catch (error) {
+      if ((error as Partial<StoreError> | undefined)?.code !== "writer-busy" || attempt >= attempts) throw error
+    }
+  }
 }
 
 /** A new object id: `<kind>-<16 hex>`. The random part is what a short address abbreviates. */
@@ -78,11 +110,16 @@ export function commit(
     lenses: [],
     outcome: { status: "ok" },
   })
-  const committed = store.commit({
+  const committed = write(store, {
     ...(actor.key === undefined ? {} : { key: actor.key }),
     revisions: [...revisions, receipt],
   })
-  return { receipt: ResearchRecord.refOf(receipt), seq: committed.seq, replayed: committed.replayed }
+  return {
+    receipt: ResearchRecord.refOf(receipt),
+    seq: committed.seq,
+    replayed: committed.replayed,
+    attempts: committed.attempts,
+  }
 }
 
 /**
@@ -105,11 +142,11 @@ export function command(
     lenses: [],
     outcome: { status: "ok" },
   })
-  const committed = store.commit({
+  const committed = write(store, {
     ...(actor.key === undefined ? {} : { key: actor.key }),
     revisions: [...revisions, receipt],
   })
-  return { receipt: ResearchRecord.refOf(receipt), seq: committed.seq }
+  return { receipt: ResearchRecord.refOf(receipt), seq: committed.seq, attempts: committed.attempts }
 }
 
 export function now(actor: Actor) {
