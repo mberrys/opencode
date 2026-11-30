@@ -9,6 +9,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Effect, Option, Schema } from "effect"
 import path from "node:path"
 import { Evidence } from "./evidence.js"
+import { sources } from "./skills.js"
 
 export const PROGRAM = "research@2.3.0"
 
@@ -44,6 +45,8 @@ export function install(ctx: Pick<Context, "tool" | "permission" | "session" | "
     Effect.map(runOf(tool.sessionID), (run) => ({
       program: PROGRAM,
       key: keyOf(tool.id),
+      // The skills in the calling agent's instructions: every receipt the call writes pins them.
+      skills: sources(tool.agent),
       context: {
         run,
         session: tool.sessionID,

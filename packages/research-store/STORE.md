@@ -99,8 +99,16 @@ Small files are packed for the reason the record keeps them as rows: a bundle is
 
 A step that cannot be rechecked is `unverifiable`, never a pass: `ok` needs at least one receipt, no mismatch and nothing unverifiable.
 
+## Skill files
+
+A receipt pins the skills its agent worked under (`SkillPin`: a name and the digest of the skill's `{ path: blobDigest }` file map). The contract requires none of those bytes, so `research-library` keeps them reachable with ordinary artifacts, written in the commit of the first receipt that pins a skill the record does not hold yet:
+
+- one artifact per file, transformation `research.skill-file@1`, no inputs, the file's bytes as its output;
+- one artifact per skill, transformation `research.skill@1`, those file artifacts as its inputs, and as its output the file map's canonical JSON (schema `research-skill-files@1`), whose blob digest is the pin's digest.
+
+The receipt names them in `written`. Artifact outputs are required blobs, so `verify` and `export` cover every byte a pin names, and anyone can recompute a pin from the record alone. A later receipt pinning the same skill writes nothing new. Two writers that store one skill at the same time leave two copies of the same bytes, which is harmless.
+
 ## Not yet
 
 - Garbage collection of unreferenced blobs, and change notices for a UI.
-- How skill files stay reachable: a skill pin digests a file map that no revision names.
 - Scale: waiting for the lock blocks the caller's thread, up to 2 s by default. A snapshot commit still reads history up to its fence, so its time grows with the record.
