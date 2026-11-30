@@ -1,5 +1,6 @@
 export * as Blobs from "./blobs.js"
 
+import type { Database } from "bun:sqlite"
 import { Canonical } from "@opencode/research-record"
 import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
@@ -10,7 +11,39 @@ import { Layout } from "./layout.js"
 
 export type Check = "valid" | "corrupt" | "missing"
 
-/** An admitted blob, and whether the same bytes were already stored. */
+/**
+ * Blobs of this many bytes or fewer are rows of `record.db`; larger ones stay files. Windows Defender scans a file on
+ * its first open after a system copy, at about 6 ms a file whatever its size, so a 10,000-entry record of 4,500 files
+ * took 17 to 29 s to verify once copied (gate 1.5). 100 KB is where SQLite's own measurements ("Internal Versus
+ * External BLOBs") put a separate file starting to read faster than a row. In a research record it also falls between
+ * what a tool call writes (its input and output, extracted texts and their trees, nearly all well under it) and the
+ * papers themselves (copies of hundreds of KB), so `record.db` does not grow by whole papers, and the few files left
+ * cost well under a second on a first read.
+ */
+export const INLINE_MAX_BYTES = 100 * 1024
+
+/** Whether these bytes are kept as a row of `record.db` rather than a file. */
+export function inline(bytes: Uint8Array) {
+  return bytes.length <= INLINE_MAX_BYTES
+}
+
+/**
+ * A blob's row: its bytes, or `undefined` when `record.db` holds none under the digest. A record written before inline
+ * blobs (schema 1) has no `blobs` table, and every blob in it is a file.
+ */
+export type Rows = (digest: string) => Uint8Array | undefined
+
+/** No rows: every blob is a file, as in a record written before inline blobs. */
+export const noRows: Rows = () => undefined
+
+/** The row lookup for `db`, built per read: another writer may add the table to an older record meanwhile. */
+export function rows(db: Database): Rows {
+  if (db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'blobs'").get() === null) return noRows
+  const query = db.query<{ bytes: Uint8Array }, [string]>("SELECT bytes FROM blobs WHERE digest = ?")
+  return (digest) => query.get(digest)?.bytes
+}
+
+/** An admitted blob, and whether the same bytes were already stored, or already admitted by the same handle. */
 export interface Admitted {
   readonly digest: Canonical.Digest
   readonly existed: boolean
@@ -63,6 +96,23 @@ export function admit(layout: Layout.Layout, bytes: Uint8Array, ops: Ops = defau
   }
 }
 
+/**
+ * Admits bytes small enough to be a row. Nothing is written now: the bytes wait in `held`, the admitting handle's own,
+ * until a commit that needs them writes their row in its own transaction, so a refused or rolled-back commit leaves
+ * no row behind. Bytes already stored, as a row or as an older record's file, are checked and reused.
+ */
+export function hold(held: Map<string, Uint8Array>, found: Rows, layout: Layout.Layout, bytes: Uint8Array): Admitted {
+  const digest = Canonical.blobDigest(bytes)
+  if (held.has(digest)) return { digest, existed: true }
+  const stored = load(found, layout, digest)
+  if (stored === "corrupt")
+    throw new StoreError("blob-corrupt", `the blob ${digest} is stored with other bytes than its digest names`)
+  if (stored !== "missing") return { digest, existed: true }
+  // A copy, so a caller that reuses its buffer cannot change bytes already hashed.
+  held.set(digest, bytes.slice())
+  return { digest, existed: false }
+}
+
 /** Hashes the file at `file`. A directory or other non-file under a blob name is corrupt, not missing. */
 export function check(file: string, digest: Canonical.Digest): Check {
   return measure(file, digest).check
@@ -87,18 +137,32 @@ export function measure(file: string, digest: Canonical.Digest): { readonly chec
   }
 }
 
-/** The bytes of a stored blob, re-hashed as they are read. A flipped byte is refused. */
-export function read(layout: Layout.Layout, digest: string) {
+/**
+ * Hashes a stored blob and returns its size from the same read. Its row is looked up first, then its file: a record
+ * written before inline blobs keeps its small blobs as files.
+ */
+export function measureStored(found: Rows, layout: Layout.Layout, digest: Canonical.Digest) {
+  const row = found(digest)
+  if (row === undefined) return measure(Layout.blobPath(layout, digest), digest)
+  return { check: Canonical.blobDigest(row) === digest ? ("valid" as const) : ("corrupt" as const), size: row.length }
+}
+
+/** The bytes of a stored blob, row or file, re-hashed as they are read. A flipped byte is refused. */
+export function read(found: Rows, layout: Layout.Layout, digest: string) {
   if (!Canonical.isDigest(digest)) throw new StoreError("invalid-argument", "a blob is read by its sha256 digest")
-  const bytes = load(layout, digest)
+  const bytes = load(found, layout, digest)
   if (bytes === "missing") throw new StoreError("blob-missing", `the blob ${digest} is missing`)
   if (bytes === "corrupt") throw new StoreError("blob-corrupt", `the blob ${digest} does not match its digest`)
   return bytes
 }
 
-/** The bytes of a stored blob, checked against its digest in the one read, or why they cannot be had. */
-export function load(layout: Layout.Layout, digest: Canonical.Digest): Uint8Array | Exclude<Check, "valid"> {
-  const bytes = readFile(Layout.blobPath(layout, digest))
+/** The bytes of a stored blob, row or file, checked against its digest in the one read, or why they cannot be had. */
+export function load(
+  found: Rows,
+  layout: Layout.Layout,
+  digest: Canonical.Digest,
+): Uint8Array | Exclude<Check, "valid"> {
+  const bytes = found(digest) ?? readFile(Layout.blobPath(layout, digest))
   if (typeof bytes === "string") return bytes
   return Canonical.blobDigest(bytes) === digest ? bytes : "corrupt"
 }

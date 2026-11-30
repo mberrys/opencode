@@ -3,6 +3,7 @@ export * as Agents from "./agents.js"
 import type { AgentEditor } from "@opencode/plugin/effect/agent"
 import { Agent } from "@opencode/schema/agent"
 import type { Permission } from "@opencode/schema/permission"
+import { method } from "./skills.js"
 
 const RESEARCH = `You run one research project in this directory. The record in .research is the product; prose is a view of it.
 
@@ -23,6 +24,8 @@ const READER = `You answer one sub-question from stored sources. You have a fres
 Search the scholarly index with library_find, then add what is worth reading with library_add. Read the full text, not only the abstract. Use library_outline to find the sections that bear on the question, then library_read or library_grep.
 
 Quote the finding, not the framing. Cut the sentence with evidence_quote, then write the claim with evidence_claim and the role supports. A passage that cuts against the claim is evidence as well: quote it and use the role challenges or qualifies.
+
+When a claim rests on arithmetic over quoted numbers, such as a change or a share, do not work it out yourself: run it with evidence_compute, naming for each input the fragment that states it, and cite the computation in evidence_claim.
 
 Never quote from memory and never type a citation. If the sub-question cannot be answered from what you have, record a gap with evidence_gap that names the searches you ran and how to close it. Finish with a short report of what you read and what you wrote.
 
@@ -64,21 +67,21 @@ export function install(editor: AgentEditor, directory: string) {
     agent.description =
       "Plans a research question, runs readers over the library, checks gaps and composes a cited answer."
     agent.mode = "primary"
-    agent.system = RESEARCH
+    agent.system = RESEARCH + method("research")
     agent.permissions.push(...allowed, { action: "subagent", resource: "*", effect: "allow" })
   })
   editor.update(Agent.ID.make("reader"), (agent) => {
     agent.name = Agent.Name.make("Reader")
     agent.description = "Answers one sub-question from stored sources: searches, adds, reads, quotes and claims."
     agent.mode = "subagent"
-    agent.system = READER
+    agent.system = READER + method("reader")
     agent.permissions.push(...allowed, { action: "subagent", resource: "*", effect: "deny" })
   })
   editor.update(Agent.ID.make("writer"), (agent) => {
     agent.name = Agent.Name.make("Writer")
     agent.description = "Composes the answer from claims. Cannot search or read documents."
     agent.mode = "subagent"
-    agent.system = WRITER
+    agent.system = WRITER + method("writer")
     agent.permissions.push(
       { action: "*", resource: "*", effect: "deny" },
       { action: "research", resource: "*", effect: "allow" },

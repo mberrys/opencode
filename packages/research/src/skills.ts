@@ -1,3 +1,4 @@
+import type { Skill as Pinned } from "@opencode/research-library"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Skill } from "@opencode/schema/skill"
 
@@ -77,3 +78,36 @@ export const skills: readonly Skill.Info[] = [
     ].join("\n"),
   }),
 ]
+
+/**
+ * The skills each research agent works under. Their text is part of the agent's instructions, so the method an agent
+ * was given is exactly what its receipts pin. Any other agent calling a research tool gets no skills and pins none.
+ */
+export const roles: Readonly<Record<string, readonly string[]>> = {
+  research: ["scope-question"],
+  reader: ["search-strategy", "read-and-quote"],
+  writer: ["write-from-claims"],
+}
+
+/** The skills `agent` works under, in the order its instructions give them. */
+export function of(agent: string): readonly Skill.Info[] {
+  return (roles[agent] ?? []).map((id) => {
+    const skill = skills.find((item) => item.id === id)
+    if (skill === undefined) throw new Error(`the ${agent} agent names a skill that does not exist: ${id}`)
+    return skill
+  })
+}
+
+/** What a receipt pins for a call by `agent`: each skill's id and its one file. */
+export function sources(agent: string): readonly Pinned.Source[] {
+  return of(agent).map((skill) => ({ name: skill.id, files: { "SKILL.md": skill.content } }))
+}
+
+/** The method section appended to `agent`'s instructions: its skills, in full. */
+export function method(agent: string) {
+  const given = of(agent)
+  if (given.length === 0) return ""
+  return ["", "", "Work by these skills.", "", ...given.map((skill) => skill.content).flatMap((text) => [text, ""])]
+    .join("\n")
+    .trimEnd()
+}

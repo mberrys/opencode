@@ -68,7 +68,11 @@ export interface Reader {
 export interface Store extends Reader {
   /** The pids of dead processes whose staged files were swept when the record was opened. */
   readonly swept: readonly number[]
-  /** Stores bytes under their digest. Identical bytes are stored once. */
+  /**
+   * Stores bytes under their digest. Identical bytes are stored once. Bytes of `Blobs.INLINE_MAX_BYTES` or fewer are
+   * kept by this handle until one of its commits needs them and writes them into `record.db` in the same transaction;
+   * another handle cannot commit them, and bytes no commit needed are gone when the handle closes.
+   */
   admit(bytes: Uint8Array): Blobs.Admitted
   commit(request: CommitRequest): Committed
 }
@@ -89,18 +93,23 @@ export function open(directory: string, options: Options): Store {
   const layout = Layout.of(directory)
   fs.mkdirSync(layout.root, { recursive: true })
   const swept = Blobs.sweep(layout)
-  const db = Tables.openWriter(layout.database, options.projectId, options.busyTimeoutMs ?? BUSY_TIMEOUT_MS)
+  const busyTimeoutMs = options.busyTimeoutMs ?? BUSY_TIMEOUT_MS
+  const db = Tables.openWriter(layout.database, options.projectId, busyTimeoutMs)
   const opened = read(db, layout, options.projectId)
+  // Small blobs admitted and not yet committed, by digest.
+  const held = new Map<string, Uint8Array>()
   return {
     ...opened.reader,
     swept,
     admit: (bytes) => {
       opened.assertOpen()
-      return Blobs.admit(layout, bytes)
+      if (!(bytes instanceof Uint8Array)) throw new StoreError("invalid-argument", "a blob is bytes")
+      if (!Blobs.inline(bytes)) return Blobs.admit(layout, bytes)
+      return Blobs.hold(held, Blobs.rows(db), layout, bytes)
     },
     commit: (request) => {
       opened.assertOpen()
-      return commit(db, layout, opened.cache, options.projectId, request)
+      return commit(db, layout, opened.cache, held, options.projectId, busyTimeoutMs, request)
     },
   }
 }
@@ -112,7 +121,7 @@ export function openReadOnly(directory: string, options: { readonly busyTimeoutM
   return read(opened.db, layout, opened.projectId).reader
 }
 
-/** Every revision the record holds, parsed once and kept until another writer moves the head. */
+/** Every revision the record holds, parsed once; another writer's commits are added as they are read. */
 interface Cache {
   head: Head | undefined
   graph: Graph.Graph | undefined
@@ -161,7 +170,7 @@ function read(db: Database, layout: Layout.Layout, projectId: string) {
       if (!Canonical.isDigest(digest)) throw new StoreError("invalid-argument", "a blob is read by its sha256 digest")
       if (db.query("SELECT 1 FROM blob_refs WHERE digest = ? LIMIT 1").get(digest) === null)
         throw new StoreError("blob-unreferenced", `no commit references the blob ${digest}`)
-      return Blobs.read(layout, digest)
+      return Blobs.read(Blobs.rows(db), layout, digest)
     },
     copiesOf: (digest) => {
       const graph = current()
@@ -194,7 +203,9 @@ function commit(
   db: Database,
   layout: Layout.Layout,
   cache: Cache,
+  held: Map<string, Uint8Array>,
   projectId: string,
+  busyTimeoutMs: number,
   request: CommitRequest,
 ): Committed {
   const key = parseKey(request.key)
@@ -210,18 +221,24 @@ function commit(
   const digestOfRequest = Chain.request(ids)
   const required = [...new Set(revisions.flatMap(ResearchRecord.blobs))].toSorted() as Canonical.Digest[]
   // Hashing happens before the write lock, so a large file never holds it. Nothing deletes blobs, so inside the
-  // lock it is enough that each is still there. A quoted text is read once, and that read is its check.
+  // lock it is enough that each is still there. A quoted text is read once, and that read is its check. Bytes this
+  // handle holds were hashed when they were admitted.
   const quoted = new Set(
     revisions.flatMap((revision) => (revision.kind === "fragment" ? [revision.body.representationDigest] : [])),
   )
+  const blobRows = Blobs.rows(db)
   const texts = new Map<string, Uint8Array>(
-    required.filter((digest) => quoted.has(digest)).map((digest) => [digest, Blobs.read(layout, digest)] as const),
+    required
+      .filter((digest) => quoted.has(digest))
+      .map((digest) => [digest, held.get(digest) ?? Blobs.read(blobRows, layout, digest)] as const),
   )
   const sizes = new Map<string, number>(
     required
       .filter((digest) => !quoted.has(digest))
       .map((digest) => {
-        const found = Blobs.measure(Layout.blobPath(layout, digest), digest)
+        const bytes = held.get(digest)
+        if (bytes !== undefined) return [digest, bytes.length] as const
+        const found = Blobs.measureStored(blobRows, layout, digest)
         if (found.check === "missing") throw new StoreError("blob-missing", `the blob ${digest} has not been admitted`)
         if (found.check === "corrupt")
           throw new StoreError("blob-corrupt", `the blob ${digest} does not match its digest`)
@@ -244,45 +261,52 @@ function commit(
     if (bytes === undefined) return
     Fragment.verify({ representationDigest: digest as Canonical.Digest, selector: revision.body.selector, bytes })
   })
+  const rows = revisions.map((revision) => Canonical.json(revision))
+  const listed = Canonical.json(ids)
+  catchUp(db, projectId, cache)
 
-  const outcome = Tables.busy(() =>
-    db
-      .transaction((): { committed: Committed; graph?: Graph.Graph } => {
-        const replay = replayOf(db, key, ids, refs)
-        if (replay !== undefined) return { committed: replay }
-        const current = refresh(db, projectId, cache)
-        const head = current.head
-        const seq = (head?.seq ?? 0) + 1
-        required.forEach((digest) => {
-          if (!fs.existsSync(Layout.blobPath(layout, digest)))
-            throw new StoreError("blob-missing", `the blob ${digest} disappeared before the commit`)
-        })
-        const added = revisions.map((revision) => ({ seq, revision }))
-        const next = Graph.make(projectId, [...current.graph.entries, ...added])
-        const insertRevision = db.query(
-          "INSERT INTO revisions(revision_id, seq, object_id, kind, json) VALUES (?, ?, ?, ?, ?)",
-        )
-        revisions.forEach((revision) =>
-          insertRevision.run(revision.revisionId, seq, revision.objectId, revision.kind, Canonical.json(revision)),
-        )
-        const insertRef = db.query("INSERT INTO blob_refs(digest, seq) VALUES (?, ?)")
-        required.forEach((digest) => insertRef.run(digest, seq))
-        const prev = head?.digest ?? Chain.genesis(projectId)
-        const digest = Chain.digest({ seq, prev, key, request: digestOfRequest })
-        db.query("INSERT INTO commits(seq, prev, digest, key, request, revisions) VALUES (?, ?, ?, ?, ?, ?)").run(
-          seq,
-          prev,
-          digest,
-          key,
-          digestOfRequest,
-          Canonical.json(ids),
-        )
-        Failpoint.hit("beforeDbCommit")
-        return { committed: { seq, digest, revisions: refs, replayed: false }, graph: next }
-      })
-      .immediate(),
-  )
+  const outcome = Tables.immediate(db, busyTimeoutMs, (): { committed: Committed; graph?: Graph.Graph } => {
+    const replay = replayOf(db, key, ids, refs)
+    if (replay !== undefined) return { committed: replay }
+    const current = refresh(db, projectId, cache)
+    const head = current.head
+    const seq = (head?.seq ?? 0) + 1
+    // Held bytes are written here, in the commit's own transaction, so a refused or rolled-back commit leaves no
+    // row. Another writer may have committed the same bytes meanwhile, and its row is kept.
+    const insertBlob = db.query("INSERT INTO blobs(digest, bytes) VALUES (?, ?) ON CONFLICT(digest) DO NOTHING")
+    const hasRow = db.query<{ found: number }, [string]>("SELECT 1 AS found FROM blobs WHERE digest = ?")
+    required.forEach((digest) => {
+      const bytes = held.get(digest)
+      if (bytes !== undefined) return void insertBlob.run(digest, bytes)
+      if (hasRow.get(digest) === null && !fs.existsSync(Layout.blobPath(layout, digest)))
+        throw new StoreError("blob-missing", `the blob ${digest} disappeared before the commit`)
+    })
+    const added = revisions.map((revision) => ({ seq, revision }))
+    const next = Graph.extend(current.graph, added)
+    const insertRevision = db.query(
+      "INSERT INTO revisions(revision_id, seq, object_id, kind, json) VALUES (?, ?, ?, ?, ?)",
+    )
+    revisions.forEach((revision, index) =>
+      insertRevision.run(revision.revisionId, seq, revision.objectId, revision.kind, rows[index]),
+    )
+    const insertRef = db.query("INSERT INTO blob_refs(digest, seq) VALUES (?, ?)")
+    required.forEach((digest) => insertRef.run(digest, seq))
+    const prev = head?.digest ?? Chain.genesis(projectId)
+    const digest = Chain.digest({ seq, prev, key, request: digestOfRequest })
+    db.query("INSERT INTO commits(seq, prev, digest, key, request, revisions) VALUES (?, ?, ?, ?, ?, ?)").run(
+      seq,
+      prev,
+      digest,
+      key,
+      digestOfRequest,
+      listed,
+    )
+    Failpoint.hit("beforeDbCommit")
+    return { committed: { seq, digest, revisions: refs, replayed: false }, graph: next }
+  })
   Failpoint.hit("afterDbCommit")
+  // The bytes are stored now, by this commit or by the earlier one a replay found. A refusal keeps them for a retry.
+  required.forEach((digest) => held.delete(digest))
   // The cache moves only once the commit is durable.
   if (outcome.graph !== undefined) {
     cache.head = { seq: outcome.committed.seq, digest: outcome.committed.digest }
@@ -314,18 +338,37 @@ function replayOf(db: Database, key: string | null, ids: readonly string[], refs
   return undefined
 }
 
-/** Reloads the parsed revisions when another writer has moved the head since they were read. */
+/**
+ * Reads other writers' commits before the write lock is taken, so a commit reads under the lock only the commits that
+ * land meanwhile. It is only a head start: the commit decides under the lock, where a replay is still answered first
+ * and a damaged record still refuses the commit, so a failure here is left for that second read to meet.
+ */
+function catchUp(db: Database, projectId: string, cache: Cache) {
+  try {
+    db.transaction(() => refresh(db, projectId, cache)).deferred()
+  } catch {}
+}
+
+/**
+ * Brings the parsed revisions up to the stored head. A cache whose head is still in the chain reads only the commits
+ * after it and checks just their revisions; any other cache is reloaded and checked whole.
+ */
 function refresh(db: Database, projectId: string, cache: Cache): { graph: Graph.Graph; head: Head | undefined } {
   const head = headOf(db)
   if (cache.graph !== undefined && cache.head?.seq === head?.seq && cache.head?.digest === head?.digest)
     return { graph: cache.graph, head }
-  const entries = db
-    .query<{ seq: number; json: string }, []>("SELECT seq, json FROM revisions ORDER BY seq, rowid")
-    .all()
-    .map((row) => ({ seq: row.seq, revision: stored(row.json) }))
+  const since = cache.graph === undefined ? undefined : committedSince(db, cache.head, head)
+  const entries =
+    since ??
+    db
+      .query<{ seq: number; json: string }, []>("SELECT seq, json FROM revisions ORDER BY seq, rowid")
+      .all()
+      .map((row) => ({ seq: row.seq, revision: stored(row.json) }))
   const graph = (() => {
     try {
-      return Graph.make(projectId, entries)
+      return cache.graph !== undefined && since !== undefined
+        ? Graph.extend(cache.graph, since)
+        : Graph.make(projectId, entries)
     } catch (error) {
       throw new StoreError("store-corrupt", `the stored revisions break the contract; run verify: ${messageOf(error)}`)
     }
@@ -333,6 +376,35 @@ function refresh(db: Database, projectId: string, cache: Cache): { graph: Graph.
   cache.head = head
   cache.graph = graph
   return { graph, head }
+}
+
+/**
+ * The revisions of the commits after `cached`, in the order a full read returns them: by commit, then as the commit
+ * listed them, which is the order it wrote them in. `undefined` when they cannot be read that way: the cached head is
+ * no longer in the chain (the record was replaced or cut back), or a commit's list does not match its revisions.
+ */
+function committedSince(db: Database, cached: Head | undefined, head: Head | undefined) {
+  const after = cached?.seq ?? 0
+  if (head === undefined || head.seq < after) return undefined
+  if (
+    cached !== undefined &&
+    db.query<{ digest: string }, [number]>("SELECT digest FROM commits WHERE seq = ?").get(cached.seq)?.digest !==
+      cached.digest
+  )
+    return undefined
+  const rows = db
+    .query<{ seq: number; stored: number | null; json: string | null }, [number]>(
+      `SELECT c.seq AS seq, r.seq AS stored, r.json AS json
+       FROM commits c
+       JOIN json_each(CASE WHEN json_valid(c.revisions) THEN c.revisions ELSE '[]' END) j
+       LEFT JOIN revisions r ON r.revision_id = j.value
+       WHERE c.seq > ?
+       ORDER BY c.seq, j.key`,
+    )
+    .all(after)
+  if (new Set(rows.map((row) => row.seq)).size !== head.seq - after) return undefined
+  if (rows.some((row) => row.stored !== row.seq)) return undefined
+  return rows.map((row) => ({ seq: row.seq, revision: stored(row.json!) }))
 }
 
 /** A stored revision. One that no longer parses is damage to the record, never the caller's fault. */
