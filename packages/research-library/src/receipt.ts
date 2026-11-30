@@ -3,6 +3,7 @@ export * as Receipt from "./receipt.js"
 import { Canonical, Ref, ResearchRecord } from "@opencode/research-record"
 import type { Store, StoreError } from "@opencode/research-store"
 import { randomBytes } from "node:crypto"
+import { Skill } from "./skill.js"
 
 /** Who is acting: the program that writes measurements, and the context of the call that asked for them. */
 export interface Actor {
@@ -12,6 +13,11 @@ export interface Actor {
   /** Names the tool call, so a retry of it replays its commit instead of writing twice. */
   readonly key?: string
   readonly now?: () => Date
+  /**
+   * The skills the calling agent was given. Its receipts pin them, and the first commit that pins a skill stores its
+   * files too, so the record alone can show the method an agent worked under. A researcher's command has none.
+   */
+  readonly skills?: readonly Skill.Source[]
 }
 
 export interface Tool {
@@ -82,6 +88,38 @@ export function program<K extends ResearchRecord.Kind>(
 }
 
 /**
+ * The actor's skill pins, sorted, and the artifacts that store the files of each skill the record does not hold yet:
+ * one artifact per file (`Skill.FILE`), and one whose output is the file map the pin digests and whose inputs are
+ * those files (`Skill.SKILL`). Verify then requires every byte a pin names, and anyone can recompute the pin from them.
+ * The revisions go in the same commit as the receipt, which names them in `written`.
+ */
+export function skills(store: Store.Store, actor: Actor) {
+  const prepared = [...new Map((actor.skills ?? []).map(Skill.prepare).map((item) => [item.pin.digest, item])).values()]
+  const revisions = prepared
+    .filter((item) => !Skill.stored(store, item.pin.digest))
+    .flatMap((item) => {
+      const files = item.files.map((file) =>
+        program(store, actor, "artifact", {
+          inputs: [],
+          output: {
+            digest: store.admit(file.bytes).digest,
+            schema: "none",
+            mediaType: file.path.endsWith(".md") ? "text/markdown" : "text/plain",
+          },
+          transformation: Skill.FILE,
+        }),
+      )
+      const map = program(store, actor, "artifact", {
+        inputs: files.map(ResearchRecord.refOf).toSorted(Ref.compare),
+        output: { digest: store.admit(item.map).digest, schema: Skill.FILES, mediaType: "application/json" },
+        transformation: Skill.SKILL,
+      })
+      return [...files, map]
+    })
+  return { pins: Skill.sorted(prepared.map((item) => item.pin)), revisions }
+}
+
+/**
  * Commits `revisions` with the receipt of the tool call that wrote them, in one commit, as the contract requires. The
  * call's input and output are stored as files the receipt names.
  */
@@ -94,6 +132,8 @@ export function commit(
 ) {
   const input = store.admit(new TextEncoder().encode(Canonical.json(tool.input))).digest
   const output = store.admit(new TextEncoder().encode(Canonical.json(tool.output))).digest
+  const pinned = skills(store, actor)
+  const all = [...revisions, ...pinned.revisions]
   const receipt = program(store, actor, "receipt", {
     at: { started, ended: now(actor) },
     step: {
@@ -105,14 +145,14 @@ export function commit(
       output: { digest: output, schema: tool.schema.output },
     },
     // The contract keeps `written` sorted, so one set of revisions has one receipt.
-    written: revisions.map(ResearchRecord.refOf).toSorted(Ref.compare),
-    skills: [],
+    written: all.map(ResearchRecord.refOf).toSorted(Ref.compare),
+    skills: pinned.pins,
     lenses: [],
     outcome: { status: "ok" },
   })
   const committed = write(store, {
     ...(actor.key === undefined ? {} : { key: actor.key }),
-    revisions: [...revisions, receipt],
+    revisions: [...all, receipt],
   })
   return {
     receipt: ResearchRecord.refOf(receipt),
@@ -134,17 +174,19 @@ export function command(
   revisions: readonly ResearchRecord.Revision[],
 ) {
   const stored = store.admit(new TextEncoder().encode(Canonical.json(input.input))).digest
+  const pinned = skills(store, actor)
+  const all = [...revisions, ...pinned.revisions]
   const receipt = program(store, actor, "receipt", {
     at: { started, ended: now(actor) },
     step: { kind: "command", command: input.command, input: { digest: stored, schema: `${input.command}-input@1` } },
-    written: revisions.map(ResearchRecord.refOf).toSorted(Ref.compare),
-    skills: [],
+    written: all.map(ResearchRecord.refOf).toSorted(Ref.compare),
+    skills: pinned.pins,
     lenses: [],
     outcome: { status: "ok" },
   })
   const committed = write(store, {
     ...(actor.key === undefined ? {} : { key: actor.key }),
-    revisions: [...revisions, receipt],
+    revisions: [...all, receipt],
   })
   return { receipt: ResearchRecord.refOf(receipt), seq: committed.seq, attempts: committed.attempts }
 }

@@ -50,6 +50,7 @@ export function record(
     output: { digest: result, schema: RESULT, mediaType: "application/json" },
     transformation: TRANSFORMATION,
   })
+  const pinned = Receipt.skills(store, actor)
   const receipt = Receipt.program(store, actor, "receipt", {
     at: { started, ended: Receipt.now(actor) },
     step: {
@@ -61,12 +62,15 @@ export function record(
       calls: [],
       result: { digest: result, schema: RESULT },
     },
-    written: [ResearchRecord.refOf(artifact)],
-    skills: [],
+    written: [artifact, ...pinned.revisions].map(ResearchRecord.refOf).toSorted(Ref.compare),
+    skills: pinned.pins,
     lenses: [],
     outcome: { status: "ok" },
   })
-  Receipt.write(store, { ...(actor.key === undefined ? {} : { key: actor.key }), revisions: [artifact, receipt] })
+  Receipt.write(store, {
+    ...(actor.key === undefined ? {} : { key: actor.key }),
+    revisions: [artifact, ...pinned.revisions, receipt],
+  })
   return {
     artifact: ResearchRecord.refOf(artifact),
     receipt: ResearchRecord.refOf(receipt),
