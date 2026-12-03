@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Pdf } from "../src/pdf.js"
 import { Tree } from "../src/tree.js"
-import { PAPER, makePdf } from "./fixture/pdf.js"
+import { PAPER, makePdf, type Drawn } from "./fixture/pdf.js"
 
 describe("reading a PDF's text layer", () => {
   test("finds headings, joins hyphenated lines, and leaves out running heads and page numbers", async () => {
@@ -48,5 +48,58 @@ describe("reading a PDF's text layer", () => {
   test("a PDF with no text layer yields no blocks, and a broken one is refused", async () => {
     expect((await Pdf.blocks(makePdf([[]]))).blocks).toEqual([])
     expect(Pdf.blocks(new TextEncoder().encode("%PDF-1.7 bytes"))).rejects.toThrow()
+  })
+})
+
+describe("reading order and words across lines", () => {
+  const body = (y: number, text: string): Drawn => ({ size: 11, x: 72, y, text })
+  const note = (y: number, text: string): Drawn => ({ size: 8, x: 72, y, text })
+  const heads = (page: number): Drawn[] => [
+    { size: 9, x: 72, y: 760, text: page % 2 ? "Journal of Tests 4 (2020)" : "Author: A Paper About Things" },
+    { size: 9, x: 300, y: 40, text: String(page) },
+  ]
+
+  test("reads a sentence straight across a page break, with that page's footnotes after its paragraph", async () => {
+    const read = await Pdf.blocks(
+      makePdf([
+        [
+          ...heads(1),
+          body(700, "The first page of the paper has enough body text to set the size"),
+          body(686, "of the body. A sentence runs to the foot of the page and goes"),
+          note(100, "1 A footnote that belongs to this page, set in small type."),
+        ],
+        [
+          ...heads(2),
+          body(700, "on to the next page, where it ends. A new sentence follows it."),
+          body(686, "Then more."),
+        ],
+        [...heads(3), body(700, "A third page keeps the running heads repeating on enough pages.")],
+        [...heads(4), body(700, "A fourth page has its own text and the left running head again.")],
+        [...heads(5), body(700, "A fifth page, so that each running head is on three pages.")],
+        [...heads(6), body(700, "A sixth page, the last one.")],
+      ]),
+    )
+    const texts = read.blocks.map((block) => block.text)
+    expect(texts.join("\n")).toContain("the foot of the page and goes on to the next page, where it ends.")
+    expect(texts).toContain("1 A footnote that belongs to this page, set in small type.")
+    expect(texts.indexOf("1 A footnote that belongs to this page, set in small type.")).toBeGreaterThan(0)
+    expect(texts.join("\n")).not.toContain("Journal of Tests")
+    expect(texts.join("\n")).not.toContain("Author: A Paper")
+  })
+
+  test("keeps a hyphen before a capital and in a compound the document hyphenates elsewhere", async () => {
+    const read = await Pdf.blocks(
+      makePdf([
+        [
+          body(700, "Counter-history is a theme here, and the post-"),
+          body(686, "Marxist reading of counter-"),
+          body(672, "history differs from a compu-"),
+          body(658, "tation of the record, which is long."),
+        ],
+      ]),
+    )
+    expect(read.blocks.map((block) => block.text).join(" ")).toBe(
+      "Counter-history is a theme here, and the post-Marxist reading of counter-history differs from a computation of the record, which is long.",
+    )
   })
 })
