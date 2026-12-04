@@ -17,6 +17,8 @@ on:
 
 jobs:
   close:
+    # Upstream maintenance: don't close or label PRs and issues in forks.
+    if: github.repository == 'anomalyco/opencode'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     permissions:
