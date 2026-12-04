@@ -549,6 +549,8 @@ describe("LocationServiceMap", () => {
             "edit",
             "glob",
             "grep",
+            // Fork-only: the orchestrator plugin's subagent-to-parent messaging tool.
+            "message_parent",
             "patch",
             "question",
             "read",
@@ -571,6 +573,8 @@ describe("LocationServiceMap", () => {
             "edit",
             "glob",
             "grep",
+            // Fork-only: the orchestrator plugin's subagent-to-parent messaging tool.
+            "message_parent",
             "patch",
             "question",
             "read",

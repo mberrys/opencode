@@ -1,5 +1,4 @@
 import { expect } from "bun:test"
-import { Agent } from "@opencode/core/agent"
 import { Automation } from "@opencode/core/automation"
 import { AutomationTable } from "@opencode/core/automation/sql"
 import { Bus } from "@opencode/core/bus"
@@ -25,6 +24,7 @@ import { offlineModels } from "./fixture/models"
 import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { OrchestratorPlugin } from "@opencode/core/plugin/orchestrator"
 
 const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Automation.node, Bus.node, Database.node, Instance.node, Session.node]), [
@@ -51,7 +51,7 @@ it.live("approves the fixed command once and records a failed exit without wakin
     const automations = yield* Automation.Service
     const invocation = Permission.invocation({
       sessionID: session.id,
-      agent: Agent.defaultID,
+      agent: OrchestratorPlugin.ID, // Fork-only: new sessions start on the orchestrator.
       messageID: SessionMessage.ID.make("msg_automation_shell"),
       id: Tool.CallID.make("automation_create"),
     })
@@ -195,7 +195,7 @@ it.live("rejects a shell action that changes to a denied external directory", ()
         },
         Permission.invocation({
           sessionID: session.id,
-          agent: Agent.defaultID,
+          agent: OrchestratorPlugin.ID, // Fork-only: new sessions start on the orchestrator.
           messageID: SessionMessage.ID.make("msg_external_directory"),
           id: Tool.CallID.make("automation_create"),
         }),

@@ -466,6 +466,7 @@ describe("the research agents' permissions", () => {
   test("run on the Anthropic API by default: Sonnet 5.5 leads, Haiku 5.5 reads, criticizes and writes", () => {
     const agents = new Map<string, { model?: unknown; permissions: unknown[] }>()
     const editor = {
+      get: (id: string) => agents.get(id),
       update: (id: string, edit: (agent: { model?: unknown; permissions: unknown[] }) => void) => {
         const agent = agents.get(id) ?? { permissions: [] }
         edit(agent)
@@ -473,9 +474,32 @@ describe("the research agents' permissions", () => {
       },
     }
     Agents.install(editor as never, "/work/project")
+    expect(agents.has("orchestrator")).toBe(false)
     expect(agents.get("critic")?.model).toEqual({ id: "claude-haiku-5-5", providerID: "anthropic" })
     expect(agents.get("research")?.model).toEqual({ id: "claude-sonnet-5-5", providerID: "anthropic" })
     expect(agents.get("reader")?.model).toEqual({ id: "claude-haiku-5-5", providerID: "anthropic" })
     expect(agents.get("writer")?.model).toEqual({ id: "claude-haiku-5-5", providerID: "anthropic" })
+  })
+
+  test("make the orchestrator the lead researcher, and let readers and critics message it", () => {
+    type Agent = { system?: string; permissions: { action: string; effect: string }[] }
+    const agents = new Map<string, Agent>([["orchestrator", { permissions: [] }]])
+    const editor = {
+      get: (id: string) => agents.get(id),
+      update: (id: string, edit: (agent: Agent) => void) => {
+        const agent = agents.get(id) ?? { permissions: [] }
+        edit(agent)
+        agents.set(id, agent)
+      },
+    }
+    Agents.install(editor as never, "/work/project")
+    const lead = agents.get("orchestrator")!
+    expect(lead.system).toStartWith(Agents.LEAD)
+    expect(lead.system).toContain(agents.get("research")!.system!)
+    for (const action of ["library", "evidence", "research"])
+      expect(lead.permissions).toContainEqual({ action, resource: "*", effect: "allow" })
+    for (const id of ["reader", "critic"])
+      expect(agents.get(id)!.permissions.at(-1)).toEqual({ action: "message_parent", resource: "*", effect: "allow" })
+    expect(agents.get("writer")!.permissions).not.toContainEqual(expect.objectContaining({ action: "message_parent" }))
   })
 })
