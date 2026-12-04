@@ -263,10 +263,21 @@ export const requirements = LayerNode.group([
 
 export type InternalPlugin = Plugin<Requirements | Scope.Scope>
 
+/**
+ * With the research flag on, automatic compaction runs when a session's context reaches 400k tokens, not near the top
+ * of the window (Michael, 2026-12-04). Compaction is configured as room kept free below the window, so this is the
+ * window minus 400k: on a 1M-token window it keeps 600k free. A window of 600k or less ignores a buffer that large and
+ * keeps core's default. Config files register later and override it.
+ */
+export const RESEARCH_COMPACT_AT = 400_000
+const RESEARCH_WINDOW = 1_000_000
+
 const Research = {
   id: ResearchPlugin.id,
   effect: Effect.fn("ResearchPlugin")(function* (ctx: PluginContext) {
     if (!(yield* Flag.enabled("research"))) return
+    const compaction = yield* SessionCompaction.Service
+    yield* compaction.transform((editor) => editor.configure({ buffer: RESEARCH_WINDOW - RESEARCH_COMPACT_AT }))
     yield* ResearchPlugin.effect(ctx)
   }),
 }
