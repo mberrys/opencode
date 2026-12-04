@@ -59,6 +59,11 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
   subagent_depth: NonNegativeInt.pipe(optional).annotate({
     description: "Maximum subagent nesting depth. Defaults to 1.",
   }),
+  // Fork-only (mberrys/opencode): read by core's orchestrator plugin.
+  model_tiers: Schema.Array(Schema.String).pipe(optional).annotate({
+    description:
+      'Models from the lead down, as "providerID/modelID": the orchestrator and research lead use the first, subagents such as general, critic and writer the second, and narrow subagents such as explore and reader the third (or the second when there is no third). Defaults to ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"]. An agent\'s own model in config still wins.',
+  }),
   location_idle_timeout: Schema.Union([Schema.DurationFromString, Schema.Literal(false)])
     .pipe(optional)
     .annotate({

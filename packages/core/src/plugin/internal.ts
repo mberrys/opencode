@@ -347,6 +347,8 @@ const pre = [
   WebSearchTool.Plugin,
   WriteTool.Plugin,
   Research,
+  // Fork-only: model tiers for the orchestrator and subagents, after Research so they cover its agents.
+  OrchestratorPlugin.Tiers,
   WarmingPlugin.Plugin,
 ] as const satisfies readonly InternalPlugin[]
 

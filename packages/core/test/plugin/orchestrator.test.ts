@@ -4,6 +4,9 @@ import type { Tool } from "@opencode/schema/tool"
 import type { SessionContext } from "@opencode/plugin/effect/session"
 import { SessionSystemPrompt } from "@opencode/core/session/system-prompt"
 import { Agent } from "@opencode/core/agent"
+import { Config } from "@opencode/core/config"
+import { Model } from "@opencode/core/model"
+import { Provider } from "@opencode/core/provider"
 import { Bus } from "@opencode/core/bus"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
@@ -33,7 +36,7 @@ const parentID = Session.ID.make("ses_orchestrator_parent")
 const childID = Session.ID.make("ses_orchestrator_child")
 
 /** Installs core's agents, then the orchestrator, against the real agent state and a stub session domain. */
-const install = Effect.fnUntraced(function* () {
+const install = Effect.fnUntraced(function* (modelTiers?: string[]) {
   const agent = yield* Agent.Service
   const tools = new Map<string, Tool.Info>()
   const sent: { sessionID: string; text: string; delivery?: string; metadata?: unknown }[] = []
@@ -63,6 +66,18 @@ const install = Effect.fnUntraced(function* () {
   })
   yield* AgentPlugin.Plugin.effect(context)
   yield* OrchestratorPlugin.Plugin.effect(context)
+  yield* OrchestratorPlugin.Tiers.effect(context).pipe(
+    Effect.provideService(
+      Config.Service,
+      // SAFETY: Tiers reads only the config entries.
+      Config.Service.of({
+        entries: () =>
+          Effect.succeed(
+            modelTiers === undefined ? [] : [{ type: "document", info: { experimental: { model_tiers: modelTiers } } }],
+          ),
+      } as never),
+    ),
+  )
   return { agent, tools, sent, hooks }
 })
 
@@ -85,32 +100,67 @@ describe("OrchestratorPlugin", () => {
     }),
   )
 
-  it.effect("delegates changes: no edits, subagents allowed, on Sonnet with explore on Haiku", () =>
+  it.effect("delegates changes: no edits, subagents allowed, messaging only for subagents", () =>
     Effect.gen(function* () {
       const { agent } = yield* install()
       const info = (yield* agent.get(OrchestratorPlugin.ID))!
       expect(info.mode).toBe("primary")
       // The prompt is added beside core's base prompt by the context hook, not as a replacement for it.
       expect(info.system).toBeUndefined()
-      expect(info.model).toEqual(OrchestratorPlugin.MODELS.orchestrator)
       expect(Permission.evaluate("edit", "src/a.ts", info.permissions).effect).toBe("deny")
       expect(Permission.evaluate("subagent", "general", info.permissions).effect).toBe("allow")
       expect(Permission.evaluate("read", "/project/a.ts", info.permissions).effect).toBe("allow")
       expect(Permission.evaluate(OrchestratorPlugin.MESSAGE_PARENT, "*", info.permissions).effect).toBe("deny")
-
       const explore = (yield* agent.get(Agent.ID.make("explore")))!
-      expect(explore.model).toEqual(OrchestratorPlugin.MODELS.narrow)
       expect(Permission.evaluate(OrchestratorPlugin.MESSAGE_PARENT, "*", explore.permissions).effect).toBe("allow")
       expect(Permission.evaluate("edit", "*", explore.permissions).effect).toBe("deny")
-      // general takes the deep work on the orchestrator's model, and may message it under the default allow.
       const general = (yield* agent.get(Agent.ID.make("general")))!
-      expect(general.model).toEqual(OrchestratorPlugin.MODELS.orchestrator)
-      const light = (yield* agent.get(OrchestratorPlugin.LIGHT))!
-      expect(light.mode).toBe("subagent")
-      expect(light.model).toEqual(OrchestratorPlugin.MODELS.narrow)
-      expect(Permission.evaluate("subagent", "*", light.permissions).effect).toBe("deny")
-      expect(Permission.evaluate("edit", "*", light.permissions).effect).toBe("allow")
       expect(Permission.evaluate(OrchestratorPlugin.MESSAGE_PARENT, "*", general.permissions).effect).toBe("allow")
+    }),
+  )
+
+  const ref = (id: string) => ({ id: Model.ID.make(id), providerID: Provider.ID.make("anthropic") })
+  const models = Effect.fnUntraced(function* (agent: Agent.Interface) {
+    return Object.fromEntries(
+      yield* Effect.forEach(["orchestrator", "general", "explore"], (id) =>
+        agent.get(Agent.ID.make(id)).pipe(Effect.map((info) => [id, info?.model] as const)),
+      ),
+    )
+  })
+
+  it.effect("defaults to Sonnet leading and Haiku for subagents", () =>
+    Effect.gen(function* () {
+      const { agent } = yield* install()
+      expect(yield* models(agent)).toEqual({
+        orchestrator: ref("claude-sonnet-5-5"),
+        general: ref("claude-haiku-5-5"),
+        explore: ref("claude-haiku-5-5"),
+      })
+    }),
+  )
+
+  it.effect("swaps the chain from config: opus > sonnet > haiku", () =>
+    Effect.gen(function* () {
+      const { agent } = yield* install([
+        "anthropic/claude-opus-5-5",
+        "anthropic/claude-sonnet-5-5",
+        "anthropic/claude-haiku-5-5",
+      ])
+      expect(yield* models(agent)).toEqual({
+        orchestrator: ref("claude-opus-5-5"),
+        general: ref("claude-sonnet-5-5"),
+        explore: ref("claude-haiku-5-5"),
+      })
+    }),
+  )
+
+  it.effect("fills missing tiers from the one above, and skips malformed entries", () =>
+    Effect.sync(() => {
+      const fable = ref("claude-fable-5-2")
+      expect(OrchestratorPlugin.tiers(["anthropic/claude-fable-5-2"])).toEqual([fable, fable, fable])
+      const opus = ref("claude-opus-5-5")
+      expect(OrchestratorPlugin.tiers(["opus", "anthropic/claude-opus-5-5", "anthropic/"])).toEqual([opus, opus, opus])
+      expect(OrchestratorPlugin.tiers(["nonsense"])).toEqual(OrchestratorPlugin.tiers(undefined))
     }),
   )
 
@@ -159,6 +209,7 @@ describe("OrchestratorPlugin", () => {
       options: {},
       tools: {
         read: { description: "", input: {} },
+        subagent: { description: "", input: { properties: { model: { description: "NEVER set this" } } } },
         [OrchestratorPlugin.MESSAGE_PARENT]: { description: "", input: {} },
       },
     }) as unknown as SessionContext
@@ -166,7 +217,7 @@ describe("OrchestratorPlugin", () => {
   it.effect("adds its prompt after core's base prompt, once, keeping an agent's own addition last", () =>
     Effect.gen(function* () {
       const { hooks } = yield* install()
-      const base = SessionSystemPrompt.make(["read"])
+      const base = SessionSystemPrompt.make(["read", "subagent", OrchestratorPlugin.MESSAGE_PARENT])
       const head = `${base}\n\n${OrchestratorPlugin.PROMPT}`
       const plain = request(parentID, OrchestratorPlugin.ID, base)
       yield* Effect.forEach(hooks, (hook) => hook(plain))
@@ -180,6 +231,13 @@ describe("OrchestratorPlugin", () => {
       const build = request(parentID, "build", base)
       yield* Effect.forEach(hooks, (hook) => hook(build))
       expect(build.system[0]!.text).toBe(base)
+      // Only the orchestrator is told it may pick a subagent's model, up the ladder to Fable 5.2.
+      const describe = (request: SessionContext) =>
+        (request.tools.subagent!.input as { properties: { model: { description: string } } }).properties.model
+          .description
+      expect(describe(plain)).toBe(OrchestratorPlugin.MODEL_DESCRIPTION)
+      expect(describe(plain)).toContain("anthropic/claude-fable-5-2")
+      expect(describe(build)).toBe("NEVER set this")
     }),
   )
 
@@ -189,8 +247,8 @@ describe("OrchestratorPlugin", () => {
       const root = request(parentID, "build", "")
       const child = request(childID, "explore", "")
       yield* Effect.forEach(hooks, (hook) => Effect.andThen(hook(root), hook(child)))
-      expect(Object.keys(root.tools)).toEqual(["read"])
-      expect(Object.keys(child.tools)).toEqual(["read", OrchestratorPlugin.MESSAGE_PARENT])
+      expect(Object.keys(root.tools)).toEqual(["read", "subagent"])
+      expect(Object.keys(child.tools)).toEqual(["read", "subagent", OrchestratorPlugin.MESSAGE_PARENT])
     }),
   )
 })
