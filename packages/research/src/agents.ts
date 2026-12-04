@@ -2,6 +2,8 @@ export * as Agents from "./agents.js"
 
 import type { AgentEditor } from "@opencode/plugin/effect/agent"
 import { Agent } from "@opencode/schema/agent"
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
 import type { Permission } from "@opencode/schema/permission"
 import { method } from "./skills.js"
 
@@ -60,6 +62,15 @@ export function rules(directory: string): Permission.Rule[] {
   ]
 }
 
+/**
+ * The default models, on the Anthropic API (Michael, 2026-12-04): Sonnet 5.5 for the lead, which plans and checks, and
+ * Haiku 5.5 for the subagents, which read and write. An agent's `model` in a config file still overrides them.
+ */
+export const MODELS = {
+  lead: { id: Model.ID.make("claude-sonnet-5-5"), providerID: Provider.ID.make("anthropic") },
+  subagent: { id: Model.ID.make("claude-haiku-5-5"), providerID: Provider.ID.make("anthropic") },
+}
+
 export function install(editor: AgentEditor, directory: string) {
   const allowed = rules(directory)
   editor.update(Agent.ID.make("research"), (agent) => {
@@ -67,6 +78,7 @@ export function install(editor: AgentEditor, directory: string) {
     agent.description =
       "Plans a research question, runs readers over the library, checks gaps and composes a cited answer."
     agent.mode = "primary"
+    agent.model = MODELS.lead
     agent.system = RESEARCH + method("research")
     agent.permissions.push(...allowed, { action: "subagent", resource: "*", effect: "allow" })
   })
@@ -74,6 +86,7 @@ export function install(editor: AgentEditor, directory: string) {
     agent.name = Agent.Name.make("Reader")
     agent.description = "Answers one sub-question from stored sources: searches, adds, reads, quotes and claims."
     agent.mode = "subagent"
+    agent.model = MODELS.subagent
     agent.system = READER + method("reader")
     agent.permissions.push(...allowed, { action: "subagent", resource: "*", effect: "deny" })
   })
@@ -81,6 +94,7 @@ export function install(editor: AgentEditor, directory: string) {
     agent.name = Agent.Name.make("Writer")
     agent.description = "Composes the answer from claims. Cannot search or read documents."
     agent.mode = "subagent"
+    agent.model = MODELS.subagent
     agent.system = WRITER + method("writer")
     agent.permissions.push(
       { action: "*", resource: "*", effect: "deny" },

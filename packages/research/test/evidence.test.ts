@@ -410,4 +410,19 @@ describe("the research agents' permissions", () => {
       { action: "read", resource: "*.env.example", effect: "allow" },
     ])
   })
+
+  test("run on the Anthropic API by default: Sonnet 5.5 leads, Haiku 5.5 reads and writes", () => {
+    const agents = new Map<string, { model?: unknown; permissions: unknown[] }>()
+    const editor = {
+      update: (id: string, edit: (agent: { model?: unknown; permissions: unknown[] }) => void) => {
+        const agent = agents.get(id) ?? { permissions: [] }
+        edit(agent)
+        agents.set(id, agent)
+      },
+    }
+    Agents.install(editor as never, "/work/project")
+    expect(agents.get("research")?.model).toEqual({ id: "claude-sonnet-5-5", providerID: "anthropic" })
+    expect(agents.get("reader")?.model).toEqual({ id: "claude-haiku-5-5", providerID: "anthropic" })
+    expect(agents.get("writer")?.model).toEqual({ id: "claude-haiku-5-5", providerID: "anthropic" })
+  })
 })
