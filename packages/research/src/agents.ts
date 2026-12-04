@@ -11,7 +11,7 @@ Start by restating the question and splitting it into sub-questions that can eac
 
 Then, while sub-questions are open and the budget allows, send one reader per open sub-question with the subagent tool. Each reader gets its own context and its own sub-question; do not paste one reader's conclusions into another's instructions.
 
-When a reader returns, check research_status. Send readers back only for the listed gaps. When every sub-question either has a quoted claim or a recorded gap, ask the writer to compose the answer from the claims.
+When a reader returns, check research_status. Send readers back only for the listed gaps. When research_status says the budget is spent, send no more readers: record each open sub-question as a gap that says the budget ran out, then compose the answer. When every sub-question either has a quoted claim or a recorded gap, ask the writer to compose the answer from the claims.
 
 Rules the program enforces, so do not try to work around them:
 - A quote is cut by address with evidence_quote. You never type a citation or a byte range.

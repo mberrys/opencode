@@ -20,7 +20,11 @@ The research record's command line. Every command but `run` works on the record 
 | `show <id>`                       | The newest revision, as JSON.                              | No record, or no object has the id.                                                      | —                                                                           |
 | `add <target>`                    | Added, or declined at the prompt (`nothing was recorded`). | No record, or the file or URL could not be added.                                        | —                                                                           |
 | `adopt <claim>`, `reject <claim>` | Ruled, or declined at the prompt (`nothing was recorded`). | No record, not a claim, or not at a terminal: a ruling counts only when confirmed there. | —                                                                           |
-| `run <question>`                  | The run finished.                                          | The server has no research agent (the `research` flag is off), or the run failed.        | —                                                                           |
+| `run <question>`                  | The run finished, gaps and "no support" included.          | The server has no research agent (the `research` flag is off), or the run failed.        | —                                                                           |
+
+A run that ends with open sub-questions recorded as gaps, or that finds the sources do not support the question, has
+finished: it exits 0. The answer discloses each gap. 1 means the run could not finish (board #31 item 1, decided
+2026-12-04).
 
 `run` uses the running server, or starts one for itself when none is running. The server needs the `research` flag
 (`OPENCODE_FLAGS=research` or `experimental.research`; on by default in local and dev builds). With

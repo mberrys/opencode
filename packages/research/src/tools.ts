@@ -458,7 +458,7 @@ export function install(ctx: Pick<Context, "tool" | "permission" | "session" | "
     editor.add({
       name: "status",
       description:
-        "What this run still owes: sub-questions with neither a claim nor a gap, and claims with no evidence.",
+        "What this run still owes: sub-questions with neither a claim nor a gap, and claims with no evidence. Also what the run has spent against its budget: minutes and model calls.",
       options: { namespace: "research", permission: "research" },
       input: Schema.Struct({}),
       output: StatusOutput,
@@ -473,6 +473,7 @@ export function install(ctx: Pick<Context, "tool" | "permission" | "session" | "
                     `${result.question}: ${result.claims} claims, ${result.gaps} gaps`,
                     ...result.open.map((item) => `- ${item.detail}. To close: ${item.close}.`),
                     result.open.length === 0 ? "nothing is open" : "",
+                    budgetLine(result.budget),
                   ]
                     .filter((line) => line !== "")
                     .join("\n"),
@@ -628,6 +629,8 @@ const CheckOutput = Schema.Struct({
 
 const ProtocolOutput = Schema.Struct({ protocol: Schema.String, run: Schema.String, receipt: Schema.String })
 
+const Spent = Schema.Struct({ used: Schema.Number, limit: Schema.optional(Schema.Number) })
+
 const StatusOutput = Schema.Struct({
   protocol: Schema.optional(Schema.String),
   question: Schema.optional(Schema.String),
@@ -636,7 +639,18 @@ const StatusOutput = Schema.Struct({
   open: Schema.Array(
     Schema.Struct({ subquestion: Schema.optional(Schema.String), detail: Schema.String, close: Schema.String }),
   ),
+  budget: Schema.Struct({ minutes: Spent, modelCalls: Spent, over: Schema.Boolean }),
 })
+
+const of = (spent: { readonly used: number; readonly limit?: number }) =>
+  spent.limit === undefined ? `${spent.used}` : `${spent.used} of ${spent.limit}`
+
+function budgetLine(budget: Evidence.Budget) {
+  const line = `budget: ${of(budget.minutes)} minutes, ${of(budget.modelCalls)} model calls`
+  return budget.over
+    ? `${line}. The budget is spent: send no more readers, record every open sub-question as a gap, then compose the answer.`
+    : line
+}
 
 const AnswerOutput = Schema.Struct({ answer: Schema.String, receipt: Schema.String, markdown: Schema.String })
 

@@ -258,11 +258,41 @@ export function gap(
   return { ...result, receipt: written.receipt.objectId }
 }
 
-/** One setting sets every budget, and it is written into the protocol so two runs can be compared. */
+/**
+ * One setting sets every budget, and it is written into the protocol so two runs can be compared. The deep setting is
+ * the run the layer gates were sized for (board #21, #27): 8 sub-questions with 12 sources each, read in full text, in
+ * up to 3 loop passes, inside 60 minutes, 500 model calls and 25 million input tokens.
+ */
 export function budgets(effort: Effort) {
-  if (effort === "fast") return { subquestions: 2, sourcesPerSubquestion: 3, readFullText: false, gapRounds: 1 }
-  if (effort === "deep") return { subquestions: 8, sourcesPerSubquestion: 20, readFullText: true, gapRounds: 4 }
-  return { subquestions: 4, sourcesPerSubquestion: 8, readFullText: true, gapRounds: 2 }
+  if (effort === "fast")
+    return {
+      subquestions: 2,
+      sourcesPerSubquestion: 3,
+      readFullText: false,
+      gapRounds: 1,
+      minutes: 10,
+      modelCalls: 60,
+      inputTokens: 2_000_000,
+    }
+  if (effort === "deep")
+    return {
+      subquestions: 8,
+      sourcesPerSubquestion: 12,
+      readFullText: true,
+      gapRounds: 3,
+      minutes: 60,
+      modelCalls: 500,
+      inputTokens: 25_000_000,
+    }
+  return {
+    subquestions: 4,
+    sourcesPerSubquestion: 8,
+    readFullText: true,
+    gapRounds: 2,
+    minutes: 30,
+    modelCalls: 200,
+    inputTokens: 10_000_000,
+  }
 }
 
 /** Starts a run: the protocol is written under a new run id, which every later call in the run carries. */
@@ -303,7 +333,7 @@ export interface Open {
 }
 
 /** What a run still owes: sub-questions with neither a claim nor a gap, and claims with no evidence. */
-export function status(graph: Graph.Graph, run: string) {
+export function status(graph: Graph.Graph, run: string, now = new Date()) {
   const protocol = protocolOf(graph, run)
   const inRun = graph
     .inRun(run)
@@ -356,6 +386,30 @@ export function status(graph: Graph.Graph, run: string) {
     claims: claims.length,
     gaps: gaps.size,
     open,
+    budget: spent(graph, run, protocol, now),
+  }
+}
+
+/**
+ * What the run has spent against its protocol's limits: minutes since the protocol was written, and the model calls
+ * captured on the record. Over any limit, the run stops sending readers and records what is left as gaps.
+ */
+export type Budget = ReturnType<typeof spent>
+
+function spent(graph: Graph.Graph, run: string, protocol: ReturnType<typeof protocolOf>, now: Date) {
+  const limits = protocol?.body.budgets ?? {}
+  const number = (key: string) => (typeof limits[key] === "number" ? (limits[key] as number) : undefined)
+  const receipts = graph.inRun(run).flatMap((entry) => (entry.revision.kind === "receipt" ? [entry.revision.body] : []))
+  const opened = receipts.find((body) => body.step.kind === "tool" && body.step.tool === "research.protocol")
+  const calls = receipts.filter((body) => body.step.kind === "model").length
+  const minutes = opened === undefined ? 0 : Math.floor((now.getTime() - Date.parse(opened.at.started)) / 60_000)
+  const limit = { minutes: number("minutes"), modelCalls: number("modelCalls") }
+  return {
+    minutes: { used: minutes, ...(limit.minutes === undefined ? {} : { limit: limit.minutes }) },
+    modelCalls: { used: calls, ...(limit.modelCalls === undefined ? {} : { limit: limit.modelCalls }) },
+    over:
+      (limit.minutes !== undefined && minutes >= limit.minutes) ||
+      (limit.modelCalls !== undefined && calls >= limit.modelCalls),
   }
 }
 

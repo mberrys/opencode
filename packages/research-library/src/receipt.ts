@@ -191,6 +191,47 @@ export function command(
   return { receipt: ResearchRecord.refOf(receipt), seq: committed.seq, attempts: committed.attempts }
 }
 
+/** One model call as it went over the wire: the request body sent, and the response body or why there was none. */
+export interface Model {
+  readonly provider: string
+  readonly model: string
+  /** The exact request body. Headers are left out: they carry the credential. */
+  readonly request: Uint8Array
+  /** The response body as received, streamed bodies included. Absent when the call failed before a body arrived. */
+  readonly response?: Uint8Array
+  /** Set when the call failed, such as `http-503`. */
+  readonly error?: string
+}
+
+/** The blob schemas of a captured call: the provider's own wire format, opaque to the record. */
+export const MODEL_REQUEST = "provider-http-request-body@1"
+export const MODEL_RESPONSE = "provider-http-response-body@1"
+
+/**
+ * Commits the receipt of one model call, with the request and response bodies stored as blobs. It writes nothing
+ * else: the call is an audit trail of what the model was sent and said, and no tier or claim depends on it.
+ */
+export function model(store: Store.Store, actor: Actor, started: string, call: Model) {
+  const request = store.admit(call.request).digest
+  const response = call.response === undefined ? undefined : store.admit(call.response).digest
+  const receipt = program(store, actor, "receipt", {
+    at: { started, ended: now(actor) },
+    step: {
+      kind: "model",
+      provider: call.provider,
+      model: call.model,
+      request: { digest: request, schema: MODEL_REQUEST },
+      response: response === undefined ? "none" : { digest: response, schema: MODEL_RESPONSE },
+    },
+    written: [],
+    skills: [],
+    lenses: [],
+    outcome: call.error === undefined ? { status: "ok" } : { status: "failed", error: call.error },
+  })
+  const committed = write(store, { ...(actor.key === undefined ? {} : { key: actor.key }), revisions: [receipt] })
+  return { receipt: ResearchRecord.refOf(receipt), seq: committed.seq, attempts: committed.attempts }
+}
+
 export function now(actor: Actor) {
   return (actor.now?.() ?? new Date()).toISOString()
 }
