@@ -311,6 +311,20 @@ function dropRunning(pages: readonly { lines: Line[]; height: number }[]) {
         )
       if (match) on += 1
       if (on >= 2) return true
+      // A short article shows each of its alternating heads only twice: the very same words at the very same place
+      // on one other page are enough.
+      const twin = heads
+        .get(other)
+        ?.some(
+          (head) =>
+            head.side === mine.side &&
+            head.key === mine.key &&
+            mine.key.length >= 12 &&
+            Math.abs(head.line.box[1] - line.box[1]) <= 1 &&
+            Math.abs(head.line.box[0] - line.box[0]) <= 1 &&
+            Math.abs(head.line.box[2] - line.box[2]) <= 1,
+        )
+      if (twin) return true
     }
     return false
   }

@@ -172,6 +172,30 @@ describe("reading order and words across lines", () => {
     expect(all).toContain("Page 7 has a line of body text numbered 1")
   })
 
+  test("drops alternating running heads that a short article shows only twice each", async () => {
+    const left: Drawn = { size: 9, x: 72, y: 760, text: "Journal of Examples, No 6, pp. 120-125." }
+    const right: Drawn = { size: 9, x: 330, y: 760, text: "Author: review of an earlier book" }
+    const texts = await text([
+      [body(740, "Opening remarks about the archive come first, before anything else is said."), ...filler(1, 726)],
+      [
+        right,
+        body(740, "A second thought follows on from the opening and widens the frame a little."),
+        ...filler(2, 726),
+      ],
+      [left, body(740, "The third page turns to the manuscript itself and how it was preserved."), ...filler(3, 726)],
+      [right, body(740, "Later readers disagreed about what the fourth section was meant to show."), ...filler(4, 726)],
+      [
+        left,
+        body(740, "In closing, the review weighs the edition against the earlier transcripts."),
+        ...filler(5, 726),
+      ],
+    ])
+    const all = texts.join("\n")
+    expect(all).not.toContain("Journal of Examples")
+    expect(all).not.toContain("earlier book")
+    expect(all).toContain("The third page turns to the manuscript itself")
+  })
+
   test("keeps a first line that opens with the running head's words, and drops a label printed at one spot", async () => {
     const head: Drawn = { size: 9, x: 72, y: 760, text: "Philosophical Practice as Self-modification" }
     const label: Drawn = { size: 12, x: 520, y: 400, text: "Dossier" }
