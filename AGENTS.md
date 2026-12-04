@@ -3,6 +3,7 @@
 - This repository does not use Changesets. Do not add `.changeset` files; follow the existing release workflow instead.
 - The default branch is `dev`. Base branches and worktrees on `origin/dev`, target PRs at `dev`, and diff against `origin/dev` unless told otherwise.
 - In this fork (`mberrys/opencode`), the line above is overridden: the default branch is `main`. Base branches and worktrees on `origin/main`, target PRs at `main`, and diff against `origin/main`. `upstream` mirrors upstream's `dev` (`anomalyco/opencode`); the weekly `sync-upstream` workflow updates it and opens an `upstream` -> `main` PR, which must be merged with a merge commit (never squash or rebase). Never target PRs at `upstream`, whatever CONTRIBUTING.md says. studio-berry/research-assistant copies `main` into its `opencode/` folder weekly.
+- Resolving an upstream sync PR (`upstream` -> `main`) that conflicts: first fill in the PR body's *Conflicts* table and *Conflict resolution plan* (from `.github/PULL_REQUEST_TEMPLATE/upstream-sync.md`), then resolve on a branch off `main` that merges `upstream`, and record what you did under *Resolution done* and *Verification*. Take upstream for files the fork doesn't own, keep the fork's research packages and fork-only workflows, and regenerate `bun.lock` with `bun install` rather than hand-merging it.
 
 ## Live TUI Testing
 
