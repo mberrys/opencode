@@ -19,6 +19,6 @@ export default Runtime.handler(
         ? "nothing to replay"
         : `${report.entries.length} steps, ${report.mismatches} mismatches, ${report.unverifiable} unverifiable`,
     ])
-    if (!report.ok) process.exitCode = 1
+    if (!report.ok) process.exitCode = 2
   }, Effect.scoped),
 )
