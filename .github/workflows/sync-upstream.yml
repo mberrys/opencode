@@ -1,0 +1,78 @@
+name: sync-upstream
+
+# Weekly: fast-forward the fork's `upstream` branch to anomalyco/opencode `dev`, then open (or refresh) an
+# `upstream` -> `main` pull request. Review it and merge it with a merge commit, never squash or rebase, so the next
+# week's PR only carries new upstream commits. Conflicts show on the PR; resolve them on a branch off `main`.
+#
+# Needs the UPSTREAM_SYNC_TOKEN secret: a fine-grained token on mberrys/opencode with Contents, Workflows and Pull
+# requests set to read and write. The built-in GITHUB_TOKEN can't push upstream's workflow-file changes, and pull
+# requests it opens don't trigger fork-check.
+on:
+  schedule:
+    - cron: "0 13 * * 1" # Mondays 13:00 UTC (5 AM Pacific), an hour before research-assistant syncs `main`
+  workflow_dispatch:
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    if: github.repository == 'mberrys/opencode'
+    runs-on: ubuntu-latest
+    env:
+      SOURCE: https://github.com/anomalyco/opencode
+      SOURCE_REF: dev
+      GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+    steps:
+      - name: Check the token
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Add the UPSTREAM_SYNC_TOKEN secret (Contents, Workflows, Pull requests: read and write)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: upstream
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+
+      - name: Fast-forward upstream to anomalyco/opencode dev
+        id: mirror
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git fetch --no-tags "$SOURCE" "$SOURCE_REF"
+          new=$(git rev-parse FETCH_HEAD)
+          if git merge-base --is-ancestor HEAD FETCH_HEAD; then
+            git push origin "$new:refs/heads/upstream"
+          else
+            echo "::warning::anomalyco/opencode $SOURCE_REF was rewritten; resetting upstream to it"
+            git push --force origin "$new:refs/heads/upstream"
+          fi
+          behind=$(git rev-list --count "origin/main..$new")
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "behind=$behind" >> "$GITHUB_OUTPUT"
+          echo "main is missing $behind upstream commits"
+
+      - name: Open or refresh the upstream -> main PR
+        if: steps.mirror.outputs.behind != '0'
+        env:
+          NEW: ${{ steps.mirror.outputs.new }}
+          BEHIND: ${{ steps.mirror.outputs.behind }}
+        run: |
+          set -euo pipefail
+          title="Sync upstream opencode dev into main (${NEW:0:10})"
+          body="Weekly sync of [anomalyco/opencode](${SOURCE}) \`${SOURCE_REF}\` at ${SOURCE}/commit/${NEW}: ${BEHIND} upstream commits not yet on \`main\`.
+
+          Merge with a **merge commit** (not squash or rebase). If it conflicts, resolve on a branch off \`main\` that merges \`upstream\`, and merge that instead."
+          open=$(gh pr list --repo "$GITHUB_REPOSITORY" --head upstream --base main --state open --json number --jq '.[0].number // empty')
+          if [ -z "$open" ]; then
+            gh pr create --repo "$GITHUB_REPOSITORY" --head upstream --base main --title "$title" --body "$body"
+          else
+            gh pr edit "$open" --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi

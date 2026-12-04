@@ -2,7 +2,7 @@
 - Keep runtime dependencies directed from Schema to Core and Protocol, then from Core and Protocol to Server. Client runtime code may depend on Schema and Protocol but never Core or Server; `sdk` composes Client, Core, and Server.
 - This repository does not use Changesets. Do not add `.changeset` files; follow the existing release workflow instead.
 - The default branch is `dev`. Base branches and worktrees on `origin/dev`, target PRs at `dev`, and diff against `origin/dev` unless told otherwise.
-- In this fork (`mberrys/opencode`), the line above is overridden: base branches and worktrees on `origin/work`, target PRs at `work`, and diff against `origin/work`. GitHub's default branch here is still `dev`, which mirrors upstream (`anomalyco/opencode`) and is the upstream sync branch; the `upstream-sync` branch is not. Never target PRs at `dev`, whatever CONTRIBUTING.md says.
+- In this fork (`mberrys/opencode`), the line above is overridden: the default branch is `main`. Base branches and worktrees on `origin/main`, target PRs at `main`, and diff against `origin/main`. `upstream` mirrors upstream's `dev` (`anomalyco/opencode`); the weekly `sync-upstream` workflow updates it and opens an `upstream` -> `main` PR, which must be merged with a merge commit (never squash or rebase). Never target PRs at `upstream`, whatever CONTRIBUTING.md says. studio-berry/research-assistant copies `main` into its `opencode/` folder weekly.
 
 ## Live TUI Testing
 

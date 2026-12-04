@@ -2,10 +2,10 @@ name: fork-check
 
 # The upstream check and test workflows run on Blacksmith runners, which this fork does not have, and `check` only runs
 # for pull requests into dev and beta. This runs the same lint and typecheck on GitHub-hosted runners for pull requests
-# into the fork's `work` branch, plus the tests of every package the pull request changes.
+# into the fork's `main` branch, plus the tests of every package the pull request changes.
 on:
   pull_request:
-    branches: [work]
+    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
