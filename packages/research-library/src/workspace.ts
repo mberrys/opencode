@@ -29,19 +29,21 @@ export interface Located {
 export function entries(graph: Graph.Graph): Entry[] {
   const cached = entryCache.get(graph)
   if (cached !== undefined) return cached
-  const heads = graph.heads(graph.lastSeq).map((entry) => entry.revision)
-  const copies = heads.flatMap((revision) => (revision.kind === "copy" ? [revision] : []))
-  const representations = heads.flatMap((revision) => (revision.kind === "representation" ? [revision] : []))
+  // Read from the graph's lists of each kind, so working the entries out costs the size of the library, not the record.
+  const heads = <K extends ResearchRecord.Kind>(kind: K) =>
+    graph
+      .ofKind(kind)
+      .filter(graph.isHead)
+      .map((entry) => entry.revision as ResearchRecord.Revision<K>)
+  const copies = heads("copy")
+  const representations = heads("representation")
   const sourceOfCopy = new Map(copies.map((copy) => [copy.objectId, copy.body.source.objectId]))
   const copiesBySource = Map.groupBy(copies, (copy) => copy.body.source.objectId)
   const representationsBySource = Map.groupBy(representations, (representation) =>
     sourceOfCopy.get(representation.body.copy.objectId),
   )
-  const shorts = assignShorts(
-    graph.entries.flatMap((entry) => (entry.revision.kind === "source" ? [entry.revision.objectId] : [])),
-  )
-  const found = heads.flatMap((revision) => {
-    if (revision.kind !== "source") return []
+  const shorts = assignShorts(graph.ofKind("source").map((entry) => entry.revision.objectId))
+  const found = heads("source").flatMap((revision) => {
     // Working out a title means reading the source's metadata, so it waits until something reads it: a search over
     // the whole library reads only its hits' titles.
     let title: string | undefined

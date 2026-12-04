@@ -305,8 +305,10 @@ export interface Open {
 /** What a run still owes: sub-questions with neither a claim nor a gap, and claims with no evidence. */
 export function status(graph: Graph.Graph, run: string) {
   const protocol = protocolOf(graph, run)
-  const heads = graph.heads(graph.lastSeq).map((entry) => entry.revision)
-  const inRun = heads.filter((revision) => revision.context !== "none" && revision.context.run === run)
+  const inRun = graph
+    .inRun(run)
+    .filter(graph.isHead)
+    .map((entry) => entry.revision)
   const claims = inRun.flatMap((revision) => (revision.kind === "claim" ? [revision] : []))
   const answered = new Set(
     claims.flatMap((item) => (item.body.addresses === "none" ? [] : [item.body.addresses.subquestion])),
@@ -317,7 +319,18 @@ export function status(graph: Graph.Graph, run: string) {
     ),
   )
   const evidenced = new Set(
-    heads.flatMap((revision) => (revision.kind === "evidence" ? [revision.body.claim.objectId] : [])),
+    claims.flatMap((item) =>
+      graph
+        .referrers(item.objectId)
+        .some(
+          (entry) =>
+            entry.revision.kind === "evidence" &&
+            entry.revision.body.claim.objectId === item.objectId &&
+            graph.isHead(entry),
+        )
+        ? [item.objectId]
+        : [],
+    ),
   )
   const open: Open[] = [
     ...(protocol?.body.subquestions ?? []).flatMap((item) =>
@@ -476,7 +489,7 @@ function render(
         ],
   )
   const references = [...numbers].map(([objectId, number]) => {
-    const source = graph.heads(graph.lastSeq).find((entry) => entry.revision.objectId === objectId)!.revision
+    const source = graph.latest(objectId)!.revision
     return `${number}. ${citationOf(graph, ResearchRecord.refOf(source as ResearchRecord.Revision<"source">))}`
   })
   const open = status(graph, run).open.map((item) => `- ${item.detail}. To close: ${item.close}.`)
@@ -518,7 +531,7 @@ function authored<K extends ResearchRecord.Kind>(
 
 /** The newest revision of an object the caller named by id, refused unless it is of the expected kind. */
 function head<K extends ResearchRecord.Kind>(graph: Graph.Graph, objectId: string, kind: K) {
-  const found = graph.heads(graph.lastSeq).find((entry) => entry.revision.objectId === objectId)
+  const found = graph.latest(objectId)
   if (found === undefined || found.revision.kind !== kind) throw new Error(`no ${kind} has the id ${objectId}`)
   return found.revision as ResearchRecord.Revision<K>
 }
@@ -526,26 +539,25 @@ function head<K extends ResearchRecord.Kind>(graph: Graph.Graph, objectId: strin
 /** The run's protocol: the newest protocol revision written under that run. */
 function protocolOf(graph: Graph.Graph, run: string) {
   return graph
-    .heads(graph.lastSeq)
+    .inRun(run)
+    .filter(graph.isHead)
     .map((entry) => entry.revision)
-    .findLast(
-      (revision): revision is ResearchRecord.Revision<"protocol"> =>
-        revision.kind === "protocol" && revision.context !== "none" && revision.context.run === run,
-    )
+    .findLast((revision): revision is ResearchRecord.Revision<"protocol"> => revision.kind === "protocol")
 }
 
 /** True when the session cut this fragment itself with `evidence.quote`, at or before `asOfSeq`. */
 function cutIn(graph: Graph.Graph, session: string, fragment: Ref.Exact, asOfSeq = graph.lastSeq) {
-  return graph.entries.some(
-    (entry) =>
-      entry.seq <= asOfSeq &&
-      entry.revision.kind === "receipt" &&
-      entry.revision.context !== "none" &&
-      entry.revision.context.session === session &&
-      entry.revision.body.step.kind === "tool" &&
-      entry.revision.body.step.tool === "evidence.quote" &&
-      entry.revision.body.written.some((written) => Ref.equals(written, fragment)),
-  )
+  return graph
+    .writers(fragment)
+    .some(
+      (entry) =>
+        entry.seq <= asOfSeq &&
+        entry.revision.kind === "receipt" &&
+        entry.revision.context !== "none" &&
+        entry.revision.context.session === session &&
+        entry.revision.body.step.kind === "tool" &&
+        entry.revision.body.step.tool === "evidence.quote",
+    )
 }
 
 /** The numbers a quote states, such as 35 in "35%" and 1234.5 in "1,234.5". */
@@ -555,13 +567,12 @@ function numbersIn(quote: string) {
 
 /** The script receipt that wrote a computation's artifact, or `undefined` when no script wrote it. */
 function computedIn(graph: Graph.Graph, artifact: Ref.Exact) {
-  return graph.entries
+  return graph
+    .writers(artifact)
     .map((entry) => entry.revision)
     .find(
       (revision): revision is ResearchRecord.Revision<"receipt"> =>
-        revision.kind === "receipt" &&
-        revision.body.step.kind === "script" &&
-        revision.body.written.some((written) => Ref.equals(written, artifact)),
+        revision.kind === "receipt" && revision.body.step.kind === "script",
     )
 }
 
@@ -584,9 +595,11 @@ function computationOf(store: Store.Reader, graph: Graph.Graph, run: Ref.Exact) 
 
 function evidenceOf(graph: Graph.Graph, claim: Ref.Exact) {
   return graph
-    .heads(graph.lastSeq)
+    .referrers(claim.objectId)
     .flatMap((entry) =>
-      entry.revision.kind === "evidence" && Ref.equals(entry.revision.body.claim, claim) ? [entry.revision] : [],
+      entry.revision.kind === "evidence" && Ref.equals(entry.revision.body.claim, claim) && graph.isHead(entry)
+        ? [entry.revision]
+        : [],
     )
 }
 

@@ -138,8 +138,18 @@ export interface Field {
  * measured. Among amendments in one voice, the latest commit wins.
  */
 export function citation(graph: Graph.Graph, source: Ref.Exact, asOfSeq: number): Readonly<Record<string, Field>> {
-  const heads = graph.heads(asOfSeq).map((entry) => entry.revision)
-  const head = heads.find((revision) => revision.kind === "source" && revision.objectId === source.objectId)
+  // At the graph's newest commit the source's head and the judgments on it come from the graph's indexes, so reading a
+  // title does not walk the record. At an older fence they are worked out from the heads at that fence.
+  const current = asOfSeq === graph.lastSeq
+  const heads = current
+    ? graph
+        .referrers(source.objectId)
+        .filter(graph.isHead)
+        .map((entry) => entry.revision)
+    : graph.heads(asOfSeq).map((entry) => entry.revision)
+  const head = current
+    ? graph.latest(source.objectId)?.revision
+    : heads.find((revision) => revision.kind === "source" && revision.objectId === source.objectId)
   const program = head?.kind === "source" ? head.body.fields : graph.get(source, "source").body.fields
   const amendments = (revisions: readonly ResearchRecord.Revision[], from: "researcher" | "agent") =>
     revisions.flatMap((revision) =>
@@ -166,7 +176,8 @@ export function citation(graph: Graph.Graph, source: Ref.Exact, asOfSeq: number)
 /** The latest attested revision of each decision object at the fence, in commit order: the researcher's standing rulings. */
 export function attested(graph: Graph.Graph, asOfSeq: number): readonly Decision[] {
   const latest = new Map<string, Graph.Entry>()
-  graph.entries
+  graph
+    .ofKind("decision")
     .filter(
       (entry) =>
         entry.seq <= asOfSeq &&

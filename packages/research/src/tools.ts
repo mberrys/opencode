@@ -609,12 +609,8 @@ export function resolveRun<E>(
   return Effect.gen(function* () {
     const own = store()
       .graph()
-      .entries.findLast(
-        (entry) =>
-          entry.revision.kind === "protocol" &&
-          entry.revision.context !== "none" &&
-          entry.revision.context.session === sessionID,
-      )
+      .inSession(sessionID)
+      .findLast((entry) => entry.revision.kind === "protocol")
     if (own !== undefined && own.revision.context !== "none") return own.revision.context.run
     const parent = yield* parentOf(sessionID)
     return parent === undefined ? "none" : yield* resolveRun(store, parent, parentOf)
