@@ -102,4 +102,149 @@ describe("reading order and words across lines", () => {
       "Counter-history is a theme here, and the post-Marxist reading of counter-history differs from a computation of the record, which is long.",
     )
   })
+
+  const filler = (page: number, from = 690, count = 3): Drawn[] =>
+    Array.from({ length: count }, (_, index) =>
+      body(from - index * 14, `Page ${page} has a line of body text numbered ${index + 1} to fill the column out.`),
+    )
+  const text = async (pages: Drawn[][]) => (await Pdf.blocks(makePdf(pages))).blocks.map((block) => block.text)
+
+  test("keeps a footnote that runs over the page break whole, and out of the body on both pages", async () => {
+    const texts = await text([
+      [
+        body(700, "The first page of the paper has enough body text to set the size"),
+        body(686, "of the body. A sentence runs to the foot of the page and goes"),
+        note(110, "1 A first footnote, which is complete."),
+        note(100, "2 A second footnote that does not end on its page but runs"),
+      ],
+      [
+        body(700, "on to the next page, where it ends. A new sentence follows it."),
+        body(686, "Then the body says more, so that the page has a column of text."),
+        note(110, "over to the foot of the next one, and ends here."),
+        note(100, "3 A third footnote."),
+      ],
+    ])
+    expect(texts.join("\n")).toContain("the foot of the page and goes on to the next page, where it ends.")
+    expect(texts).toContain(
+      "2 A second footnote that does not end on its page but runs over to the foot of the next one, and ends here.",
+    )
+    expect(texts).toContain("3 A third footnote.")
+  })
+
+  test("leaves a block quote in small type at the foot of a page in the body, above that page's notes", async () => {
+    const texts = await text([
+      [
+        body(700, "The first page of the paper has enough body text to set the size"),
+        body(686, "of the body, and then it quotes an author at length:"),
+        note(660, "a quotation set in small type, which fills the rest of the page and"),
+        note(650, "has not ended when the page does, so that it goes on"),
+        note(110, "1 A footnote under the quotation."),
+        note(100, "2 Ibid., 12."),
+      ],
+      [
+        note(700, "at the top of the next page and ends there."),
+        body(680, "The body then takes over again with a sentence of its own to end on."),
+        body(666, "And it adds one more line so there is a column of text here."),
+      ],
+    ])
+    const all = texts.join("\n")
+    expect(all).toContain(
+      "has not ended when the page does, so that it goes on at the top of the next page and ends there.",
+    )
+    expect(texts).toContain("1 A footnote under the quotation.")
+    expect(all.indexOf("1 A footnote")).toBeGreaterThan(all.indexOf("ends there."))
+  })
+
+  test("drops running heads an OCR layer spells differently on each page, and a head that carries the page number", async () => {
+    const head = (text: string): Drawn => ({ size: 9, x: 72, y: 760, text })
+    const texts = await text([
+      [head("SOME RECENT ADVANCES IN SOCIOLOGY 501"), ...filler(1)],
+      [head("502 POLITICAL SCIENCE QUARTERLY [VOL. XXV"), ...filler(2)],
+      [head("No. 3] SOMEF RECENT AD VA.NCES IN SOCIOLOGY 503"), ...filler(3)],
+      [head("504 POLITICCAL SCIENCR QUARTERLY"), ...filler(4)],
+      [head("SOAE RECENT AD VANCES IN SOCOLOGY 505"), ...filler(5)],
+      [head("506 POLITICAL SCIENCE QUARTERLY [VoL. XXV"), ...filler(6)],
+      [head("APPENDIXES. 507"), ...filler(7)],
+      [head("508 POLITICAL SCIENCE QUARTERLY [VOL. XXV"), ...filler(8)],
+    ])
+    const all = texts.join("\n")
+    for (const gone of ["RECENT", "QUARTERLY", "APPENDIXES"]) expect(all).not.toContain(gone)
+    expect(all).toContain("Page 7 has a line of body text numbered 1")
+  })
+
+  test("keeps a first line that opens with the running head's words, and drops a label printed at one spot", async () => {
+    const head: Drawn = { size: 9, x: 72, y: 760, text: "Philosophical Practice as Self-modification" }
+    const label: Drawn = { size: 12, x: 520, y: 400, text: "Dossier" }
+    const texts = await text([
+      [head, label, ...filler(1, 740)],
+      [head, ...filler(2, 740)],
+      [head, label, body(740, "Philosophical practice stands out as a different approach to it."), ...filler(3, 726)],
+      [head, ...filler(4, 740)],
+      [head, label, ...filler(5, 740)],
+      [head, ...filler(6, 740)],
+    ])
+    const all = texts.join("\n")
+    expect(all).toContain("Philosophical practice stands out as a different approach to it.")
+    expect(all).not.toContain("Self-modification")
+    expect(all).not.toContain("Dossier")
+  })
+
+  test("keeps the last line of a page's footnotes when notes at that height repeat their words", async () => {
+    const page = (number: number): Drawn[] => [
+      { size: 9, x: 300, y: 40, text: String(number) },
+      ...filler(number),
+      note(78, `${number * 3} Agamben, Homo Sacer, ${number + 80}; see also the discussion there.`),
+      note(68, `${number * 3 + 1} Agamben, Homo Sacer, ${number + 60}.`),
+    ]
+    const texts = await text([1, 2, 3, 4, 5, 6].map(page))
+    for (const number of [1, 2, 3, 4, 5, 6])
+      expect(texts).toContain(`${number * 3 + 1} Agamben, Homo Sacer, ${number + 60}.`)
+  })
+
+  test("reads a one-column page top to bottom when its stream is out of order, and leaves two columns alone", async () => {
+    const one = await text([
+      [
+        body(700, "The first line of the page starts a sentence that the stream"),
+        body(658, "third, and the fourth line ends the paragraph on this page."),
+        body(686, "breaks off, because the second line was drawn after the"),
+        body(672, "lines below it; the reader still wants it second, before the"),
+      ],
+    ])
+    expect(one.join(" ")).toBe(
+      "The first line of the page starts a sentence that the stream breaks off, because the second line was drawn after the lines below it; the reader still wants it second, before the third, and the fourth line ends the paragraph on this page.",
+    )
+    const column = (x: number, y: number, words: string): Drawn => ({ size: 9, x, y, text: words })
+    const two = await text([
+      [
+        column(60, 700, "The left column starts the text and runs down"),
+        column(60, 688, "to its last line, which then goes on at the top"),
+        column(320, 700, "of the right column, as two-column pages do,"),
+        column(320, 688, "and the right column ends the paragraph here."),
+      ],
+    ])
+    expect(two.join(" ")).toBe(
+      "The left column starts the text and runs down to its last line, which then goes on at the top of the right column, as two-column pages do, and the right column ends the paragraph here.",
+    )
+  })
+
+  test("keeps a line-end hyphen in a document that does not break words, and counts twenty-two as hyphenated", async () => {
+    const lines = (page: number) => filler(page, 690, 38)
+    const kept = await text([
+      [
+        ...lines(1),
+        body(140, "The paper never breaks a word, so its unease is deep-"),
+        body(126, "seated and stays so."),
+      ],
+    ])
+    expect(kept.join(" ")).toContain("its unease is deep-seated and stays so.")
+    const broken = await text([
+      [
+        body(700, "This paper breaks its words at the ends of lines, as hyphen-"),
+        body(686, "ated text does, and it does so in nearly every line it has, so a compu-"),
+        body(672, "tation joins again, while a count of twenty-"),
+        body(658, "two keeps its hyphen."),
+      ],
+    ])
+    expect(broken.join(" ")).toContain("a computation joins again, while a count of twenty-two keeps its hyphen.")
+  })
 })
