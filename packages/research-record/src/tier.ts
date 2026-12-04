@@ -41,9 +41,8 @@ export function derive(input: {
   const graph = input.graph
   if (graph.entry(input.claim).seq > input.asOfSeq)
     throw new ContractError("invalid-history", "the claim is later than the fence")
-  const heads = graph.heads(input.asOfSeq).map((entry) => entry.revision)
   const rulings = attested(graph, input.asOfSeq)
-  const evidence = heads.filter(
+  const evidence = referring(graph, input.claim.objectId, input.asOfSeq).filter(
     (revision): revision is ResearchRecord.Revision<"evidence"> =>
       revision.kind === "evidence" && Ref.equals(revision.body.claim, input.claim),
   )
@@ -60,9 +59,10 @@ export function derive(input: {
         challenges(graph.get(revision.body.challenge), target),
     )
   const open = (target: Ref.Exact) =>
-    [...heads.filter((revision) => revision.kind === "judgment"), ...rulings].some(
-      (revision) => challenges(revision, target) && !ruled(ResearchRecord.refOf(revision)),
-    )
+    [
+      ...referring(graph, target.objectId, input.asOfSeq).filter((revision) => revision.kind === "judgment"),
+      ...rulings,
+    ].some((revision) => challenges(revision, target) && !ruled(ResearchRecord.refOf(revision)))
   const counting = evidence.filter((item) => !upheld(ResearchRecord.refOf(item)))
   const adoption = rulings
     .map((revision) => revision.body)
@@ -138,18 +138,8 @@ export interface Field {
  * measured. Among amendments in one voice, the latest commit wins.
  */
 export function citation(graph: Graph.Graph, source: Ref.Exact, asOfSeq: number): Readonly<Record<string, Field>> {
-  // At the graph's newest commit the source's head and the judgments on it come from the graph's indexes, so reading a
-  // title does not walk the record. At an older fence they are worked out from the heads at that fence.
-  const current = asOfSeq === graph.lastSeq
-  const heads = current
-    ? graph
-        .referrers(source.objectId)
-        .filter(graph.isHead)
-        .map((entry) => entry.revision)
-    : graph.heads(asOfSeq).map((entry) => entry.revision)
-  const head = current
-    ? graph.latest(source.objectId)?.revision
-    : heads.find((revision) => revision.kind === "source" && revision.objectId === source.objectId)
+  const heads = referring(graph, source.objectId, asOfSeq)
+  const head = graph.latest(source.objectId, asOfSeq)?.revision
   const program = head?.kind === "source" ? head.body.fields : graph.get(source, "source").body.fields
   const amendments = (revisions: readonly ResearchRecord.Revision[], from: "researcher" | "agent") =>
     revisions.flatMap((revision) =>
@@ -205,20 +195,32 @@ function challenges(revision: ResearchRecord.Revision, evidence: Ref.Exact) {
  * ambiguous re-find is not stale: the researcher places it.
  */
 function stale(graph: Graph.Graph, fragment: ResearchRecord.Revision<"fragment">, asOfSeq: number) {
-  const placed = graph
-    .heads(asOfSeq)
+  const placed = graph.latest(fragment.objectId, asOfSeq)?.revision
+  // A refused re-find names the fragment, so it is among the revisions that refer to it.
+  return graph
+    .referrers(fragment.objectId)
+    .some(
+      (entry) =>
+        entry.seq <= asOfSeq &&
+        entry.revision.kind === "receipt" &&
+        entry.revision.body.outcome.status === "refused" &&
+        entry.revision.body.outcome.refusal.code === "refind-unresolved" &&
+        Ref.equals(entry.revision.body.outcome.refusal.fragment, ResearchRecord.refOf(fragment)) &&
+        !(
+          placed?.kind === "fragment" &&
+          Ref.equals(placed.body.representation, entry.revision.body.outcome.refusal.against)
+        ),
+    )
+}
+
+/**
+ * The heads at the fence of the objects with some revision that refers to `objectId`, in commit order: the same
+ * revisions as the heads at the fence that refer to it, read from the graph's index instead of the whole record. A head
+ * that no longer refers to it is not in the index's list, and an older revision that did is not a head.
+ */
+export function referring(graph: Graph.Graph, objectId: string, asOfSeq: number) {
+  return graph
+    .referrers(objectId)
+    .filter((entry) => entry.seq <= asOfSeq && graph.isHead(entry, asOfSeq))
     .map((entry) => entry.revision)
-    .find((revision) => revision.kind === "fragment" && revision.objectId === fragment.objectId)
-  return graph.entries.some(
-    (entry) =>
-      entry.seq <= asOfSeq &&
-      entry.revision.kind === "receipt" &&
-      entry.revision.body.outcome.status === "refused" &&
-      entry.revision.body.outcome.refusal.code === "refind-unresolved" &&
-      Ref.equals(entry.revision.body.outcome.refusal.fragment, ResearchRecord.refOf(fragment)) &&
-      !(
-        placed?.kind === "fragment" &&
-        Ref.equals(placed.body.representation, entry.revision.body.outcome.refusal.against)
-      ),
-  )
 }

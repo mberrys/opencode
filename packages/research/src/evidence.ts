@@ -307,7 +307,7 @@ export function status(graph: Graph.Graph, run: string) {
   const protocol = protocolOf(graph, run)
   const inRun = graph
     .inRun(run)
-    .filter(graph.isHead)
+    .filter((entry) => graph.isHead(entry))
     .map((entry) => entry.revision)
   const claims = inRun.flatMap((revision) => (revision.kind === "claim" ? [revision] : []))
   const answered = new Set(
@@ -540,7 +540,7 @@ function head<K extends ResearchRecord.Kind>(graph: Graph.Graph, objectId: strin
 function protocolOf(graph: Graph.Graph, run: string) {
   return graph
     .inRun(run)
-    .filter(graph.isHead)
+    .filter((entry) => graph.isHead(entry))
     .map((entry) => entry.revision)
     .findLast((revision): revision is ResearchRecord.Revision<"protocol"> => revision.kind === "protocol")
 }

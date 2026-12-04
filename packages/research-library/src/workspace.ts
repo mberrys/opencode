@@ -29,11 +29,19 @@ export interface Located {
 export function entries(graph: Graph.Graph): Entry[] {
   const cached = entryCache.get(graph)
   if (cached !== undefined) return cached
+  // Most commits add quotes, claims and receipts, which leave the library as it was. The entries of the graph this
+  // one extends are kept while every kind they are read from is unchanged (see `libraryOf`).
+  const library = libraryOf(graph)
+  const kept = libraries.get(library.key)
+  if (kept !== undefined && sameLibrary(kept.library, library)) {
+    entryCache.set(graph, kept.entries)
+    return kept.entries
+  }
   // Read from the graph's lists of each kind, so working the entries out costs the size of the library, not the record.
   const heads = <K extends ResearchRecord.Kind>(kind: K) =>
     graph
       .ofKind(kind)
-      .filter(graph.isHead)
+      .filter((entry) => graph.isHead(entry))
       .map((entry) => entry.revision as ResearchRecord.Revision<K>)
   const copies = heads("copy")
   const representations = heads("representation")
@@ -61,8 +69,24 @@ export function entries(graph: Graph.Graph): Entry[] {
     return [entry]
   })
   entryCache.set(graph, found)
+  libraries.set(library.key, { library, entries: found })
   return found
 }
+
+/**
+ * What a library's entries are read from: the graph's lists of sources, copies and texts, and of the judgments and
+ * decisions a title can be amended by. A graph's list is shared with the graphs that extend it and only grows at its
+ * end, so the same list, at the same length and ending in the same revision, holds the same revisions.
+ */
+const LIBRARY_KINDS = ["source", "copy", "representation", "judgment", "decision"] as const
+function libraryOf(graph: Graph.Graph) {
+  const lists = LIBRARY_KINDS.map((kind) => graph.ofKind(kind))
+  return { key: lists[0], marks: lists.map((list) => ({ length: list.length, last: list.at(-1) })) }
+}
+function sameLibrary(a: ReturnType<typeof libraryOf>, b: ReturnType<typeof libraryOf>) {
+  return a.marks.every((mark, index) => mark.length === b.marks[index].length && mark.last === b.marks[index].last)
+}
+const libraries = new WeakMap<object, { library: ReturnType<typeof libraryOf>; entries: Entry[] }>()
 
 /** Finds a source by its short address or by any ref to one of its revisions. */
 export function find(graph: Graph.Graph, source: string | Ref.Exact): Entry | undefined {

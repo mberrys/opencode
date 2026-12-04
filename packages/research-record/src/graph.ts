@@ -29,10 +29,10 @@ export interface Graph {
   entry(ref: Ref.Exact): Entry
   /** The latest revision of each object at or before `asOfSeq`, in commit order. */
   heads(asOfSeq: number): readonly Entry[]
-  /** The newest revision of an object, or `undefined` when the graph has none. */
-  latest(objectId: string): Entry | undefined
-  /** True when the entry is its object's newest revision. */
-  isHead(entry: Entry): boolean
+  /** The newest revision of an object at or before `asOfSeq` (by default, the graph's last commit). */
+  latest(objectId: string, asOfSeq?: number): Entry | undefined
+  /** True when the entry is its object's newest revision at or before `asOfSeq` (by default, the last commit). */
+  isHead(entry: Entry, asOfSeq?: number): boolean
   /** Every revision of a kind, in commit order. */
   ofKind(kind: ResearchRecord.Kind): readonly Entry[]
   /** Every revision written in a session's context, in commit order. */
@@ -241,8 +241,12 @@ function view(shared: Lineage, count: number): Graph {
       if (asOfSeq === lastSeq) tip = found
       return found
     },
-    latest: (objectId) => upTo(shared.byObject.get(objectId)).at(-1),
-    isHead: (entry) => graph.latest(entry.revision.objectId) === entry,
+    latest: (objectId, asOfSeq = lastSeq) => {
+      const list = upTo(shared.byObject.get(objectId))
+      if (asOfSeq >= lastSeq) return list.at(-1)
+      return list.findLast((entry) => entry.seq <= asOfSeq)
+    },
+    isHead: (entry, asOfSeq = lastSeq) => graph.latest(entry.revision.objectId, asOfSeq) === entry,
     ofKind: (kind) => upTo(shared.kinds.get(kind)),
     inSession: (session) => upTo(shared.sessions.get(session)),
     inRun: (run) => upTo(shared.runs.get(run)),

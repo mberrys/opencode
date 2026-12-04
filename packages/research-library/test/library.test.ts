@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test"
-import { Canonical, Fragment, Ref, ResearchRecord, Tier } from "@opencode/research-record"
+import { Canonical, Fragment, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
 import { Store } from "@opencode/research-store"
 import fs from "node:fs"
 import os from "node:os"
@@ -8,6 +8,7 @@ import { Add } from "../src/add.js"
 import { Fetch } from "../src/fetch.js"
 import { Find } from "../src/find.js"
 import { Pdf } from "../src/pdf.js"
+import { Receipt } from "../src/receipt.js"
 import { Workspace } from "../src/workspace.js"
 import { PAPER as PDF_PAPER } from "./fixture/pdf.js"
 
@@ -398,6 +399,35 @@ describe("short addresses", () => {
       sentence: 2,
     })
     expect(ResearchRecord.refOf(Workspace.find(lib.store.graph(), before)!.source)).toEqual(first.source)
+  })
+})
+
+describe("the library's entries", () => {
+  test("are kept across commits that leave the library alone, and worked out again when a work is added", async () => {
+    const lib = library()
+    await Add.add(lib.store, { file: file(lib.directory, "a.md", PAPER) }, agent())
+    const first = Workspace.entries(lib.store.graph())
+    const tool = {
+      tool: "library.search",
+      version: "1",
+      replay: "stored" as const,
+      input: { query: "union" },
+      output: { hits: [] },
+      schema: { input: "library.search-input@1", output: "library.search-output@1" },
+    }
+    Receipt.commit(lib.store, agent(), Receipt.now(agent()), tool, [])
+    const after = lib.store.graph()
+    expect(Workspace.entries(after)).toBe(first)
+    await Add.add(lib.store, { file: file(lib.directory, "b.txt", "Another work entirely.") }, agent())
+    const grown = lib.store.graph()
+    const entries = Workspace.entries(grown)
+    expect(entries).not.toBe(first)
+    // The same entries a graph built from scratch gives.
+    const fresh = Workspace.entries(Graph.make(grown.projectId, grown.entries))
+    const view = (list: readonly Workspace.Entry[]) =>
+      list.map((entry) => ({ short: entry.short, title: entry.title, source: entry.source.revisionId }))
+    expect(view(entries)).toEqual(view(fresh))
+    expect(entries).toHaveLength(2)
   })
 })
 

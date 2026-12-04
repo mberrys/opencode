@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Canonical, ContractError, Graph, Ref, ResearchRecord } from "../src/index"
+import { Canonical, ContractError, Graph, Ref, ResearchRecord, Tier } from "../src/index"
 
 const file: { projectId: string; revisions: { name: string; seq: number; revision: ResearchRecord.Revision }[] } =
   await Bun.file(new URL("./vectors/revisions.json", import.meta.url)).json()
@@ -388,6 +388,24 @@ describe("the graph's indexes", () => {
     expect(line.length).toBeGreaterThan(3)
     line.forEach(agrees)
     expect(line.at(-1)!.entries).toEqual(Graph.make(file.projectId, entries).entries)
+  })
+
+  test("give the heads that refer to an object at every fence, as the heads at that fence would", () => {
+    const graph = Graph.make(file.projectId, entries)
+    const objects = [...new Set(entries.map((entry) => entry.revision.objectId))]
+    ;[0, ...seqs].forEach((fence) => {
+      const heads = graph.heads(fence)
+      objects.forEach((objectId) => {
+        expect(graph.latest(objectId, fence)).toBe(heads.find((entry) => entry.revision.objectId === objectId))
+        expect(Tier.referring(graph, objectId, fence)).toEqual(
+          heads
+            .filter((entry) =>
+              ResearchRecord.refs(entry.revision).some((dependency) => dependency.ref.objectId === objectId),
+            )
+            .map((entry) => entry.revision),
+        )
+      })
+    })
   })
 
   test("are left as they were by a refused extension, and an earlier graph extended again starts its own line", () => {

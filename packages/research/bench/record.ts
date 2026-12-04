@@ -121,6 +121,7 @@ function measure() {
   const quotes: number[] = []
   const claims: number[] = []
   const statuses: number[] = []
+  const answers: number[] = []
   const runs: number[] = []
   for (let index = 0; index < CALLS; index += 1) {
     const call = callIn(last.session, last.run)
@@ -133,13 +134,19 @@ function measure() {
         }).fragment
       }),
     )
+    let claim = ""
     claims.push(
-      time(() =>
-        Evidence.claim(store, callIn(last.session, last.run), {
+      time(() => {
+        claim = Evidence.claim(store, callIn(last.session, last.run), {
           text: `Measured claim ${index}`,
           evidence: [{ fragment, role: "supports" }],
           subquestion: "q1",
-        }),
+        }).claim
+      }),
+    )
+    answers.push(
+      time(() =>
+        Evidence.answer(store, callIn(last.session, last.run), { sentences: [{ text: `Answer ${index}.`, claim }] }),
       ),
     )
     statuses.push(time(() => Evidence.status(store.graph(), last.run)))
@@ -150,6 +157,7 @@ function measure() {
     quote: median(quotes),
     claim: median(claims),
     status: median(statuses),
+    answer: median(answers),
   }
 }
 
@@ -176,11 +184,11 @@ if (built === undefined) {
 }
 
 console.log(`record in ${directory}`)
-console.log("| receipts | resolveRun | quote | claim | status |")
-console.log("| ---: | ---: | ---: | ---: | ---: |")
+console.log("| receipts | resolveRun | quote | claim | status | answer |")
+console.log("| ---: | ---: | ---: | ---: | ---: | ---: |")
 rows.forEach((row) =>
   console.log(
-    `| ${row.receipts} | ${row.resolveRun.toFixed(2)} | ${row.quote.toFixed(2)} | ${row.claim.toFixed(2)} | ${row.status.toFixed(2)} |`,
+    `| ${row.receipts} | ${row.resolveRun.toFixed(2)} | ${row.quote.toFixed(2)} | ${row.claim.toFixed(2)} | ${row.status.toFixed(2)} | ${row.answer.toFixed(2)} |`,
   ),
 )
 store.close()
