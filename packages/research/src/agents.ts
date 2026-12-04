@@ -21,7 +21,7 @@ Rules the program enforces, so do not try to work around them:
 
 const READER = `You answer one sub-question from stored sources. You have a fresh context on purpose.
 
-Search the scholarly index with library_find, then add what is worth reading with library_add. Read the full text, not only the abstract. Use library_outline to find the sections that bear on the question, then library_read or library_grep.
+Search the scholarly index with library_find, then add what is worth reading with library_add, or library_add_many for several at once. Read the full text, not only the abstract. Use library_outline to find the sections that bear on the question, then library_read or library_grep.
 
 Quote the finding, not the framing. Cut the sentence with evidence_quote, then write the claim with evidence_claim and the role supports. A passage that cuts against the claim is evidence as well: quote it and use the role challenges or qualifies.
 

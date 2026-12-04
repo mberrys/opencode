@@ -7,6 +7,7 @@ import path from "node:path"
 import { Add } from "../src/add.js"
 import { Extract } from "../src/extract.js"
 import { Fetch } from "../src/fetch.js"
+import { Metadata } from "../src/metadata.js"
 import { Polite } from "../src/polite.js"
 import { Render } from "../src/render.js"
 import { Resolve } from "../src/resolve.js"
@@ -29,6 +30,7 @@ const WORK = {
 }
 
 const hits: string[] = []
+let busy = 0
 
 // A local server plays the journal platforms, OpenAlex and Crossref, so every hop goes through real HTTP.
 const server = Bun.serve({
@@ -85,6 +87,13 @@ const server = Bun.serve({
         })
       case "/oa/paper.pdf":
         return pdf()
+      case "/busy":
+        busy += 1
+        return busy === 1
+          ? new Response("slow down", { status: 429, headers: { "retry-after": "0" } })
+          : html("<html><body><p>ok</p></body></html>")
+      case "/big.zip":
+        return new Response(new Uint8Array(4 * 1024 * 1024), { headers: { "content-type": "application/zip" } })
     }
     return new Response("not found", { status: 404 })
   },
@@ -262,9 +271,9 @@ describe("robots.txt and the gap between requests", () => {
       },
     })
     const url = new URL("https://example.org/a")
-    expect(await polite.admit(url)).toBe(true)
-    expect(await polite.admit(url)).toBe(true)
-    expect(await polite.admit(new URL("https://other.example/a"))).toBe(true)
+    expect((await polite.admit(url)).ok).toBe(true)
+    expect((await polite.admit(url)).ok).toBe(true)
+    expect((await polite.admit(new URL("https://other.example/a"))).ok).toBe(true)
     expect(slept).toEqual([2_000])
     expect(reads).toBe(2)
   })
@@ -341,5 +350,114 @@ describe("platforms known by their URLs", () => {
       Render.needsScripts("<body><noscript>This site requires JavaScript.</noscript>" + "<p>x</p>".repeat(200)),
     ).toBe(true)
     expect(Render.needsScripts("<body>" + "<p>Real text of an article page.</p>".repeat(30) + "</body>")).toBe(false)
+  })
+})
+
+describe("not fetching what is not needed", () => {
+  test("a work the library holds by its URL or DOI is answered without fetching it again", async () => {
+    const store = library()
+    const first = await Add.add(store, { url: `${origin}/landing` }, agent())
+    hits.splice(0)
+    const again = await Add.add(store, { url: `${origin}/landing` }, agent())
+    expect(again.status).toBe("existing")
+    expect(again.source).toEqual(first.source)
+    expect(hits).toEqual([])
+    const byDoi = await Add.add(store, { doi: "10.1093/SF/soaa001" }, agent())
+    expect(byDoi.status).toBe("existing")
+    expect(hits).toEqual([])
+    expect(store.verify().ok).toBe(true)
+  })
+
+  test("a work held only as an abstract is fetched again, since a full text may be had", async () => {
+    const store = library()
+    await Add.add(store, { doi: "10.1093/sf/soaa001" }, agent({ openalex: `${origin}/nothing/` }))
+    const again = await Add.add(store, { doi: "10.1093/sf/soaa001" }, agent())
+    expect(again.status).toBe("added")
+  })
+
+  test("a 429 is asked again once, after the wait the server names", async () => {
+    const fetched = await Fetch.get(`${origin}/busy`, { allow: () => true })
+    expect(new TextDecoder().decode(fetched.bytes)).toContain("ok")
+    expect(hits.filter((hit) => hit === "/busy")).toHaveLength(2)
+  })
+
+  test("a candidate that is not a PDF is cancelled after its first bytes", async () => {
+    const fetched = await Fetch.get(`${origin}/big.zip`, {
+      allow: () => true,
+      accept: (_, head) => Resolve.isPdf(head),
+    }).catch((error: unknown) => error)
+    expect((fetched as Fetch.FetchError).code).toBe("unwanted")
+  })
+
+  test("a site asking for more than a minute between requests is not fetched", async () => {
+    const polite = Polite.make({ robots: async () => "User-agent: *\nCrawl-delay: 120\n" })
+    const admitted = await polite.admit(new URL("https://slow.example/a"))
+    expect(admitted.ok).toBe(false)
+    expect(admitted.ok ? "" : admitted.reason).toContain("120 s")
+  })
+})
+
+describe("adding several works", () => {
+  test("each is added with its own receipt, in order, and one failing does not stop the rest", async () => {
+    const store = library()
+    const outcomes = await Add.addMany(
+      store,
+      [{ url: `${origin}/landing` }, { url: `${origin}/missing` }, { url: `${origin}/ojs/index.php/j/article/view/5` }],
+      agent({ key: "call-1" }),
+    )
+    expect(outcomes.map((each) => each.ok)).toEqual([true, false, true])
+    const [first, , third] = outcomes
+    if (!first!.ok || !third!.ok) throw new Error("unreachable")
+    expect(first!.receipt).not.toEqual(third!.receipt)
+    expect(third!.seq).toBeGreaterThan(first!.seq)
+    expect(outcomes[1]).toMatchObject({ ok: false, error: expect.stringContaining("404") })
+    expect(store.verify().ok).toBe(true)
+  })
+
+  test("the same work twice in one batch is fetched once and added once", async () => {
+    const store = library()
+    const outcomes = await Add.addMany(store, [{ url: `${origin}/landing` }, { url: `${origin}/landing` }], agent())
+    const statuses = outcomes.map((each) => (each.ok ? each.status : each.error))
+    expect(statuses).toEqual(["added", "existing"])
+  })
+})
+
+describe("preprint servers", () => {
+  test("arXiv and bioRxiv pages name their PDF and DOI, so the page need not be read", () => {
+    expect(Resolve.direct(new URL("https://arxiv.org/abs/1706.03762v7"))).toEqual({
+      pdf: new URL("https://arxiv.org/pdf/1706.03762v7"),
+      doi: "10.48550/arXiv.1706.03762",
+      arxiv: "1706.03762",
+    })
+    expect(Resolve.direct(new URL("https://www.medrxiv.org/content/10.1101/2020.03.02.20029975v2.full"))).toEqual({
+      pdf: new URL("https://www.medrxiv.org/content/10.1101/2020.03.02.20029975v2.full.pdf"),
+      doi: "10.1101/2020.03.02.20029975",
+    })
+    expect(Resolve.doiOf(new URL("https://doi.org/10.1093/sf/soaa001"))).toBe("10.1093/sf/soaa001")
+    expect(Resolve.direct(new URL("https://example.org/abs/1"))).toBeUndefined()
+  })
+
+  test("DataCite's CSL answer is read as the citation, and a page's given-first author names are split", () => {
+    const found = Metadata.csl(
+      JSON.stringify({
+        type: "article",
+        title: "Attention Is All\n You Need",
+        author: [{ family: "Vaswani", given: "Ashish" }, { literal: "Ludwig van der Berg" }],
+        issued: { "date-parts": [[2017]] },
+        publisher: "arXiv",
+        DOI: "10.48550/ARXIV.1706.03762",
+      }),
+    )
+    expect(found?.type).toBe("article")
+    expect(found?.fields.title).toBe("Attention Is All You Need")
+    expect(found?.fields.author).toEqual([
+      { family: "Vaswani", given: "Ashish" },
+      { family: "van der Berg", given: "Ludwig" },
+    ])
+    expect(found?.fields.issued).toEqual({ "date-parts": [[2017]] })
+    expect(Metadata.csl('{"type":"article"}')).toBeUndefined()
+    expect(Metadata.page('<meta name="citation_author" content="Franklin L. Nobrega">').authors).toEqual([
+      { family: "Nobrega", given: "Franklin L." },
+    ])
   })
 })

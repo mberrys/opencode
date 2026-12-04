@@ -67,6 +67,40 @@ export function platform(url: URL): Candidate[] {
   return []
 }
 
+/** A preprint server's page whose PDF and DOI are known from its URL alone, so the page itself need not be fetched. */
+export interface Direct {
+  readonly pdf: URL
+  readonly doi: string
+  /** The arXiv identifier, without its version, when the page is arXiv's. */
+  readonly arxiv?: string
+}
+
+/** The PDF and DOI of an arXiv, bioRxiv or medRxiv page, from its URL. */
+export function direct(url: URL): Direct | undefined {
+  const host = url.hostname.replace(/^www\./, "")
+  if (host === "arxiv.org" || host === "export.arxiv.org") {
+    const id = /^\/(?:abs|html|pdf)\/(.+?)(?:\.pdf)?\/?$/.exec(url.pathname)?.[1]
+    if (id === undefined) return undefined
+    const bare = id.replace(/v\d+$/, "")
+    return { pdf: new URL(`https://arxiv.org/pdf/${id}`), doi: `10.48550/arXiv.${bare}`, arxiv: bare }
+  }
+  if (host === "biorxiv.org" || host === "medrxiv.org") {
+    const path = /^\/content\/(10\.1101\/[^?#]+?)(\.full(?:\.pdf)?|\.abstract)?\/?$/.exec(url.pathname)?.[1]
+    if (path === undefined) return undefined
+    return {
+      pdf: new URL(`https://www.${host}/content/${path}.full.pdf`),
+      doi: path.replace(/v\d+$/, ""),
+    }
+  }
+  return undefined
+}
+
+/** The DOI a URL names: a doi.org link, or a preprint server's page. */
+export function doiOf(url: URL): string | undefined {
+  if (/^(dx\.)?doi\.org$/.test(url.hostname)) return decodeURIComponent(url.pathname.slice(1)) || undefined
+  return direct(url)?.doi
+}
+
 /** The archive.org item a URL names, for its metadata API. */
 export function archiveItem(url: URL): string | undefined {
   if (url.hostname.replace(/^www\./, "") !== "archive.org") return undefined

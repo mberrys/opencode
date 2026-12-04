@@ -176,6 +176,49 @@ export function install(ctx: Pick<Context, "tool" | "permission" | "session" | "
     })
 
     editor.add({
+      name: "add_many",
+      description:
+        "Add several works at once, by DOI or URL: each is fetched and stored as library_add would, works on different sites are fetched at the same time, and each gets its own receipt. Works the library already holds are not fetched again. One failing does not stop the rest.",
+      options: { namespace: "library", permission: "library" },
+      input: Schema.Struct({
+        works: Schema.Array(
+          Schema.Struct({
+            doi: Schema.optional(Schema.String),
+            url: Schema.optional(Schema.String),
+            title: Schema.optional(Schema.String),
+          }),
+        ),
+      }),
+      output: Schema.Struct({
+        works: Schema.Array(
+          Schema.Union([
+            Schema.Struct({ ok: Schema.Literal(true), ...AddOutput.fields }),
+            Schema.Struct({ ok: Schema.Literal(false), error: Schema.String }),
+          ]),
+        ),
+      }),
+      execute: (input, tool) =>
+        Effect.gen(function* () {
+          const call = yield* callOf(tool)
+          const asked = yield* allow(tool)
+          const works = yield* Effect.tryPromise({
+            try: () => Add.addMany(store(), input.works, { ...call, allow: (url) => asked(url).catch(() => false) }),
+            catch: failure,
+          })
+          return {
+            output: { works },
+            content: works
+              .map((work, index) =>
+                work.ok
+                  ? `${index + 1}. ${work.status}: source ${work.source.objectId}${work.notes.length === 0 ? "" : ` (${work.notes.at(-1)})`}`
+                  : `${index + 1}. failed: ${work.error}`,
+              )
+              .join("\n"),
+          }
+        }),
+    })
+
+    editor.add({
       name: "outline",
       description: "A work's sections, with how many paragraphs and sentences each holds.",
       options: { namespace: "library", permission: "library" },

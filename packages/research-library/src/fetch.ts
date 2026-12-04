@@ -12,6 +12,11 @@ export interface Options {
   readonly timeoutMs?: number
   /** Asked after `allow` before every request, redirects included: robots.txt and the gap between requests to a host. */
   readonly polite?: Polite.Polite
+  /**
+   * Looks at the first bytes of the body (up to `PEEK_BYTES`) and the declared media type, and answers whether the
+   * rest is wanted. An unwanted body is cancelled there, so a large file that is not what was sought is never pulled.
+   */
+  readonly accept?: (mediaType: string, head: Uint8Array) => boolean
 }
 
 export interface Fetched {
@@ -23,8 +28,10 @@ export interface Fetched {
 
 export class FetchError extends Error {
   constructor(
-    readonly code: "refused" | "robots" | "too-large" | "too-many-redirects" | "status" | "scheme",
+    readonly code: "refused" | "robots" | "unwanted" | "too-large" | "too-many-redirects" | "status" | "scheme",
     message: string,
+    /** The HTTP status, for a `status` error. */
+    readonly status?: number,
   ) {
     super(message)
     this.name = "FetchError"
@@ -33,21 +40,34 @@ export class FetchError extends Error {
 
 export const MAX_BYTES = 50 * 1024 * 1024
 export const MAX_REDIRECTS = 5
+export const PEEK_BYTES = 1024
+/** The longest `Retry-After` waited for once, on a 429 or 503. A server asking for longer is answered with its error. */
+export const MAX_RETRY_MS = 30_000
 
 /** GETs `url`, following at most `maxRedirects` redirects itself so each hop is asked for, and caps the body. */
 export async function get(url: string | URL, options: Options): Promise<Fetched> {
-  const signal = AbortSignal.timeout(options.timeoutMs ?? 20_000)
-  const follow = async (current: URL, hops: number): Promise<Fetched> => {
+  const follow = async (current: URL, hops: number, retried = false): Promise<Fetched> => {
     if (current.protocol !== "http:" && current.protocol !== "https:")
       throw new FetchError("scheme", `only http and https URLs are fetched, not ${current.protocol}`)
     if (!(await options.allow(current))) throw new FetchError("refused", `fetching ${current.href} is not allowed`)
-    if (options.polite !== undefined && !(await options.polite.admit(current)))
-      throw new FetchError("robots", `${current.origin}/robots.txt asks that ${current.href} not be fetched`)
+    const admitted = await options.polite?.admit(current)
+    if (admitted !== undefined && !admitted.ok) throw new FetchError("robots", admitted.reason)
+    // The time limit runs from when the request is sent, not from while it waited its turn at the host.
+    const signal = AbortSignal.timeout(options.timeoutMs ?? 20_000)
     const response = await (options.fetch ?? fetch)(current, {
       redirect: "manual",
       signal,
       headers: { "user-agent": "opencode-research/1" },
     })
+    // A server that is busy or rate-limiting is asked once more, after the wait it names.
+    if ((response.status === 429 || response.status === 503) && !retried) {
+      const wait = retryAfter(response.headers.get("retry-after"))
+      if (wait !== undefined && wait <= MAX_RETRY_MS) {
+        await response.body?.cancel()
+        await new Promise((resolve) => setTimeout(resolve, wait))
+        return follow(current, hops, true)
+      }
+    }
     const location = response.headers.get("location")
     if (response.status >= 300 && response.status < 400 && location !== null) {
       await response.body?.cancel()
@@ -60,18 +80,30 @@ export async function get(url: string | URL, options: Options): Promise<Fetched>
     }
     if (!response.ok) {
       await response.body?.cancel()
-      throw new FetchError("status", `fetching ${current.href} returned ${response.status}`)
+      throw new FetchError("status", `fetching ${current.href} returned ${response.status}`, response.status)
     }
-    return {
-      url: current,
-      mediaType: (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase(),
-      bytes: await capped(response, options.maxBytes ?? MAX_BYTES, current),
-    }
+    const mediaType = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase()
+    const accept = options.accept === undefined ? undefined : (head: Uint8Array) => options.accept!(mediaType, head)
+    return { url: current, mediaType, bytes: await capped(response, options.maxBytes ?? MAX_BYTES, current, accept) }
   }
   return follow(new URL(url), 0)
 }
 
-async function capped(response: Response, maxBytes: number, url: URL) {
+/** A `Retry-After` header in milliseconds: seconds, or an HTTP date. Absent, it is a short default. */
+function retryAfter(header: string | null) {
+  if (header === null) return 2_000
+  const seconds = Number(header)
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1_000)
+  const at = Date.parse(header)
+  return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now())
+}
+
+async function capped(
+  response: Response,
+  maxBytes: number,
+  url: URL,
+  accept: ((head: Uint8Array) => boolean) | undefined,
+) {
   const declared = Number(response.headers.get("content-length"))
   if (Number.isFinite(declared) && declared > maxBytes) {
     await response.body?.cancel()
@@ -80,15 +112,26 @@ async function capped(response: Response, maxBytes: number, url: URL) {
   if (response.body === null) return new Uint8Array()
   const chunks: Uint8Array[] = []
   const reader = response.body.getReader()
+  let peeked = accept === undefined
+  const refuse = async () => {
+    await reader.cancel()
+    throw new FetchError("unwanted", `${url.href} is not what was looked for, so the rest of it was not fetched`)
+  }
   // A server may send more than it declared, so the limit is enforced on what arrives.
-  for (let total = 0, read = await reader.read(); !read.done; read = await reader.read()) {
+  let total = 0
+  for (let read = await reader.read(); !read.done; read = await reader.read()) {
     total += read.value.length
     if (total > maxBytes) {
       await reader.cancel()
       throw new FetchError("too-large", `${url.href} sent more than ${maxBytes} bytes`)
     }
     chunks.push(read.value)
+    if (!peeked && total >= PEEK_BYTES) {
+      peeked = true
+      if (!accept!(Buffer.concat(chunks).subarray(0, PEEK_BYTES))) await refuse()
+    }
   }
+  if (!peeked && !accept!(Buffer.concat(chunks))) await refuse()
   // A copy of its own: Buffer.concat may hand back a view into a shared pool, which pdf.js cannot read.
   return new Uint8Array(Buffer.concat(chunks))
 }

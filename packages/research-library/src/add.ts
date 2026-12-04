@@ -30,6 +30,8 @@ export interface Options extends Receipt.Actor {
   readonly crossref?: string
   /** OpenAlex's works endpoint, asked for a DOI's open-access PDF. */
   readonly openalex?: string
+  /** DataCite's CSL endpoint, asked for an arXiv preprint's citation. */
+  readonly datacite?: string
   /** robots.txt and the gap between requests to a host. The process's shared rules unless given. */
   readonly polite?: Polite.Polite
   /** Renders a page that needs JavaScript before its PDF is looked for; false never renders. Headless Chromium unless given. */
@@ -66,7 +68,8 @@ interface Draft {
   readonly page: Metadata.Fields
   /** Fields the work's landing page gave when the copy is the PDF it led to, with the page's bytes. */
   readonly landing?: { readonly fields: Metadata.Fields; readonly response: Uint8Array }
-  readonly service?: { readonly fields: Metadata.Fields; readonly response: Uint8Array }
+  /** Fields a citation service answered with: Crossref unless named otherwise. */
+  readonly service?: { readonly name?: string; readonly fields: Metadata.Fields; readonly response: Uint8Array }
   readonly copy?: {
     readonly bytes: Uint8Array
     readonly mediaType: string
@@ -84,7 +87,139 @@ interface Draft {
 export async function add(store: Store.Store, input: Input, given: Options): Promise<Added> {
   const options = { ...given, polite: given.polite ?? Polite.shared }
   const started = Receipt.now(options)
-  const draft = await acquire(input, options)
+  const known = held(store, input)
+  if (known !== undefined) return commitHeld(store, input, options, started, known)
+  return commit(store, input, options, started, await acquire(input, options))
+}
+
+/** One work of a batch: what was added, or why it could not be. */
+export type Outcome = ({ readonly ok: true } & Added) | { readonly ok: false; readonly error: string }
+
+/** How many works of a batch are fetched at once. Requests to one site still wait their turn. */
+export const CONCURRENCY = 6
+
+/**
+ * Adds several works. They are fetched at once, `CONCURRENCY` at a time, so works on different sites do not wait
+ * for each other, while the shared guest rules keep each site's gap; they are committed one at a time, in order, each
+ * with its own receipt. One work failing never stops the others.
+ */
+export async function addMany(store: Store.Store, inputs: readonly Input[], given: Options): Promise<Outcome[]> {
+  const options = { ...given, polite: given.polite ?? Polite.shared }
+  const optionsOf = (index: number): Options =>
+    options.key === undefined ? options : { ...options, key: `${options.key}#${index}` }
+  let queue: Promise<unknown> = Promise.resolve()
+  // Commits run in input order: each waits for the one before it, so the library never sees two at once.
+  const serial = <T>(work: () => Promise<T>) => {
+    const next = queue.then(work, work)
+    queue = next.catch(() => undefined)
+    return next
+  }
+  const fail = (error: unknown): Outcome => ({ ok: false, error: message(error) })
+  const results: Promise<Outcome>[] = []
+  let running = 0
+  const waiting: (() => void)[] = []
+  const slot = async () => {
+    if (running >= CONCURRENCY) await new Promise<void>((resolve) => waiting.push(resolve))
+    running += 1
+  }
+  const free = () => {
+    running -= 1
+    waiting.shift()?.()
+  }
+  for (const [index, input] of inputs.entries()) {
+    const each = optionsOf(index)
+    const started = Receipt.now(each)
+    const acquired = (async () => {
+      await slot()
+      try {
+        // A work already held is answered without fetching; whether it is, is read when its turn to commit comes.
+        return held(store, input) !== undefined ? undefined : await acquire(input, each)
+      } finally {
+        free()
+      }
+    })()
+    results.push(
+      acquired.then(
+        (draft) =>
+          serial(async () => {
+            const known = held(store, input)
+            if (known !== undefined)
+              return { ok: true as const, ...(await commitHeld(store, input, each, started, known)) }
+            if (draft === undefined) return { ok: true as const, ...(await add(store, input, each)) }
+            return { ok: true as const, ...(await commit(store, input, each, started, draft)) }
+          }).catch(fail),
+        (error: unknown) => serial(async () => fail(error)),
+      ),
+    )
+  }
+  return Promise.all(results)
+}
+
+interface Held {
+  readonly source: Ref.Exact
+  readonly copy: Ref.Exact
+}
+
+/**
+ * The work the library already holds under the DOI or URL asked for, with a full-text copy whose text was extracted.
+ * Such a work is not fetched again. A work held only as an abstract or without text is fetched, since a fuller copy
+ * may be had now.
+ */
+export function held(store: Store.Store, input: Input): Held | undefined {
+  if (input.file !== undefined) return undefined
+  const wanted = keysOf(input)
+  if (wanted.size === 0) return undefined
+  const graph = store.graph()
+  if (graph.lastSeq === 0) return undefined
+  for (const entry of graph.ofKind("source")) {
+    if (!graph.isHead(entry) || entry.revision.kind !== "source") continue
+    const matched = entry.revision.body.identifiers.some((each) => wanted.has(keyOf(each.scheme, each.value)))
+    if (!matched) continue
+    for (const referrer of graph.referrers(entry.revision.objectId)) {
+      const copy = referrer.revision
+      if (copy.kind !== "copy" || !graph.isHead(referrer)) continue
+      if (copy.body.content !== "full-text" || !hasText(graph, copy)) continue
+      return { source: ResearchRecord.refOf(entry.revision), copy: ResearchRecord.refOf(copy) }
+    }
+  }
+  return undefined
+}
+
+function keysOf(input: Input) {
+  const keys = new Set<string>()
+  if (input.doi !== undefined) keys.add(keyOf("doi", input.doi))
+  if (input.url !== undefined && URL.canParse(input.url)) {
+    const url = new URL(input.url)
+    keys.add(keyOf("url", url.href))
+    const doi = Resolve.doiOf(url)
+    if (doi !== undefined) keys.add(keyOf("doi", doi))
+  }
+  return keys
+}
+
+function keyOf(scheme: string, value: string) {
+  if (scheme === "doi")
+    return `doi:${value
+      .trim()
+      .replace(/^https?:\/\/(dx\.)?doi\.org\//i, "")
+      .toLowerCase()}`
+  return `${scheme}:${value.trim()}`
+}
+
+async function commitHeld(store: Store.Store, input: Input, options: Options, started: string, known: Held) {
+  const output = { status: "existing" as const, source: known.source, copy: known.copy }
+  const metadata =
+    input.title === undefined ? [] : [title(store, options, store.graph().get(known.source, "source"), input.title)]
+  const written = Receipt.commit(store, options, started, tool(input, output), metadata)
+  return {
+    ...output,
+    receipt: written.receipt,
+    seq: written.seq,
+    notes: ["the library already holds this work's full text, so it was not fetched again"],
+  }
+}
+
+async function commit(store: Store.Store, input: Input, options: Options, started: string, draft: Draft) {
   const copyBytes = draft.copy?.bytes
   const existing = copyBytes === undefined ? undefined : store.copiesOf(Canonical.blobDigest(copyBytes)).at(0)
   if (existing !== undefined) {
@@ -169,7 +304,12 @@ async function fromFile(file: string, input: Input, options: Options): Promise<D
   }
 }
 
+export const DATACITE = "https://api.datacite.org/dois/application/vnd.citationstyles.csl+json/"
+
 async function fromUrl(url: string, input: Input, options: Options): Promise<Draft> {
+  const known = URL.canParse(url) ? Resolve.direct(new URL(url)) : undefined
+  const skipped = known === undefined ? undefined : await directly(new URL(url), known, options)
+  if (skipped !== undefined && "draft" in skipped) return skipped.draft
   const fetched = await Fetch.get(url, options)
   const redirected = fetched.url.href === new URL(url).href ? [] : [`${url} redirected to ${fetched.url.href}`]
   const mediaType = mediaTypeOfResponse(fetched)
@@ -181,7 +321,7 @@ async function fromUrl(url: string, input: Input, options: Options): Promise<Dra
       copy: { bytes: fetched.bytes, mediaType, content: "full-text", from: fetched.url.href },
       notes: redirected,
     }
-  const landing = await follow(fetched, options, input.doi)
+  const landing = await follow(fetched, options, input.doi, skipped?.notes ?? [])
   const found = Metadata.ofPage(Metadata.page(landing.html, landing.url.href), true)
   const doi = input.doi ?? stringField(found.fields.DOI)
   if (landing.pdf === undefined)
@@ -204,6 +344,76 @@ async function fromUrl(url: string, input: Input, options: Options): Promise<Dra
   }
 }
 
+/**
+ * A preprint whose PDF and DOI its URL names: the PDF and the citation are fetched at once, from different hosts, and
+ * the page is never fetched. Answers notes instead of a draft when either cannot be had, and the page is read as usual.
+ */
+async function directly(
+  url: URL,
+  known: Resolve.Direct,
+  options: Options,
+): Promise<{ readonly draft: Draft } | { readonly notes: readonly string[] }> {
+  const citation: Promise<Cited | undefined> =
+    known.arxiv === undefined
+      ? crossref(known.doi, options).then((found) =>
+          found === undefined
+            ? undefined
+            : { name: "crossref", type: found.work.type, fields: found.work.fields, response: found.response },
+        )
+      : datacite(known.doi, options)
+  const failed = (error: unknown) => ({ error: message(error) })
+  const [pdf, cited] = await Promise.all([pdfAt(known.pdf, options, new Set()).catch(failed), citation.catch(failed)])
+  if (pdf === undefined || "error" in pdf)
+    return {
+      notes: [
+        `${known.pdf.href} could not be fetched directly (${pdf === undefined ? "it is not a PDF" : pdf.error}), so the page was read`,
+      ],
+    }
+  if (cited === undefined || "error" in cited)
+    return {
+      notes: [
+        `the citation for ${known.doi} could not be had (${cited === undefined ? "not found" : cited.error}), so the page was read for it`,
+      ],
+    }
+  return {
+    draft: {
+      type: cited.type,
+      identifiers: [
+        { scheme: "doi", value: known.doi },
+        ...(known.arxiv === undefined ? [] : [{ scheme: "arxiv", value: known.arxiv }]),
+        { scheme: "url", value: url.href },
+      ],
+      page: {},
+      service: { name: cited.name, fields: cited.fields, response: cited.response },
+      copy: { bytes: pdf.bytes, mediaType: Extract.PDF_MIME, content: "full-text", from: pdf.url.href },
+      notes: [
+        `the PDF was fetched directly from ${pdf.url.href}, and the citation from ${cited.name}, without the page`,
+      ],
+    },
+  }
+}
+
+interface Cited {
+  readonly name: string
+  readonly type: string
+  readonly fields: Metadata.Fields
+  readonly response: Uint8Array
+}
+
+/** The citation DataCite registered for a DOI, such as an arXiv preprint's. arXiv's own API forbids crawlers. */
+async function datacite(doi: string, options: Options): Promise<Cited | undefined> {
+  const fetched = await Fetch.get(`${options.datacite ?? DATACITE}${doi}`, {
+    ...options,
+    maxBytes: 2 * 1024 * 1024,
+  }).catch((error: unknown) => {
+    if (error instanceof Fetch.FetchError && error.status === 404) return undefined
+    throw error
+  })
+  if (fetched === undefined) return undefined
+  const found = Metadata.csl(new TextDecoder().decode(fetched.bytes))
+  return found === undefined ? undefined : { name: "datacite", ...found, response: fetched.bytes }
+}
+
 interface Followed {
   /** The page the work was found on, as served or as rendered. */
   readonly url: URL
@@ -218,8 +428,13 @@ interface Followed {
  * with JavaScript; failing that, the PDF OpenAlex knows for its DOI. At most `Resolve.MAX_CANDIDATES` URLs are tried
  * at each step, and every one is asked of the caller's rules.
  */
-async function follow(page: Fetch.Fetched, options: Options, doi?: string): Promise<Followed> {
-  const notes: string[] = []
+async function follow(
+  page: Fetch.Fetched,
+  options: Options,
+  doi: string | undefined,
+  before: readonly string[],
+): Promise<Followed> {
+  const notes: string[] = [...before]
   let url = page.url
   let bytes = page.bytes
   let html = new TextDecoder().decode(bytes)
@@ -255,7 +470,8 @@ async function follow(page: Fetch.Fetched, options: Options, doi?: string): Prom
   }
   const fromPage = await attempt(Resolve.candidates(html, url))
   if (fromPage !== undefined) return done(fromPage)
-  if (options.render !== false && Render.needsScripts(html)) {
+  // An archive.org item's files are known from its API; its page is a script shell with nothing more to give.
+  if (archived === undefined && options.render !== false && Render.needsScripts(html)) {
     const rendered = await (options.render ?? Render.chromium)(url, options.allow).catch((error: unknown) => {
       notes.push(`the page seems to need JavaScript, but could not be rendered: ${message(error)}`)
       return undefined
@@ -281,13 +497,19 @@ async function follow(page: Fetch.Fetched, options: Options, doi?: string): Prom
 
 /** The PDF at `url`, or behind the one viewer page it serves (an OJS galley, a repository's item page). */
 async function pdfAt(url: URL, options: Options, tried: Set<string>): Promise<Fetch.Fetched | undefined> {
-  const fetched = await Fetch.get(url, options)
+  // A PDF, or a viewer page that may lead to one; anything else is cancelled after its first bytes.
+  const fetched = await Fetch.get(url, {
+    ...options,
+    accept: (type, head) => Resolve.isPdf(head) || type === "text/html" || type === "application/xhtml+xml",
+  })
   if (Resolve.isPdf(fetched.bytes)) return fetched
   if (mediaTypeOfResponse(fetched) !== Extract.HTML_MIME) return undefined
   for (const candidate of Resolve.candidates(new TextDecoder().decode(fetched.bytes), fetched.url)) {
     if (tried.has(candidate.url.href)) continue
     tried.add(candidate.url.href)
-    const inner = await Fetch.get(candidate.url, options).catch(() => undefined)
+    const inner = await Fetch.get(candidate.url, { ...options, accept: (_, head) => Resolve.isPdf(head) }).catch(
+      () => undefined,
+    )
     if (inner !== undefined && Resolve.isPdf(inner.bytes)) return inner
   }
   return undefined
@@ -298,8 +520,7 @@ async function openAccess(doi: string, options: Options, notes: string[]) {
   const url = `${options.openalex ?? Resolve.OPENALEX}doi:${encodeURIComponent(doi)}`
   // OpenAlex answers a DOI it does not hold with 404, which is an answer: it lists no copy.
   const fetched = await Fetch.get(url, options).catch((error: unknown) => {
-    if (error instanceof Fetch.FetchError && error.code === "status" && / returned 404$/.test(error.message))
-      return null
+    if (error instanceof Fetch.FetchError && error.status === 404) return null
     notes.push(`OpenAlex could not be asked for an open-access copy of ${doi}: ${message(error)}`)
     return undefined
   })
@@ -311,11 +532,12 @@ async function openAccess(doi: string, options: Options, notes: string[]) {
 }
 
 async function fromDoi(doi: string, options: Options): Promise<Draft> {
-  const service = await crossref(doi, options)
-  if (service === undefined) throw new Error(`Crossref does not know the DOI ${doi}`)
   const notes: string[] = []
+  // Crossref gives the citation and OpenAlex the open-access copies; they are different hosts, so both are asked at once.
+  const [service, located] = await Promise.all([crossref(doi, options), openAccess(doi, options, notes)])
+  if (service === undefined) throw new Error(`Crossref does not know the DOI ${doi}`)
   // An open-access copy is the full text; the citation still comes from Crossref.
-  for (const candidate of await openAccess(doi, options, notes)) {
+  for (const candidate of located) {
     const pdf = await pdfAt(candidate.url, options, new Set()).catch((error: unknown) => {
       notes.push(`${candidate.url.href} (${candidate.how}) could not be fetched: ${message(error)}`)
       return undefined
@@ -400,7 +622,7 @@ function build(store: Store.Store, input: Input, options: Options, draft: Draft,
       : originate(draft.landing.fields, { by: "service", service: "landing-page", response: landing })),
     ...(response === undefined || draft.service === undefined
       ? {}
-      : originate(draft.service.fields, { by: "service", service: "crossref", response })),
+      : originate(draft.service.fields, { by: "service", service: draft.service.name ?? "crossref", response })),
   }
   const source = Receipt.program(store, options, "source", { type: draft.type, identifiers: draft.identifiers, fields })
   const metadata = input.title === undefined ? [] : [title(store, options, source, input.title)]
@@ -505,10 +727,10 @@ function tool(input: Input, output: unknown): Receipt.Tool {
 }
 
 async function crossref(doi: string, options: Options) {
-  // Crossref answers an unknown DOI with 404; any other failure is the caller's to see.
+  // Crossref answers an unknown DOI with 404; any other failure, a rate limit included, is the caller's to see.
   const fetched = await Fetch.get(`${options.crossref ?? CROSSREF}${encodeURIComponent(doi)}`, options).catch(
     (error: unknown) => {
-      if (error instanceof Fetch.FetchError && error.code === "status") return undefined
+      if (error instanceof Fetch.FetchError && error.status === 404) return undefined
       throw error
     },
   )

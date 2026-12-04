@@ -10,8 +10,11 @@ export * as Polite from "./polite.js"
 export const AGENT = "opencode-research"
 /** The gap between two requests to one host when its robots.txt names none. */
 export const GAP_MS = 1_000
-/** The longest `Crawl-delay` honoured. A site asking for more is still fetched, this far apart. */
-export const MAX_GAP_MS = 10_000
+/**
+ * The longest `Crawl-delay` waited for. A site that asks for more is not fetched at all: waiting less than it asks
+ * would not honour it, and waiting longer would hold the call past any agent's patience.
+ */
+export const MAX_GAP_MS = 60_000
 /** How long a site's robots.txt is trusted before it is read again. */
 export const TTL_MS = 60 * 60 * 1_000
 
@@ -21,12 +24,14 @@ export interface Rules {
   readonly delayMs?: number
 }
 
+export type Admitted = { readonly ok: true } | { readonly ok: false; readonly reason: string }
+
 export interface Polite {
   /**
-   * Resolves when `url` may be fetched now: its robots.txt allows it and the host's gap has passed. Answers false
-   * when robots.txt disallows it.
+   * Resolves when `url` may be fetched now: its robots.txt allows it and the host's gap has passed. Answers why not
+   * when robots.txt disallows it or asks for a longer gap than `MAX_GAP_MS`.
    */
-  readonly admit: (url: URL) => Promise<boolean>
+  readonly admit: (url: URL) => Promise<Admitted>
 }
 
 export interface Options {
@@ -56,18 +61,24 @@ export function make(options: Options): Polite {
   return {
     admit: async (url) => {
       const found = await rulesOf(url.origin)
-      if (!allows(found, url.pathname + url.search)) return false
-      const gap = Math.min(found.delayMs ?? options.gapMs ?? GAP_MS, MAX_GAP_MS)
+      if (!allows(found, url.pathname + url.search))
+        return { ok: false, reason: `${url.origin}/robots.txt asks that ${url.href} not be fetched` }
+      const gap = found.delayMs ?? options.gapMs ?? GAP_MS
+      if (gap > MAX_GAP_MS)
+        return {
+          ok: false,
+          reason: `${url.origin}/robots.txt asks for ${gap / 1_000} s between requests, more than the ${MAX_GAP_MS / 1_000} s the library waits`,
+        }
       const at = Math.max(now(), next.get(url.host) ?? 0)
       next.set(url.host, at + gap)
       if (at > now()) await sleep(at - now())
-      return true
+      return { ok: true }
     },
   }
 }
 
 /** Never refuses and never waits: for tests and for a caller that has its own rules. */
-export const none: Polite = { admit: async () => true }
+export const none: Polite = { admit: async () => ({ ok: true }) }
 
 /**
  * The rules robots.txt gives `agent`: the group naming it, else the `*` group. Group lines are matched on the
