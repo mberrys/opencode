@@ -24,31 +24,42 @@ export interface Located {
 /**
  * Every source in the library, in the order it was added. A source's short address is the shortest prefix, of at
  * least four characters, of its object id's random part that no earlier source took, so adding a work never changes
- * an address already written down.
+ * an address already written down. A graph never changes once read, so its entries are worked out once per graph.
  */
 export function entries(graph: Graph.Graph): Entry[] {
+  const cached = entryCache.get(graph)
+  if (cached !== undefined) return cached
   const heads = graph.heads(graph.lastSeq).map((entry) => entry.revision)
   const copies = heads.flatMap((revision) => (revision.kind === "copy" ? [revision] : []))
   const representations = heads.flatMap((revision) => (revision.kind === "representation" ? [revision] : []))
   const sourceOfCopy = new Map(copies.map((copy) => [copy.objectId, copy.body.source.objectId]))
+  const copiesBySource = Map.groupBy(copies, (copy) => copy.body.source.objectId)
+  const representationsBySource = Map.groupBy(representations, (representation) =>
+    sourceOfCopy.get(representation.body.copy.objectId),
+  )
   const shorts = assignShorts(
     graph.entries.flatMap((entry) => (entry.revision.kind === "source" ? [entry.revision.objectId] : [])),
   )
-  return heads.flatMap((revision) => {
+  const found = heads.flatMap((revision) => {
     if (revision.kind !== "source") return []
-    const title = Tier.citation(graph, ResearchRecord.refOf(revision), graph.lastSeq).title?.value
-    return [
-      {
-        source: revision,
-        short: shorts.get(revision.objectId) ?? revision.objectId,
-        title: typeof title === "string" ? title : revision.objectId,
-        copies: copies.filter((copy) => copy.body.source.objectId === revision.objectId),
-        representations: representations.filter(
-          (representation) => sourceOfCopy.get(representation.body.copy.objectId) === revision.objectId,
-        ),
+    // Working out a title means reading the source's metadata, so it waits until something reads it: a search over
+    // the whole library reads only its hits' titles.
+    let title: string | undefined
+    const entry: Entry = {
+      source: revision,
+      short: shorts.get(revision.objectId) ?? revision.objectId,
+      get title() {
+        if (title !== undefined) return title
+        const value = Tier.citation(graph, ResearchRecord.refOf(revision), graph.lastSeq).title?.value
+        return (title = typeof value === "string" ? value : revision.objectId)
       },
-    ]
+      copies: copiesBySource.get(revision.objectId) ?? [],
+      representations: representationsBySource.get(revision.objectId) ?? [],
+    }
+    return [entry]
   })
+  entryCache.set(graph, found)
+  return found
 }
 
 /** Finds a source by its short address or by any ref to one of its revisions. */
@@ -63,12 +74,43 @@ export function locate(reader: Store.Reader, graph: Graph.Graph, entry: Entry): 
   const representation = entry.representations.at(-1)
   if (representation === undefined) return undefined
   const copy = graph.get(representation.body.copy, "copy")
-  return {
-    entry,
-    copy,
-    representation,
-    tree: Tree.decode(reader.readBlob(representation.body.tree.digest as Canonical.Digest)),
+  return { entry, copy, representation, tree: treeOf(reader, representation.body.tree.digest as Canonical.Digest) }
+}
+
+const entryCache = new WeakMap<Graph.Graph, Entry[]>()
+
+/**
+ * Decoded trees, by digest, most recently used last. A tree is named by the hash of its bytes, so a cached tree is
+ * the tree any reader would decode: the cache saves rehashing and decoding it on every search and grep. It holds
+ * trees up to about `TREE_CACHE_BYTES` of stored JSON, which covers a 1,000-work library (gate 2.5, board #15).
+ */
+const trees = new Map<string, { readonly tree: Tree.Structure; readonly bytes: number }>()
+let cachedBytes = 0
+export const TREE_CACHE_BYTES = 512 * 1024 * 1024
+
+/** Empties the tree cache: for measuring a cold read, and for tests. */
+export function clearCache() {
+  trees.clear()
+  cachedBytes = 0
+}
+
+function treeOf(reader: Store.Reader, digest: Canonical.Digest): Tree.Structure {
+  const cached = trees.get(digest)
+  if (cached !== undefined) {
+    trees.delete(digest)
+    trees.set(digest, cached)
+    return cached.tree
   }
+  const bytes = reader.readBlob(digest)
+  const tree = Tree.decode(bytes)
+  trees.set(digest, { tree, bytes: bytes.length })
+  cachedBytes += bytes.length
+  for (const [key, value] of trees) {
+    if (cachedBytes <= TREE_CACHE_BYTES || key === digest) break
+    trees.delete(key)
+    cachedBytes -= value.bytes
+  }
+  return tree
 }
 
 /** The text of a located representation, as the bytes its fragments quote. */

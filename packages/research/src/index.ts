@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin/effect"
+import { Find } from "@opencode/research-library"
 import { Store } from "@opencode/research-store"
 import { Effect } from "effect"
 import { Agents } from "./agents.js"
@@ -12,8 +13,12 @@ export default Plugin.define({
     // The record is opened on the first research call, so a project that never researches gets no `.research/`.
     const opened: Store.Store[] = []
     const store = () => {
-      if (opened.length === 0) opened.push(Store.open(ctx.location.directory, { projectId: ctx.location.project.id }))
-      return opened[0]
+      if (opened.length > 0) return opened[0]
+      const store = Store.open(ctx.location.directory, { projectId: ctx.location.project.id })
+      opened.push(store)
+      // Decode the library's texts in the background, so the first search or grep is as fast as later ones.
+      Find.warm(store).catch(() => {})
+      return store
     }
     yield* Effect.addFinalizer(() => Effect.sync(() => opened.splice(0).forEach((item) => item.close())))
 

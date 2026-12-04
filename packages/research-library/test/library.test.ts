@@ -400,3 +400,25 @@ describe("short addresses", () => {
     expect(ResearchRecord.refOf(Workspace.find(lib.store.graph(), before)!.source)).toEqual(first.source)
   })
 })
+
+describe("searching a warmed library", () => {
+  test("finds a work added after the warm-up, ranks as a cold search does, and counts every grep match", async () => {
+    const lib = library()
+    await Add.add(lib.store, { file: file(lib.directory, "a.md", PAPER) }, agent())
+    Workspace.clearCache()
+    const cold = Find.search(lib.store, { query: "union wage inequality" })
+    await Find.warm(lib.store)
+    expect(Find.search(lib.store, { query: "union wage inequality" })).toEqual(cold)
+
+    await Add.add(
+      lib.store,
+      { file: file(lib.directory, "b.md", "# Later\n\nUnion density fell. Union decline followed.\n") },
+      agent(),
+    )
+    const shorts = Find.search(lib.store, { query: "union" }).hits.map((hit) => hit.short)
+    expect(new Set(shorts).size).toBe(2)
+    const grep = Find.grep(lib.store, { pattern: "union", limit: 1 })
+    expect({ hits: grep.hits.length, truncated: grep.truncated }).toEqual({ hits: 1, truncated: true })
+    expect(Find.grep(lib.store, { pattern: "union", limit: 200 }).hits.length).toBe(4)
+  })
+})
