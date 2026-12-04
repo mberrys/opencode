@@ -348,6 +348,18 @@ export function status(graph: Graph.Graph, run: string, now = new Date()) {
       revision.kind === "judgment" && revision.body.type === "gap" ? [revision.body.subquestion] : [],
     ),
   )
+  const byCritic = (revision: ResearchRecord.Revision) =>
+    revision.context !== "none" && revision.context.initiator.id === CRITIC
+  const criticized = new Set([
+    ...claims.flatMap((item) =>
+      byCritic(item) && item.body.addresses !== "none" ? [item.body.addresses.subquestion] : [],
+    ),
+    ...inRun.flatMap((revision) =>
+      revision.kind === "judgment" && revision.body.type === "gap" && byCritic(revision)
+        ? [revision.body.subquestion]
+        : [],
+    ),
+  ])
   const evidenced = new Set(
     claims.flatMap((item) =>
       graph
@@ -374,6 +386,19 @@ export function status(graph: Graph.Graph, run: string, now = new Date()) {
             },
           ],
     ),
+    // An answered sub-question also owes a critic's pass: a detractor's claim, or a gap saying the search found none.
+    ...(protocol?.body.subquestions ?? []).flatMap((item) =>
+      !answered.has(item.id) || criticized.has(item.id)
+        ? []
+        : [
+            {
+              subquestion: item.id,
+              detail: `${item.text} has claims but no critic's pass`,
+              close:
+                "send the critic with the sub-question and the reader's claim refs; it records detractors as claims, or a gap saying none was found",
+            },
+          ],
+    ),
     ...claims.flatMap((item) =>
       evidenced.has(item.objectId)
         ? []
@@ -394,6 +419,9 @@ export function status(graph: Graph.Graph, run: string, now = new Date()) {
  * What the run has spent against its protocol's limits: minutes since the protocol was written, and the model calls
  * captured on the record. Over any limit, the run stops sending readers and records what is left as gaps.
  */
+/** The anti reader's agent id. Its claims and gaps are the detractors a sub-question's answer must recognize. */
+export const CRITIC = "critic"
+
 export type Budget = ReturnType<typeof spent>
 
 function spent(graph: Graph.Graph, run: string, protocol: ReturnType<typeof protocolOf>, now: Date) {

@@ -62,6 +62,25 @@ export const skills: readonly Skill.Info[] = [
     ].join("\n"),
   }),
   Skill.Info.make({
+    id: Skill.ID.make("find-detractors"),
+    name: Skill.Name.make("Find the detractors"),
+    description:
+      "Try to break the claims a sub-question rests on: failed replications, critiques, contrary findings and method problems, each quoted from a source.",
+    path: AbsolutePath.make("skill://find-detractors/SKILL.md"),
+    content: [
+      "# Find the detractors",
+      "",
+      "Your job is to break the claims you are given, the way a hostile reviewer would, and to find the published detractors the answer must recognize.",
+      "",
+      "- Read the cited passage first, in its source, and look for what the claim leaves out: the sample, the period, the comparison, the hedge.",
+      "- Search for work that disputes it: replications and failed replications, comments and replies, critiques of the method or the data, and studies with the opposite finding. Search with the cited work's title and authors, and with the finding stated as its negation.",
+      "- Look for alternative explanations of the same result, and for scope limits: does it hold outside the place, period or population studied?",
+      "- Every objection must rest on a source. Quote it with evidence.quote, then write the objection as a claim on the same sub-question with evidence.claim, naming the claim it disputes. An objection you cannot source is not recorded.",
+      "- If honest searching finds no detractor, record a gap with evidence.gap that names the searches. That gap is the evidence that none was found; silence is not.",
+      "- Do not soften a challenge to make the answer tidier, and do not inflate a weak one. Report the strongest detractor you found.",
+    ].join("\n"),
+  }),
+  Skill.Info.make({
     id: Skill.ID.make("write-from-claims"),
     name: Skill.Name.make("Write from claims"),
     description: "Compose only from claims, keep hedges, and present disagreement as disagreement.",
@@ -72,6 +91,7 @@ export const skills: readonly Skill.Info[] = [
       "- Every sentence that asserts something rests on one claim. Structural sentences, such as a transition or a definition, may stand without one and will be shown as unsupported.",
       '- Keep a source\'s hedges. "May" does not become "does"; an association does not become a cause.',
       "- Where sources disagree, say so and give both claims. Disagreement is a finding; a vote count of studies is not.",
+      "- Recognize the detractors. Every claim the critic wrote appears in the answer beside the claim it disputes. Where the critic found none, say that the search found no published detractor.",
       '- Use the number the source reports, with its scope. "About a fifth of the rise" is not "most".',
       "- Do not add citations in text. The program numbers them from the claims.",
       "- Do not introduce a sentence the claims cannot support, even as a conclusion. If the answer needs it, the run has a gap.",
@@ -86,6 +106,7 @@ export const skills: readonly Skill.Info[] = [
 export const roles: Readonly<Record<string, readonly string[]>> = {
   research: ["scope-question"],
   reader: ["search-strategy", "read-and-quote"],
+  critic: ["search-strategy", "find-detractors"],
   writer: ["write-from-claims"],
 }
 

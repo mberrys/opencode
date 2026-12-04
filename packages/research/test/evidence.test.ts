@@ -178,8 +178,60 @@ describe("a run", () => {
       searched: [search.objectId],
       close: "add Goldin and Katz (2008)",
     })
-    expect(Evidence.status(lib.store.graph(), started.run)).toMatchObject({ claims: 1, gaps: 1, open: [] })
+    // The answered sub-question still owes a critic's pass.
+    expect(Evidence.status(lib.store.graph(), started.run).open).toEqual([
+      expect.objectContaining({ subquestion: "unions", detail: expect.stringContaining("no critic's pass") }),
+    ])
+    const critic = () => ({
+      ...call("session-critic", started.run),
+      context: { ...call("session-critic", started.run).context, initiator: { voice: "agent" as const, id: "critic" } },
+    })
+    // A reader's gap is not a critic's pass; the critic's is.
+    Evidence.gap(lib.store, critic(), {
+      subquestion: "unions",
+      missing: "a published detractor of the fifth-of-the-rise estimate",
+      searched: [search.objectId],
+      close: "search for replications of the decomposition",
+    })
+    expect(Evidence.status(lib.store.graph(), started.run)).toMatchObject({ claims: 1, gaps: 2, open: [] })
     expect(lib.store.verify().ok).toBe(true)
+  })
+
+  test("a critic's claim on an answered sub-question is its pass, and only the critic's counts", async () => {
+    const lib = await project()
+    const started = Evidence.protocol(lib.store, call("session-lead"), {
+      ...plan,
+      subquestions: [plan.subquestions[0]],
+    })
+    const as = (id: string, session: string) => () => {
+      const base = call(session, started.run)
+      return { ...base, context: { ...base.context, initiator: { voice: "agent" as const, id } } }
+    }
+    const reader = as("reader", "session-reader")
+    const first = Evidence.quote(lib.store, reader(), { address: `${lib.short}:1/p1/s1` })
+    Evidence.claim(lib.store, reader(), {
+      text: "Union decline explains about a fifth of the rise.",
+      evidence: [{ fragment: first.fragment, role: "supports" }],
+      subquestion: "unions",
+    })
+    // A second claim by the pro reader does not stand in for the critic.
+    const second = Evidence.quote(lib.store, reader(), { address: `${lib.short}:1/p2/s1` })
+    Evidence.claim(lib.store, reader(), {
+      text: "Some argue unions mattered little.",
+      evidence: [{ fragment: second.fragment, role: "challenges" }],
+      subquestion: "unions",
+    })
+    expect(Evidence.status(lib.store.graph(), started.run).open.map((item) => item.detail)).toEqual([
+      expect.stringContaining("no critic's pass"),
+    ])
+    const critic = as("critic", "session-critic")
+    const objection = Evidence.quote(lib.store, critic(), { address: `${lib.short}:1/p2/s2` })
+    Evidence.claim(lib.store, critic(), {
+      text: "Critics attribute the rise to trade rather than to union decline.",
+      evidence: [{ fragment: objection.fragment, role: "supports" }],
+      subquestion: "unions",
+    })
+    expect(Evidence.status(lib.store.graph(), started.run).open).toEqual([])
   })
 
   test("the answer is an artifact over its claims, rendered with tiers, quotes and numbered sources", async () => {
@@ -411,7 +463,7 @@ describe("the research agents' permissions", () => {
     ])
   })
 
-  test("run on the Anthropic API by default: Sonnet 5.5 leads, Haiku 5.5 reads and writes", () => {
+  test("run on the Anthropic API by default: Sonnet 5.5 leads, Haiku 5.5 reads, criticizes and writes", () => {
     const agents = new Map<string, { model?: unknown; permissions: unknown[] }>()
     const editor = {
       update: (id: string, edit: (agent: { model?: unknown; permissions: unknown[] }) => void) => {
@@ -421,6 +473,7 @@ describe("the research agents' permissions", () => {
       },
     }
     Agents.install(editor as never, "/work/project")
+    expect(agents.get("critic")?.model).toEqual({ id: "claude-haiku-5-5", providerID: "anthropic" })
     expect(agents.get("research")?.model).toEqual({ id: "claude-sonnet-5-5", providerID: "anthropic" })
     expect(agents.get("reader")?.model).toEqual({ id: "claude-haiku-5-5", providerID: "anthropic" })
     expect(agents.get("writer")?.model).toEqual({ id: "claude-haiku-5-5", providerID: "anthropic" })
