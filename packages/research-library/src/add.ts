@@ -7,7 +7,10 @@ import { Extract } from "./extract.js"
 import { Fetch } from "./fetch.js"
 import { Metadata } from "./metadata.js"
 import { Pdf } from "./pdf.js"
+import { Polite } from "./polite.js"
 import { Receipt } from "./receipt.js"
+import { Render } from "./render.js"
+import { Resolve } from "./resolve.js"
 import { Tree } from "./tree.js"
 
 export interface Input {
@@ -25,6 +28,12 @@ export interface Options extends Receipt.Actor {
   readonly maxBytes?: number
   /** Crossref's works endpoint, such as a mirror's. */
   readonly crossref?: string
+  /** OpenAlex's works endpoint, asked for a DOI's open-access PDF. */
+  readonly openalex?: string
+  /** robots.txt and the gap between requests to a host. The process's shared rules unless given. */
+  readonly polite?: Polite.Polite
+  /** Renders a page that needs JavaScript before its PDF is looked for; false never renders. Headless Chromium unless given. */
+  readonly render?: Render.Renderer | false
   /** How a researcher's title was confirmed. An agent's title is a judgment and needs none. */
   readonly attestation?: { readonly level: "tty" | "tui-gesture" | "unattested"; readonly surface: string }
 }
@@ -55,6 +64,8 @@ interface Draft {
   readonly identifiers: readonly { readonly scheme: string; readonly value: string }[]
   /** Fields measured from the copy itself, and fields a service answered with. */
   readonly page: Metadata.Fields
+  /** Fields the work's landing page gave when the copy is the PDF it led to, with the page's bytes. */
+  readonly landing?: { readonly fields: Metadata.Fields; readonly response: Uint8Array }
   readonly service?: { readonly fields: Metadata.Fields; readonly response: Uint8Array }
   readonly copy?: {
     readonly bytes: Uint8Array
@@ -70,7 +81,8 @@ interface Draft {
  * the text extracted from them, as far as each could be had. Identical bytes resolve to the source that already
  * holds them.
  */
-export async function add(store: Store.Store, input: Input, options: Options): Promise<Added> {
+export async function add(store: Store.Store, input: Input, given: Options): Promise<Added> {
+  const options = { ...given, polite: given.polite ?? Polite.shared }
   const started = Receipt.now(options)
   const draft = await acquire(input, options)
   const copyBytes = draft.copy?.bytes
@@ -159,25 +171,165 @@ async function fromFile(file: string, input: Input, options: Options): Promise<D
 
 async function fromUrl(url: string, input: Input, options: Options): Promise<Draft> {
   const fetched = await Fetch.get(url, options)
-  const mediaType = mediaTypeOfHeader(fetched.mediaType)
-  const found = Metadata.ofPage(
-    mediaType === Extract.HTML_MIME
-      ? Metadata.page(new TextDecoder().decode(fetched.bytes), fetched.url.href)
-      : { authors: [] },
-    true,
-  )
+  const redirected = fetched.url.href === new URL(url).href ? [] : [`${url} redirected to ${fetched.url.href}`]
+  const mediaType = mediaTypeOfResponse(fetched)
+  if (mediaType !== Extract.HTML_MIME)
+    return {
+      type: mediaType === Extract.PDF_MIME ? "document" : "webpage",
+      identifiers: identifiers({ url: fetched.url.href, doi: input.doi }),
+      page: {},
+      copy: { bytes: fetched.bytes, mediaType, content: "full-text", from: fetched.url.href },
+      notes: redirected,
+    }
+  const landing = await follow(fetched, options, input.doi)
+  const found = Metadata.ofPage(Metadata.page(landing.html, landing.url.href), true)
+  const doi = input.doi ?? stringField(found.fields.DOI)
+  if (landing.pdf === undefined)
+    return {
+      type: found.type,
+      identifiers: identifiers({ url: landing.url.href, doi }),
+      page: found.fields,
+      copy: { bytes: landing.bytes, mediaType, content: "full-text", from: landing.url.href },
+      notes: [...redirected, ...landing.notes],
+    }
+  // The copy is the PDF; what the page said about the work is kept as the page's answer, with the page's bytes.
+  // A PDF is a document, not a web page, unless the page names the journal it is in.
   return {
-    type: found.type,
-    identifiers: identifiers({ url: fetched.url.href, doi: input.doi ?? stringField(found.fields.DOI) }),
-    page: found.fields,
-    copy: { bytes: fetched.bytes, mediaType, content: "full-text", from: fetched.url.href },
-    notes: fetched.url.href === new URL(url).href ? [] : [`${url} redirected to ${fetched.url.href}`],
+    type: Metadata.ofPage(Metadata.page(landing.html, landing.url.href)).type,
+    identifiers: identifiers({ url: landing.url.href, doi }),
+    page: {},
+    ...(Object.keys(found.fields).length === 0 ? {} : { landing: { fields: found.fields, response: landing.bytes } }),
+    copy: { bytes: landing.pdf.bytes, mediaType: Extract.PDF_MIME, content: "full-text", from: landing.pdf.url.href },
+    notes: [...redirected, ...landing.notes],
   }
+}
+
+interface Followed {
+  /** The page the work was found on, as served or as rendered. */
+  readonly url: URL
+  readonly html: string
+  readonly bytes: Uint8Array
+  readonly pdf?: Fetch.Fetched
+  readonly notes: readonly string[]
+}
+
+/**
+ * The full text a landing page leads to: the PDF its tags, links or platform name; failing those, the page rendered
+ * with JavaScript; failing that, the PDF OpenAlex knows for its DOI. At most `Resolve.MAX_CANDIDATES` URLs are tried
+ * at each step, and every one is asked of the caller's rules.
+ */
+async function follow(page: Fetch.Fetched, options: Options, doi?: string): Promise<Followed> {
+  const notes: string[] = []
+  let url = page.url
+  let bytes = page.bytes
+  let html = new TextDecoder().decode(bytes)
+  const archived = Resolve.archiveItem(url)
+  const tried = new Set<string>()
+  const attempt = async (candidates: readonly Resolve.Candidate[]) => {
+    for (const candidate of candidates) {
+      if (tried.has(candidate.url.href)) continue
+      tried.add(candidate.url.href)
+      const pdf = await pdfAt(candidate.url, options, tried).catch((error: unknown) => {
+        notes.push(`${candidate.url.href} (${candidate.how}) could not be fetched: ${message(error)}`)
+        return undefined
+      })
+      if (pdf !== undefined) {
+        notes.push(`the PDF was found through ${candidate.how}: ${pdf.url.href}`)
+        return pdf
+      }
+    }
+    return undefined
+  }
+  const done = (pdf?: Fetch.Fetched): Followed => ({ url, html, bytes, ...(pdf === undefined ? {} : { pdf }), notes })
+  if (archived !== undefined) {
+    const metadata = await Fetch.get(`https://archive.org/metadata/${encodeURIComponent(archived)}`, options).catch(
+      (error: unknown) => {
+        notes.push(`archive.org's metadata for ${archived} could not be fetched: ${message(error)}`)
+        return undefined
+      },
+    )
+    const candidate =
+      metadata === undefined ? undefined : Resolve.archivePdf(archived, new TextDecoder().decode(metadata.bytes))
+    const pdf = candidate === undefined ? undefined : await attempt([candidate])
+    if (pdf !== undefined) return done(pdf)
+  }
+  const fromPage = await attempt(Resolve.candidates(html, url))
+  if (fromPage !== undefined) return done(fromPage)
+  if (options.render !== false && Render.needsScripts(html)) {
+    const rendered = await (options.render ?? Render.chromium)(url, options.allow).catch((error: unknown) => {
+      notes.push(`the page seems to need JavaScript, but could not be rendered: ${message(error)}`)
+      return undefined
+    })
+    if (rendered !== undefined) {
+      url = rendered.url
+      html = rendered.html
+      bytes = new TextEncoder().encode(rendered.html)
+      notes.push("the page was rendered with JavaScript, and the rendered page is what is stored")
+      const fromRendered = await attempt(Resolve.candidates(html, url))
+      if (fromRendered !== undefined) return done(fromRendered)
+    }
+  }
+  const pageDoi = doi ?? Metadata.page(html, url.href).doi
+  if (pageDoi !== undefined) {
+    const fromOpenAlex = await openAccess(pageDoi, options, notes)
+    const pdf = await attempt(fromOpenAlex)
+    if (pdf !== undefined) return done(pdf)
+  }
+  notes.push("no PDF of the full text was found, so the page itself is stored")
+  return done()
+}
+
+/** The PDF at `url`, or behind the one viewer page it serves (an OJS galley, a repository's item page). */
+async function pdfAt(url: URL, options: Options, tried: Set<string>): Promise<Fetch.Fetched | undefined> {
+  const fetched = await Fetch.get(url, options)
+  if (Resolve.isPdf(fetched.bytes)) return fetched
+  if (mediaTypeOfResponse(fetched) !== Extract.HTML_MIME) return undefined
+  for (const candidate of Resolve.candidates(new TextDecoder().decode(fetched.bytes), fetched.url)) {
+    if (tried.has(candidate.url.href)) continue
+    tried.add(candidate.url.href)
+    const inner = await Fetch.get(candidate.url, options).catch(() => undefined)
+    if (inner !== undefined && Resolve.isPdf(inner.bytes)) return inner
+  }
+  return undefined
+}
+
+/** The open-access copies OpenAlex lists for a DOI. Not finding the work, or not reaching OpenAlex, is a note. */
+async function openAccess(doi: string, options: Options, notes: string[]) {
+  const url = `${options.openalex ?? Resolve.OPENALEX}doi:${encodeURIComponent(doi)}`
+  // OpenAlex answers a DOI it does not hold with 404, which is an answer: it lists no copy.
+  const fetched = await Fetch.get(url, options).catch((error: unknown) => {
+    if (error instanceof Fetch.FetchError && error.code === "status" && / returned 404$/.test(error.message))
+      return null
+    notes.push(`OpenAlex could not be asked for an open-access copy of ${doi}: ${message(error)}`)
+    return undefined
+  })
+  if (fetched === null) notes.push(`OpenAlex lists no open-access copy of ${doi}`)
+  if (fetched === undefined || fetched === null) return []
+  const found = Resolve.openAlexLocations(new TextDecoder().decode(fetched.bytes))
+  if (found.length === 0) notes.push(`OpenAlex lists no open-access copy of ${doi}`)
+  return found
 }
 
 async function fromDoi(doi: string, options: Options): Promise<Draft> {
   const service = await crossref(doi, options)
   if (service === undefined) throw new Error(`Crossref does not know the DOI ${doi}`)
+  const notes: string[] = []
+  // An open-access copy is the full text; the citation still comes from Crossref.
+  for (const candidate of await openAccess(doi, options, notes)) {
+    const pdf = await pdfAt(candidate.url, options, new Set()).catch((error: unknown) => {
+      notes.push(`${candidate.url.href} (${candidate.how}) could not be fetched: ${message(error)}`)
+      return undefined
+    })
+    if (pdf === undefined) continue
+    return {
+      type: service.work.type,
+      identifiers: identifiers({ doi }),
+      page: {},
+      service: { fields: service.work.fields, response: service.response },
+      copy: { bytes: pdf.bytes, mediaType: Extract.PDF_MIME, content: "full-text", from: pdf.url.href },
+      notes: [...notes, `the PDF was found through ${candidate.how}: ${pdf.url.href}`],
+    }
+  }
   const abstract = service.work.abstract
   return {
     type: service.work.type,
@@ -194,11 +346,17 @@ async function fromDoi(doi: string, options: Options): Promise<Draft> {
             from: `https://doi.org/${encodeURI(doi)}`,
           },
         }),
-    notes:
+    notes: [
       abstract === undefined
-        ? ["Crossref supplied no abstract and no full text; add a file or a URL to quote from it"]
-        : ["only the abstract is stored, so every quote from it is flagged abstract-only"],
+        ? "Crossref supplied no abstract and no full text; add a file or a URL to quote from it"
+        : "only the abstract is stored, so every quote from it is flagged abstract-only",
+      ...notes,
+    ],
   }
+}
+
+function message(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
 }
 
 interface Extraction {
@@ -233,9 +391,13 @@ async function extract(draft: Draft): Promise<Extraction | undefined> {
 /** The revisions an add writes. Every field names where it came from: the service's stored answer, or the copy. */
 function build(store: Store.Store, input: Input, options: Options, draft: Draft, extraction: Extraction | undefined) {
   const response = draft.service === undefined ? undefined : store.admit(draft.service.response).digest
+  const landing = draft.landing === undefined ? undefined : store.admit(draft.landing.response).digest
   const copyBlob = draft.copy === undefined ? undefined : store.admit(draft.copy.bytes).digest
   const fields = {
     ...(copyBlob === undefined ? {} : originate(draft.page, { by: "file", copy: copyBlob })),
+    ...(landing === undefined || draft.landing === undefined
+      ? {}
+      : originate(draft.landing.fields, { by: "service", service: "landing-page", response: landing })),
     ...(response === undefined || draft.service === undefined
       ? {}
       : originate(draft.service.fields, { by: "service", service: "crossref", response })),
@@ -368,6 +530,11 @@ function identifiers(found: { readonly doi?: string; readonly url?: string }) {
 
 function stringField(value: Metadata.Fields[string] | undefined) {
   return typeof value === "string" ? value : undefined
+}
+
+/** A response's media type from its header, or from its bytes when it is a PDF the server did not call one. */
+function mediaTypeOfResponse(fetched: Fetch.Fetched) {
+  return Resolve.isPdf(fetched.bytes) ? Extract.PDF_MIME : mediaTypeOfHeader(fetched.mediaType)
 }
 
 function mediaTypeOfHeader(header: string) {

@@ -1,5 +1,7 @@
 export * as Fetch from "./fetch.js"
 
+import type { Polite } from "./polite.js"
+
 export interface Options {
   /** Asked before every request, the first and each redirect, so a redirect cannot reach a URL the caller would refuse. */
   readonly allow: (url: URL) => boolean | Promise<boolean>
@@ -8,6 +10,8 @@ export interface Options {
   readonly maxBytes?: number
   readonly maxRedirects?: number
   readonly timeoutMs?: number
+  /** Asked after `allow` before every request, redirects included: robots.txt and the gap between requests to a host. */
+  readonly polite?: Polite.Polite
 }
 
 export interface Fetched {
@@ -19,7 +23,7 @@ export interface Fetched {
 
 export class FetchError extends Error {
   constructor(
-    readonly code: "refused" | "too-large" | "too-many-redirects" | "status" | "scheme",
+    readonly code: "refused" | "robots" | "too-large" | "too-many-redirects" | "status" | "scheme",
     message: string,
   ) {
     super(message)
@@ -37,6 +41,8 @@ export async function get(url: string | URL, options: Options): Promise<Fetched>
     if (current.protocol !== "http:" && current.protocol !== "https:")
       throw new FetchError("scheme", `only http and https URLs are fetched, not ${current.protocol}`)
     if (!(await options.allow(current))) throw new FetchError("refused", `fetching ${current.href} is not allowed`)
+    if (options.polite !== undefined && !(await options.polite.admit(current)))
+      throw new FetchError("robots", `${current.origin}/robots.txt asks that ${current.href} not be fetched`)
     const response = await (options.fetch ?? fetch)(current, {
       redirect: "manual",
       signal,
@@ -83,5 +89,6 @@ async function capped(response: Response, maxBytes: number, url: URL) {
     }
     chunks.push(read.value)
   }
-  return Buffer.concat(chunks)
+  // A copy of its own: Buffer.concat may hand back a view into a shared pool, which pdf.js cannot read.
+  return new Uint8Array(Buffer.concat(chunks))
 }

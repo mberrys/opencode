@@ -132,7 +132,7 @@ export function install(ctx: Pick<Context, "tool" | "permission" | "session" | "
     editor.add({
       name: "add",
       description:
-        "Add a work by DOI, URL or file: store its bytes, extract its text and build its structure tree. A PDF is read from its text layer, and every passage says its page; a scanned PDF is stored but has no text until OCR is built.",
+        "Add a work by DOI, URL or file: store its bytes, extract its text and build its structure tree. A URL may be the paper's landing page (a journal, OJS, arXiv, bioRxiv, a repository or archive.org): the PDF it leads to is found and stored, and a DOI's open-access PDF is found through OpenAlex. Sites' robots.txt is obeyed. A PDF is read from its text layer, and every passage says its page; a scanned PDF is stored but has no text until OCR is built.",
       options: { namespace: "library", permission: "library" },
       input: Schema.Struct({
         doi: Schema.optional(Schema.String),

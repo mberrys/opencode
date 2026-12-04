@@ -8,6 +8,7 @@ import { Add } from "../src/add.js"
 import { Fetch } from "../src/fetch.js"
 import { Find } from "../src/find.js"
 import { Pdf } from "../src/pdf.js"
+import { Polite } from "../src/polite.js"
 import { Receipt } from "../src/receipt.js"
 import { Workspace } from "../src/workspace.js"
 import { PAPER as PDF_PAPER } from "./fixture/pdf.js"
@@ -101,6 +102,9 @@ const agent = (overrides: Partial<Add.Options> = {}): Add.Options => ({
     initiator: { voice: "agent", id: "reader" },
   },
   crossref: `${origin}/works/`,
+  openalex: `${origin}/openalex/`,
+  polite: Polite.none,
+  render: false,
   allow: (url) => {
     asked.push(url.href)
     return url.origin === origin
@@ -322,7 +326,7 @@ describe("adding a web page", () => {
     const lib = library()
     asked.splice(0)
     const added = await Add.add(lib.store, { url: `${origin}/moved` }, agent())
-    expect(asked).toEqual([`${origin}/moved`, `${origin}/paper`])
+    expect(asked.slice(0, 2)).toEqual([`${origin}/moved`, `${origin}/paper`])
     expect(lib.store.graph().get(added.copy!, "copy").body.retrieved.from).toBe(`${origin}/paper`)
   })
 
