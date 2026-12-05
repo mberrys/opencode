@@ -108,7 +108,7 @@ describe("budget enforcement", () => {
       Effect.runPromise(
         before!({ tool, input, sessionID }).pipe(
           Effect.as(true),
-          Effect.catch(() => Effect.succeed(false)),
+          Effect.orElseSucceed(() => false),
         ),
       )
     expect(await allowed("library_find")).toBe(true)
