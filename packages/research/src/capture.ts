@@ -2,8 +2,31 @@ import { Plugin } from "@opencode/plugin/effect"
 import { Receipt } from "@opencode/research-library"
 import type { Session } from "@opencode/schema/session"
 import { Effect } from "effect"
+import { randomBytes } from "node:crypto"
 import { Record } from "./record.js"
 import { PROGRAM, resolveRun } from "./tools.js"
+import { MODEL_CALL } from "./evidence.js"
+
+/** The lead research agent: its calls before the protocol is written are kept for the run it then starts. */
+const LEAD = "research"
+const EARLY_PER_SESSION = 8
+const EARLY_SESSIONS = 8
+
+interface Kept {
+  readonly run: string
+  readonly started: string
+  readonly body: Uint8Array
+}
+
+interface Done {
+  readonly session: Session.ID
+  readonly agent: string
+  readonly provider: string
+  readonly model: string
+  readonly started: string
+  readonly body: Uint8Array
+  readonly response: { readonly body?: Uint8Array; readonly error?: string }
+}
 
 /**
  * Model-call capture: every HTTP model call a research run makes is kept on the record as a `model` receipt, with the
@@ -13,7 +36,8 @@ import { PROGRAM, resolveRun } from "./tools.js"
  *
  * It is a plugin of its own because hooks run in registration order, and only a hook registered after every plugin that
  * rewrites requests sees the body that was sent (check C1). Core registers it last, behind the `research` flag. Calls
- * from sessions outside a research run, and in projects without a record, are not kept and not read.
+ * from sessions outside a research run, and in projects without a record, are not kept. The lead's calls before it
+ * writes the protocol are held in memory, a few per session, and kept once the session has a run.
  */
 export const Capture = Plugin.define({
   id: "opencode.research.capture",
@@ -23,12 +47,14 @@ export const Capture = Plugin.define({
 
     // Requests being kept, by the request object the response event hands back. This hook runs last, so no later hook
     // replaces the object between the two events.
-    const pending = new WeakMap<
-      Request,
-      { readonly run: string; readonly started: string; readonly body: Uint8Array }
-    >()
-    // Numbers the calls of each session in this process, so each one commits under its own key.
+    const pending = new WeakMap<Request, Kept>()
+    // Numbers the calls kept for each run in this process. The number goes in the receipt's call id with this process's
+    // id, so a call that never reached the record shows as a hole in the numbers (`Evidence.status`).
+    const instance = randomBytes(4).toString("hex")
     const count = new Map<string, number>()
+    // The lead's calls before it writes the protocol, such as scoping the question, belong to no run yet. They are held
+    // here, a few per session, and committed to the run once the session has one.
+    const early = new Map<Session.ID, Done[]>()
 
     const runOf = (sessionID: Session.ID) => {
       const store = record.get({ create: false })
@@ -44,47 +70,63 @@ export const Capture = Plugin.define({
       )
     }
 
-    const commit = (
-      event: {
-        readonly sessionID: Session.ID
-        readonly agent: string
-        readonly model: { readonly id: string; readonly providerID: string }
-      },
-      kept: { readonly run: string; readonly started: string; readonly body: Uint8Array },
-      response: { readonly body?: Uint8Array; readonly error?: string },
-    ) => {
+    const commit = (done: Done, run: string) => {
       const store = record.get({ create: false })
       if (store === undefined) return
-      const n = (count.get(event.sessionID) ?? 0) + 1
-      count.set(event.sessionID, n)
-      Receipt.model(
-        store,
-        {
-          program: PROGRAM,
-          key: `model:${event.sessionID}#${n}:${kept.started}`,
-          context: {
-            run: kept.run,
-            session: event.sessionID,
-            message: "none",
-            call: "none",
-            initiator: { voice: "agent", id: event.agent },
+      const n = (count.get(run) ?? 0) + 1
+      count.set(run, n)
+      try {
+        Receipt.model(
+          store,
+          {
+            program: PROGRAM,
+            key: `model:${instance}#${n}:${run}`,
+            context: {
+              run,
+              session: done.session,
+              message: "none",
+              call: `${MODEL_CALL}${instance}#${n}`,
+              initiator: { voice: "agent", id: done.agent },
+            },
           },
-        },
-        kept.started,
-        {
-          provider: String(event.model.providerID),
-          model: String(event.model.id),
-          request: kept.body,
-          ...(response.body === undefined ? {} : { response: response.body }),
-          ...(response.error === undefined ? {} : { error: response.error }),
-        },
-      )
+          done.started,
+          {
+            provider: done.provider,
+            model: done.model,
+            request: done.body,
+            ...(done.response.body === undefined ? {} : { response: done.response.body }),
+            ...(done.response.error === undefined ? {} : { error: done.response.error }),
+          },
+        )
+      } catch (cause) {
+        // The model call goes on; the missing number shows on the record as a call that was not kept.
+        console.warn("research capture could not commit a model call", cause)
+      }
     }
+
+    /** Commits a finished call, after any calls its session made before it had a run. */
+    const finish = (done: Done, run: string) => {
+      if (run === "none") {
+        const held = early.get(done.session) ?? []
+        if (held.length >= EARLY_PER_SESSION) return
+        early.delete(done.session)
+        early.set(done.session, [...held, done])
+        // Forget the session held longest once too many sessions are waiting for a run.
+        if (early.size > EARLY_SESSIONS) early.delete(early.keys().next().value!)
+        return
+      }
+      const held = early.get(done.session) ?? []
+      early.delete(done.session)
+      ;[...held, done].forEach((item) => commit(item, run))
+    }
+
+    yield* Effect.addFinalizer(() => Effect.sync(() => early.clear()))
 
     yield* ctx.session.hook("http.request", (event) =>
       Effect.gen(function* () {
         const run = yield* runOf(event.sessionID)
-        if (run === "none") return
+        // Outside a run, only the lead's calls are held, in case it is about to write a protocol.
+        if (run === "none" && event.agent !== LEAD) return
         const started = new Date().toISOString()
         // A copy of the body; the hook keeps the request object, so the original is sent as is.
         const body = new Uint8Array(yield* Effect.promise(() => event.request.clone().arrayBuffer()))
@@ -93,19 +135,26 @@ export const Capture = Plugin.define({
     )
 
     yield* ctx.session.hook("http.response", (event) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const kept = pending.get(event.request)
         if (kept === undefined) return
         pending.delete(event.request)
+        // A call made before the protocol is committed once its session has a run; look again now the call is done.
+        const run = kept.run === "none" ? yield* runOf(event.sessionID) : kept.run
         const error = event.response.ok ? undefined : `http-${event.response.status}`
-        const save = (response: { readonly body?: Uint8Array; readonly error?: string }) => {
-          try {
-            commit(event, kept, response)
-          } catch (cause) {
-            // The model call goes on; a record that refuses the receipt shows up as a missing call, not a failed run.
-            console.warn("research capture could not commit a model call", cause)
-          }
-        }
+        const save = (response: Done["response"]) =>
+          finish(
+            {
+              session: event.sessionID,
+              agent: event.agent,
+              provider: String(event.model.providerID),
+              model: String(event.model.id),
+              started: kept.started,
+              body: kept.body,
+              response,
+            },
+            run,
+          )
         if (event.response.body === null) return save({ body: new Uint8Array(), ...(error ? { error } : {}) })
         // Read a copy as it streams, without holding up the model call.
         const [forward, copy] = event.response.body.tee()
@@ -118,7 +167,7 @@ export const Capture = Plugin.define({
           (buffer) => save({ body: new Uint8Array(buffer), ...(error ? { error } : {}) }),
           (cause) => save({ error: `stream-${cause instanceof Error ? cause.name : "error"}` }),
         )
-      }),
+      }).pipe(Effect.catchCause((cause) => Effect.logWarning("research capture could not keep a response", { cause }))),
     )
   }),
 })

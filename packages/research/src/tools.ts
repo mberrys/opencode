@@ -22,7 +22,10 @@ const failure = (error: unknown) =>
 const passage = (item: { readonly address: string; readonly text: string; readonly page?: number }) =>
   `<passage address="${item.address}"${item.page === undefined ? "" : ` page="${item.page}"`}>\n${item.text}\n</passage>`
 
-export function install(ctx: Pick<Context, "tool" | "permission" | "session" | "location">, store: () => Store.Store) {
+export const install = Effect.fn("ResearchTools.install")(function* (
+  ctx: Pick<Context, "tool" | "permission" | "session" | "location">,
+  store: () => Store.Store,
+) {
   const runOf = (sessionID: Session.ID) =>
     resolveRun(store, sessionID, (id) =>
       ctx.session.get({ sessionID: id }).pipe(
@@ -78,7 +81,37 @@ export function install(ctx: Pick<Context, "tool" | "permission" | "session" | "
         ),
     )
 
-  return ctx.tool.transform((editor) => {
+  // Once a run's budget is spent, nothing in it may search, add or read another source, or send another reader or
+  // critic. The lead can still read what is open, send the writer and compose the answer from what the run holds.
+  const overBudget = (sessionID: Session.ID) =>
+    runOf(sessionID).pipe(
+      Effect.map((run) => run !== "none" && Evidence.budget(store().graph(), run).over),
+      Effect.orElseSucceed(() => false),
+    )
+  const SPENDS = new Set(["reader", "critic"])
+  const spends = (event: { readonly tool: string; readonly input: unknown }) =>
+    event.tool.startsWith("library_") ||
+    (event.tool === "subagent" &&
+      typeof event.input === "object" &&
+      event.input !== null &&
+      SPENDS.has(String((event.input as { agent?: unknown }).agent)))
+
+  yield* ctx.tool.hook("execute.before", (event) =>
+    spends(event)
+      ? Effect.flatMap(overBudget(event.sessionID), (over) =>
+          over
+            ? Effect.fail(
+                new Tool.Error({
+                  message:
+                    "This run's budget is spent: no more searching, reading, readers or critics. Check research_status, send the writer and compose the answer from what the run holds.",
+                }),
+              )
+            : Effect.void,
+        )
+      : Effect.void,
+  )
+
+  return yield* ctx.tool.transform((editor) => {
     editor.namespace({
       name: "library",
       description:
@@ -418,6 +451,41 @@ export function install(ctx: Pick<Context, "tool" | "permission" | "session" | "
     })
 
     editor.add({
+      name: "dispute",
+      description:
+        "Attach a detractor to the claim it disputes: a fragment this session cut, with the role challenges (it contradicts the claim) or qualifies (it narrows it), and a note saying what it disputes. The answer shows it beside the claim.",
+      options: { namespace: "evidence", permission: "evidence" },
+      input: Schema.Struct({
+        claim: Schema.String.annotate({ description: "The id of the claim it disputes, from research_claims." }),
+        fragment: Schema.String,
+        role: Schema.Literals(["challenges", "qualifies"]),
+        note: Schema.String.annotate({ description: "What the quote disputes in the claim, in one sentence." }),
+      }),
+      output: Schema.Struct({ evidence: Schema.String, receipt: Schema.String }),
+      execute: (input, tool) =>
+        run(tool, (call) => Evidence.dispute(store(), call, input)).pipe(
+          Effect.map((result) => ({ output: result, content: `detractor ${result.evidence} on claim ${input.claim}` })),
+        ),
+    })
+
+    editor.add({
+      name: "stands",
+      description:
+        "Record that your searches found no published detractor of a claim, naming the searches by their receipt ids. Use it only after honest searching.",
+      options: { namespace: "evidence", permission: "evidence" },
+      input: Schema.Struct({
+        claim: Schema.String,
+        searched: Schema.Array(Schema.String),
+        reason: Schema.String.annotate({ description: "What you looked for and did not find, in one sentence." }),
+      }),
+      output: Schema.Struct({ judgments: Schema.Array(Schema.String), receipt: Schema.String }),
+      execute: (input, tool) =>
+        run(tool, (call) => Evidence.stands(store(), call, input)).pipe(
+          Effect.map((result) => ({ output: result, content: `claim ${input.claim} stands` })),
+        ),
+    })
+
+    editor.add({
       name: "check",
       description: "Recheck the whole record and replay this run's receipts.",
       options: { namespace: "evidence", permission: "evidence" },
@@ -456,9 +524,43 @@ export function install(ctx: Pick<Context, "tool" | "permission" | "session" | "
     })
 
     editor.add({
+      name: "claims",
+      description:
+        "Read this run's claims from the record: each claim's words, tier and critic's pass, and each quote with its address, page and role. Narrow it to one sub-question or one claim.",
+      options: { namespace: "research", permission: "research" },
+      input: Schema.Struct({
+        subquestion: Schema.optional(Schema.String),
+        claim: Schema.optional(Schema.String),
+      }),
+      output: ClaimsOutput,
+      execute: (input, tool) =>
+        run(tool, (call) => ({ claims: Evidence.claims(store(), store().graph(), call.context.run, input) })).pipe(
+          Effect.map((result) => ({
+            output: result,
+            content:
+              result.claims.length === 0
+                ? "no claims"
+                : result.claims
+                    .map((item) =>
+                      [
+                        `claim ${item.claim}${item.subquestion === undefined ? "" : ` (${item.subquestion})`}, ${item.tier}, by ${item.by}, critic: ${item.critic}`,
+                        item.text,
+                        ...item.evidence.map((cite) =>
+                          cite.quote === undefined
+                            ? `- ${cite.role}: computation ${cite.computation}`
+                            : `- ${cite.role}${cite.note === "" ? "" : ` (${cite.note})`}: ${passage({ address: cite.address ?? cite.fragment ?? "", text: cite.quote, page: cite.page })}`,
+                        ),
+                      ].join("\n"),
+                    )
+                    .join("\n\n"),
+          })),
+        ),
+    })
+
+    editor.add({
       name: "status",
       description:
-        "What this run still owes: sub-questions with neither a claim nor a gap, and claims with no evidence. Also what the run has spent against its budget: minutes and model calls.",
+        "What this run still owes: sub-questions with neither a claim nor a gap, claims the critic has not passed over, and claims with no evidence. Also what the run has spent against its budget: minutes and model calls. Once the budget is spent, what is left is listed as unfinished, and the answer discloses it.",
       options: { namespace: "research", permission: "research" },
       input: Schema.Struct({}),
       output: StatusOutput,
@@ -473,6 +575,12 @@ export function install(ctx: Pick<Context, "tool" | "permission" | "session" | "
                     `${result.question}: ${result.claims} claims, ${result.gaps} gaps`,
                     ...result.open.map((item) => `- ${item.detail}. To close: ${item.close}.`),
                     result.open.length === 0 ? "nothing is open" : "",
+                    ...(result.unfinished.length === 0
+                      ? []
+                      : [
+                          "Left unfinished, because the budget is spent (the answer discloses these):",
+                          ...result.unfinished.map((item) => `- ${item.detail}`),
+                        ]),
                     budgetLine(result.budget),
                   ]
                     .filter((line) => line !== "")
@@ -496,7 +604,7 @@ export function install(ctx: Pick<Context, "tool" | "permission" | "session" | "
         ),
     })
   })
-}
+})
 
 // What each tool returns to the program that called it. A tool that returns `output` must declare its schema, or core
 // refuses the result after the record has already been written. Fields not named here are dropped on the way out.
@@ -631,24 +739,60 @@ const ProtocolOutput = Schema.Struct({ protocol: Schema.String, run: Schema.Stri
 
 const Spent = Schema.Struct({ used: Schema.Number, limit: Schema.optional(Schema.Number) })
 
+const ClaimsOutput = Schema.Struct({
+  claims: Schema.Array(
+    Schema.Struct({
+      claim: Schema.String,
+      text: Schema.String,
+      subquestion: Schema.optional(Schema.String),
+      by: Schema.String,
+      tier: Schema.String,
+      critic: Schema.String,
+      evidence: Schema.Array(
+        Schema.Struct({
+          evidence: Schema.String,
+          role: Schema.String,
+          by: Schema.String,
+          note: Schema.String,
+          fragment: Schema.optional(Schema.String),
+          quote: Schema.optional(Schema.String),
+          address: Schema.optional(Schema.String),
+          title: Schema.optional(Schema.String),
+          page: Schema.optional(Schema.Number),
+          computation: Schema.optional(Schema.String),
+        }),
+      ),
+    }),
+  ),
+})
+
+const OpenItem = Schema.Struct({
+  subquestion: Schema.optional(Schema.String),
+  detail: Schema.String,
+  close: Schema.String,
+})
+
 const StatusOutput = Schema.Struct({
   protocol: Schema.optional(Schema.String),
   question: Schema.optional(Schema.String),
   claims: Schema.Number,
   gaps: Schema.Number,
-  open: Schema.Array(
-    Schema.Struct({ subquestion: Schema.optional(Schema.String), detail: Schema.String, close: Schema.String }),
-  ),
-  budget: Schema.Struct({ minutes: Spent, modelCalls: Spent, over: Schema.Boolean }),
+  open: Schema.Array(OpenItem),
+  unfinished: Schema.Array(OpenItem),
+  budget: Schema.Struct({
+    minutes: Spent,
+    modelCalls: Schema.Struct({ ...Spent.fields, missing: Schema.Number }),
+    over: Schema.Boolean,
+  }),
 })
 
 const of = (spent: { readonly used: number; readonly limit?: number }) =>
   spent.limit === undefined ? `${spent.used}` : `${spent.used} of ${spent.limit}`
 
 function budgetLine(budget: Evidence.Budget) {
-  const line = `budget: ${of(budget.minutes)} minutes, ${of(budget.modelCalls)} model calls`
+  const line = `budget: ${of(budget.minutes)} minutes, ${of(budget.modelCalls)} model calls${budget.modelCalls.missing === 0 ? "" : ` (${budget.modelCalls.missing} more were made but not kept on the record)`}`
   return budget.over
-    ? `${line}. The budget is spent: send no more readers, record every open sub-question as a gap, then compose the answer.`
+    ? `${line}. The budget is spent: searching, reading, readers and critics are refused. Send the writer and compose the answer; what is left is disclosed as unfinished.`
     : line
 }
 

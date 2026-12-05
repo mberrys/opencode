@@ -67,7 +67,7 @@ describe("budgets", () => {
     const at = Date.parse(store.graph().ofKind("receipt").at(-1)!.revision.body.at.started)
     expect(Evidence.status(store.graph(), started.run, new Date(at)).budget).toEqual({
       minutes: { used: 0, limit: 10 },
-      modelCalls: { used: 0, limit: 60 },
+      modelCalls: { used: 0, limit: 60, missing: 0 },
       over: false,
     })
     for (let n = 0; n < 60; n += 1)
@@ -82,6 +82,46 @@ describe("budgets", () => {
       used: 11,
       limit: 10,
     })
+  })
+})
+
+describe("budget enforcement", () => {
+  test("once a run's budget is spent, searching, reading, readers and critics are refused, and the writer is not", async () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    const started = Evidence.protocol(store, call("session-lead"), plan("fast"))
+    let before: ((event: any) => Effect.Effect<void, unknown>) | undefined
+    const ctx = {
+      location: { directory: "/unused", project: { id: "project-1" } },
+      permission: {},
+      session: { get: () => Effect.succeed({ parentID: undefined }) },
+      tool: {
+        hook: (_name: string, callback: typeof before) =>
+          Effect.sync(() => {
+            before = callback
+          }),
+        transform: () => Effect.void,
+      },
+    }
+    await Effect.runPromise(Tools.install(ctx as never, () => store) as Effect.Effect<unknown>)
+    const allowed = (tool: string, input: unknown = {}, sessionID = "session-lead") =>
+      Effect.runPromise(
+        before!({ tool, input, sessionID }).pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        ),
+      )
+    expect(await allowed("library_find")).toBe(true)
+    for (let n = 0; n < 60; n += 1)
+      Receipt.model(store, call("session-lead", started.run), new Date().toISOString(), model(`r${n}`, `a${n}`))
+    expect(await allowed("library_find")).toBe(false)
+    expect(await allowed("library_read")).toBe(false)
+    expect(await allowed("subagent", { agent: "reader" })).toBe(false)
+    expect(await allowed("subagent", { agent: "critic" })).toBe(false)
+    expect(await allowed("subagent", { agent: "writer" })).toBe(true)
+    expect(await allowed("research_status")).toBe(true)
+    // A session in no run is not limited by another run's budget.
+    expect(await allowed("library_find", {}, "session-other")).toBe(true)
   })
 })
 
@@ -127,10 +167,10 @@ describe("model-call capture", () => {
     }
     const scope = Effect.runSync(Scope.make())
     await Effect.runPromise(Capture.effect(ctx as never).pipe(Scope.provide(scope)) as Effect.Effect<unknown>)
-    const send = async (sessionID: string, body: string, response: Response) => {
+    const send = async (sessionID: string, body: string, response: Response, agent = "reader") => {
       const event = {
         sessionID,
-        agent: "reader",
+        agent,
         model: { id: "fake-1", providerID: "fake" },
         kind: "primary",
         request: new Request("https://model.test/v1/chat", { method: "POST", body }),
@@ -176,9 +216,52 @@ describe("model-call capture", () => {
     })
     expect(bodies).toEqual(['{"n":1}', '{"n":2}', '{"n":3}'])
     expect(receipts.at(-1)!.body.outcome).toEqual({ status: "failed", error: "http-503" })
-    expect(Evidence.status(store.graph(), started.run).budget.modelCalls).toEqual({ used: 3, limit: 500 })
+    expect(Evidence.status(store.graph(), started.run).budget.modelCalls).toEqual({ used: 3, limit: 500, missing: 0 })
     expect(store.verify().ok).toBe(true)
     await host.close()
+  })
+
+  test("keeps the lead's calls before its protocol for the run it then starts, and numbers every call", async () => {
+    const dir = directory()
+    const store = Store.open(dir, { projectId: "project-1" })
+    opened.push(store)
+    const host = await plugin(dir)
+    // Scoping the question: no run yet. A coding session's call outside a run is not held.
+    await host.send("session-lead", '{"scope":1}', new Response("data: scope\n\n"), "research")
+    await host.send("session-code", '{"code":1}', new Response("ok"), "build")
+    await settle()
+    expect(
+      store
+        .graph()
+        .ofKind("receipt")
+        .filter((entry) => entry.revision.kind === "receipt" && entry.revision.body.step.kind === "model"),
+    ).toHaveLength(0)
+    const started = Evidence.protocol(store, call("session-lead"), plan("fast"))
+    await host.send("session-lead", '{"plan":1}', new Response("data: plan\n\n"), "research")
+    await settle()
+    const receipts = store
+      .graph()
+      .inRun(started.run)
+      .flatMap((entry) =>
+        entry.revision.kind === "receipt" && entry.revision.body.step.kind === "model" ? [entry.revision] : [],
+      )
+    const calls = receipts.map((item) => (item.context === "none" ? "" : item.context.call))
+    expect(calls).toHaveLength(2)
+    expect(calls.map((id) => id.replace(/^model:[0-9a-f]+#/, ""))).toEqual(["1", "2"])
+    expect(Evidence.status(store.graph(), started.run).budget.modelCalls).toEqual({ used: 2, limit: 60, missing: 0 })
+    await host.close()
+  })
+
+  test("a call numbered but never kept shows as missing", () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    const started = Evidence.protocol(store, call("session-lead"), plan("fast"))
+    const numbered = (n: number) => {
+      const base = call("session-lead", started.run)
+      return { ...base, context: { ...base.context, call: `model:abcd#${n}` } }
+    }
+    for (const n of [1, 2, 5]) Receipt.model(store, numbered(n), new Date().toISOString(), model(`r${n}`, `a${n}`))
+    expect(Evidence.status(store.graph(), started.run).budget.modelCalls).toEqual({ used: 3, limit: 60, missing: 2 })
   })
 
   test("keeps nothing for a session outside any run, and never creates a record", async () => {
