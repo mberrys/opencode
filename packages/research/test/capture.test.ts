@@ -524,4 +524,39 @@ describe("input-token budget", () => {
     })
     expect(third.run).not.toBe(second.run)
   })
+
+  test("a second protocol from the same prompt starts from its own moment, not the prompt's", async () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    const sessions = new Map<string, { parentID?: string; tokens: unknown }>([["session-lead", { tokens: none }]])
+    const run = await harness(store, sessions)
+    await run.prompt("session-lead")
+    await run.execute("protocol", plan("fast"))
+    sessions.set("session-lead", { tokens: tokens(1_900_000) })
+    // The lead re-scopes and writes a second protocol with no new prompt.
+    await run.execute("protocol", plan("fast"))
+    sessions.set("session-lead", { tokens: tokens(1_950_000) })
+    const status = (await run.execute("status", {})) as { output: any }
+    expect(status.output.budget.inputTokens).toMatchObject({ used: 50_000 })
+    expect(status.output.budget.over).toBe(false)
+  })
+
+  test("a malformed baseline on the record is ignored, not read as a number", () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    const started = Evidence.protocol(store, call("session-lead"), plan("fast"), {
+      input: "many" as never,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 0,
+    })
+    expect(Evidence.usageBefore(store, started.run)).toBeUndefined()
+    const fine = Evidence.protocol(store, call("session-lead"), plan("fast"), {
+      input: 5,
+      cacheRead: 6,
+      cacheWrite: 7,
+      output: 8,
+    })
+    expect(Evidence.usageBefore(store, fine.run)).toEqual({ input: 5, cacheRead: 6, cacheWrite: 7, output: 8 })
+  })
 })

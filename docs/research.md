@@ -51,12 +51,18 @@ composes from what the run holds, and what is left is listed as unfinished in th
 
 Minutes run from the protocol or the first call made while scoping it. Model calls are the `model` receipts on the
 record. Input tokens come from OpenCode's own per-session usage (`Session.Info.tokens`), summed over every session
-the record shows working in the run: the lead, counted from the prompt that started the run (or from when the protocol
-was written, if the server restarted in between), and each reader, critic and writer. `research_status` reports fresh
-input, cache reads and cache writes apart, plus output. All three input kinds count toward the limit, because whether
-a prefix was still in the prompt cache depends on timing, not on the run's work, and the limit is there to compare
-runs. Usage lands when a model step ends, so the step in flight is counted at its end. A session that can't be read is
-skipped and reported. The answer's receipt keeps what the run had spent when it answered.
+the record shows working in the run. The lead is counted from its latest prompt before the protocol. If that figure is
+not held in memory (after a restart, or once 32 newer prompts have pushed it out, or when it could not be read), the
+lead is counted from when the protocol was written; a second protocol written without a new prompt also starts there.
+Readers, critics and the writer count in full. `research_status` reports fresh input, cache reads and cache writes
+apart, plus output. All three kinds of input count toward the limit, because whether a prefix was still in the prompt
+cache depends on timing, not on the run's work, and the limit exists to compare runs.
+
+Usage is recorded when a model step ends, so the step in flight is counted only then. A session that can't be read is
+skipped and reported, and its tokens drop out of the count. If the usage can't be counted at all, the token limit goes
+unchecked and status says so. The protocol receipt's stored output also holds the lead's usage before the run
+(`before`), and the answer receipt's holds what the run had spent when it answered (`budget`). Neither is part of
+what the tool returns.
 
 ## Agents
 

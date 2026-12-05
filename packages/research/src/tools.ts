@@ -107,6 +107,10 @@ export const install = Effect.fn("ResearchTools.install")(function* (
         atPrompt.set(event.sessionID, usage.value)
         if (atPrompt.size > 32) atPrompt.delete(atPrompt.keys().next().value!)
       }),
+      // The hook runs for every prompt in the project; nothing here may fail one.
+      Effect.catchCause((cause) =>
+        Effect.logWarning("research could not read a session's usage at its prompt", { cause }),
+      ),
     ),
   )
 
@@ -116,10 +120,18 @@ export const install = Effect.fn("ResearchTools.install")(function* (
    * unread. Sessions are taken from the record, not the session tree, so a child left from an earlier run of the same
    * lead is not counted again.
    */
+  // The lead's usage before a run never changes once the protocol is written, so it is read from the record once.
+  const befores = new Map<string, Evidence.Usage | undefined>()
+  const beforeOf = (run: string) => {
+    if (!befores.has(run)) befores.set(run, Evidence.usageBefore(store(), run))
+    return befores.get(run)
+  }
   const usageOf = (run: string) =>
     Effect.gen(function* () {
-      const { lead, sessions } = Evidence.sessionsOf(store().graph(), run)
-      const before = Evidence.usageBefore(store(), run)
+      const ofRun = Evidence.sessionsOf(store().graph(), run)
+      const lead = ofRun.lead
+      const sessions = ofRun.sessions
+      const before = beforeOf(run)
       const read = yield* Effect.forEach(sessions, (id) => tokensOf(id as Session.ID), { concurrency: 8 })
       const sum = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, sessions: 0, unread: 0 }
       read.forEach((usage, index) => {
@@ -588,6 +600,8 @@ export const install = Effect.fn("ResearchTools.install")(function* (
           Effect.map(tokensOf(tool.sessionID), (now) => atPrompt.get(tool.sessionID) ?? Option.getOrUndefined(now)),
           (before) => run(tool, (call) => Evidence.protocol(store(), call, input, before)),
         ).pipe(
+          // A prompt's figure starts one run: a second protocol from the same prompt starts from its own moment.
+          Effect.tap(() => Effect.sync(() => atPrompt.delete(tool.sessionID))),
           Effect.map((result) => ({ output: result, content: `protocol ${result.protocol} starts ${result.run}` })),
         ),
     })

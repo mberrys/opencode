@@ -3,6 +3,7 @@ export * as Evidence from "./evidence.js"
 import { Canonical, Fragment, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
 import { Compute, Receipt, Skill, Tree, Workspace } from "@opencode/research-library"
 import { Replay, type Store } from "@opencode/research-store"
+import { Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
 import { sources } from "./skills.js"
 
@@ -450,17 +451,21 @@ export function usageBefore(store: Store.Reader, run: string): Usage | undefined
     )
   if (receipt === undefined || receipt.body.step.kind !== "tool" || receipt.body.step.output === "none")
     return undefined
-  try {
-    const output = JSON.parse(
-      new TextDecoder().decode(store.readBlob(receipt.body.step.output.digest as Canonical.Digest)),
-    ) as {
-      before?: Usage
-    }
-    return output.before
-  } catch {
-    return undefined
-  }
+  const text = new TextDecoder().decode(store.readBlob(receipt.body.step.output.digest as Canonical.Digest))
+  return Option.getOrUndefined(
+    Option.flatMap(decodeProtocolOutput(text), (output) => Option.fromNullishOr(output.before)),
+  )
 }
+
+const UsageSchema = Schema.Struct({
+  input: Schema.Finite,
+  cacheRead: Schema.Finite,
+  cacheWrite: Schema.Finite,
+  output: Schema.Finite,
+})
+const decodeProtocolOutput = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ before: Schema.optional(UsageSchema) })),
+)
 
 export interface Open {
   readonly subquestion?: string
