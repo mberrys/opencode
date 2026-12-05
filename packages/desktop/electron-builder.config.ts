@@ -7,6 +7,7 @@ import { NativeArch } from "../../script/native-arch"
 import { DESKTOP_NATIVE_ENGLISH } from "@opencode/app/i18n/desktop-native"
 import { CLI_BINARIES, getCurrentCli, nodePtyPackage } from "./script/utils"
 import { previewBinding, verifyPreviewBinding } from "./script/preview-binding"
+import { type Brand, isOpenCode, loadBrand } from "./brand"
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -41,11 +42,13 @@ function resolveChannel() {
   return "dev"
 }
 
-const APP_IDS = {
-  dev: "ai.opencode.desktop.dev",
-  beta: "ai.opencode.desktop.beta",
-  prod: "ai.opencode.desktop",
-} as const
+// OpenCode's own builds keep updating from opencode.ai. A brand without a feed for the channel gets no publish config,
+// so electron-builder writes no app-update.yml and the updater plugin stays off.
+function publishFor(brand: Brand, channel: "dev" | "beta" | "prod") {
+  const url = brand.updates?.[channel]
+
+  return url ? { provider: "generic" as const, url, channel: "latest" } : null
+}
 
 // libappimage (used by AppImageLauncher) resolves the .desktop entry inside an
 // AppImage by globbing `*.desktop` at the squashfs root. If the main
@@ -60,13 +63,13 @@ function linuxExecutableName(appId: string): string {
   return appId.replace(/\.desktop$/, "")
 }
 
-const getBase = (appId: string): Configuration => {
+const getBase = (brand: Brand, appId: string): Configuration => {
   const target = getCurrentCli()
   const binding = previewBinding(target.os, target.cpu)
   const desktopName = `${appId}.desktop`
 
   return {
-    artifactName: "opencode-desktop-${os}-${arch}.${ext}",
+    artifactName: `${brand.artifact}-\${os}-\${arch}.\${ext}`,
     directories: {
       output: "dist",
       buildResources: "resources",
@@ -197,8 +200,8 @@ const getBase = (appId: string): Configuration => {
       target: ["dmg", "zip"],
     },
     protocols: {
-      name: "OpenCode",
-      schemes: ["opencode"],
+      name: brand.name.prod,
+      schemes: [brand.scheme],
     },
     win: {
       icon: `resources/icons/icon.ico`,
@@ -232,25 +235,25 @@ const getBase = (appId: string): Configuration => {
   }
 }
 
+// The brand is read on every call (not at import) so tests can switch OPENCODE_DESKTOP_BRAND.
 export function getConfig() {
+  const brand = loadBrand()
   const channel = resolveChannel()
-  const appId = APP_IDS[channel]
-  const base = getBase(appId)
+  const appId = brand.appId[channel]
+  const base = getBase(brand, appId)
+  const packageName = brand.packageName[channel]
+  const publish = publishFor(brand, channel)
 
   switch (channel) {
     case "dev": {
       return {
         ...base,
         appId,
-        productName: "OpenCode Dev",
-        publish: {
-          provider: "generic",
-          url: "https://opencode.ai/update/api/dev/desktop/opencode/",
-          channel: "latest",
-        },
+        productName: brand.name.dev,
+        publish,
         deb: { fpm: [...previewCompressionFpm("deb"), metainfoFpm(appId)] },
         rpm: {
-          packageName: "opencode-dev",
+          packageName,
           fpm: [rpmNoBuildIdLinksFpm, ...previewCompressionFpm("rpm"), metainfoFpm(appId)],
         },
       }
@@ -260,39 +263,34 @@ export function getConfig() {
       return {
         ...base,
         appId,
-        productName: "OpenCode Beta",
-        protocols: { name: "OpenCode Beta", schemes: ["opencode"] },
-        publish: {
-          provider: "generic",
-          url: "https://opencode.ai/update/api/beta/desktop/opencode/",
-          channel: "latest",
-        },
+        productName: brand.name.beta,
+        protocols: { name: brand.name.beta, schemes: [brand.scheme] },
+        publish,
         deb: { fpm: [...previewCompressionFpm("deb"), metainfoFpm(appId)] },
         rpm: {
-          packageName: "opencode-beta",
+          packageName,
           fpm: [rpmNoBuildIdLinksFpm, ...previewCompressionFpm("rpm"), metainfoFpm(appId)],
         },
       }
     }
 
     case "prod": {
+      // The legacy "opencode-desktop" launcher only exists for OpenCode's own earlier installs.
+      const legacy = isOpenCode(brand) ? [legacyDesktopEntryFpm] : []
+
       return {
         ...base,
         appId,
-        productName: "OpenCode",
-        protocols: { name: "OpenCode", schemes: ["opencode"] },
+        productName: brand.name.prod,
+        protocols: { name: brand.name.prod, schemes: [brand.scheme] },
         // An Icon Composer package compiles to Assets.car, which macOS 26 and later draw the app icon from
         // (Dock, Finder, system dialogs and the system icon styles). Older macOS keeps using the ICNS.
         mac: { ...base.mac, icon: "resources/icons/icon.icon" },
         // The DMG volume icon would otherwise use the same actool-generated ICNS.
         dmg: { icon: "resources/icons/icon.icns" },
-        publish: {
-          provider: "generic",
-          url: "https://opencode.ai/update/api/latest/desktop/opencode/",
-          channel: "latest",
-        },
-        deb: { fpm: [metainfoFpm(appId), legacyDesktopEntryFpm] },
-        rpm: { packageName: "opencode", fpm: [rpmNoBuildIdLinksFpm, metainfoFpm(appId), legacyDesktopEntryFpm] },
+        publish,
+        deb: { fpm: [metainfoFpm(appId), ...legacy] },
+        rpm: { packageName, fpm: [rpmNoBuildIdLinksFpm, metainfoFpm(appId), ...legacy] },
       }
     }
   }
