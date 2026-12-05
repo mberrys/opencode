@@ -72,43 +72,48 @@ describe("research tools", () => {
       yield* Effect.promise(() => fs.writeFile(path.join(directory, "paper.md"), PAPER))
       const registry = yield* Tool.Service
       const sessionID = Session.ID.make("ses_research_tools")
-      yield* registerToolPlugin(ResearchPlugin, {
-        location: new Location.Info({
-          directory: AbsolutePath.make(directory),
-          project: {
-            id: Project.ID.global,
+      yield* registerToolPlugin(
+        ResearchPlugin,
+        {
+          location: new Location.Info({
             directory: AbsolutePath.make(directory),
-            canonical: AbsolutePath.make(directory),
+            project: {
+              id: Project.ID.global,
+              directory: AbsolutePath.make(directory),
+              canonical: AbsolutePath.make(directory),
+            },
+          }),
+          permission: {
+            hook: () => Effect.die("unused permission.hook"),
+            list: () => Effect.die("unused permission.list"),
+            get: () => Effect.die("unused permission.get"),
+            reply: () => Effect.die("unused permission.reply"),
+            assert: () => Effect.void,
           },
-        }),
-        permission: {
-          hook: () => Effect.die("unused permission.hook"),
-          list: () => Effect.die("unused permission.list"),
-          get: () => Effect.die("unused permission.get"),
-          reply: () => Effect.die("unused permission.reply"),
-          assert: () => Effect.void,
+          session: {
+            // SAFETY: the plugin reads only `parentID`, to find the run a session joins.
+            get: () => Effect.succeed({ parentID: undefined }) as never,
+          },
+          agent: {
+            get: () => Effect.die("unused agent.get"),
+            list: () => Effect.die("unused agent.list"),
+            transform: () => Effect.succeed({ dispose: Effect.void }),
+            reload: () => Effect.die("unused agent.reload"),
+          },
+          skill: {
+            list: () => Effect.die("unused skill.list"),
+            transform: () => Effect.succeed({ dispose: Effect.void }),
+            reload: () => Effect.die("unused skill.reload"),
+          },
+          command: {
+            list: () => Effect.die("unused command.list"),
+            transform: () => Effect.succeed({ dispose: Effect.void }),
+            reload: () => Effect.die("unused command.reload"),
+          },
         },
-        session: {
-          // SAFETY: the plugin reads only `parentID`, to find the run a session joins.
-          get: () => Effect.succeed({ parentID: undefined }) as never,
-        },
-        agent: {
-          get: () => Effect.die("unused agent.get"),
-          list: () => Effect.die("unused agent.list"),
-          transform: () => Effect.succeed({ dispose: Effect.void }),
-          reload: () => Effect.die("unused agent.reload"),
-        },
-        skill: {
-          list: () => Effect.die("unused skill.list"),
-          transform: () => Effect.succeed({ dispose: Effect.void }),
-          reload: () => Effect.die("unused skill.reload"),
-        },
-        command: {
-          list: () => Effect.die("unused command.list"),
-          transform: () => Effect.succeed({ dispose: Effect.void }),
-          reload: () => Effect.die("unused command.reload"),
-        },
-      })
+        // The budget guard registers an `execute.before` hook; this test calls the tools directly.
+        () => Effect.succeed({ dispose: Effect.void }),
+      )
 
       const research = (yield* registry.list()).filter((tool) =>
         ["library", "evidence", "research"].includes(tool.options?.namespace ?? ""),
@@ -117,9 +122,12 @@ describe("research tools", () => {
         "evidence.check",
         "evidence.claim",
         "evidence.compute",
+        "evidence.dispute",
         "evidence.gap",
         "evidence.quote",
+        "evidence.stands",
         "library.add",
+        "library.add_many",
         "library.cites",
         "library.find",
         "library.grep",
@@ -127,6 +135,7 @@ describe("research tools", () => {
         "library.read",
         "library.search",
         "research.answer",
+        "research.claims",
         "research.protocol",
         "research.status",
       ])
@@ -140,12 +149,16 @@ describe("research tools", () => {
       expect(result.status).toBe("completed")
       // A failing tool call fails the program, and its message comes back as the program's output.
       expect(result.output.error ? result.output.output : undefined).toBeUndefined()
-      expect(
-        result.output.toolCalls.filter((call: { status: string }) => call.status !== "completed").length,
-      ).toBe(0)
+      expect(result.output.toolCalls.filter((call: { status: string }) => call.status !== "completed").length).toBe(0)
       const out = JSON.parse(result.output.output)
 
-      expect(out.before).toEqual({ claims: 0, gaps: 0, open: [] })
+      expect(out.before).toEqual({
+        claims: 0,
+        gaps: 0,
+        open: [],
+        unfinished: [],
+        budget: { minutes: { used: 0 }, modelCalls: { used: 0, missing: 0 }, over: false },
+      })
       expect(Object.keys(out.protocol).toSorted()).toEqual(["protocol", "receipt", "run"])
       expect(out.protocol.protocol).toMatch(/^protocol-/)
       expect(out.protocol.run).toMatch(/^run-/)
@@ -181,7 +194,16 @@ describe("research tools", () => {
         question: "Why did wage inequality rise?",
         claims: 1,
         gaps: 1,
-        open: [],
+        // The claim on `unions` has not had the critic's pass yet, so it is still owed.
+        open: [
+          {
+            subquestion: "unions",
+            detail: expect.stringContaining("has no critic's pass"),
+            close: expect.stringContaining("send the critic"),
+          },
+        ],
+        unfinished: [],
+        budget: { minutes: { used: 0, limit: 10 }, modelCalls: { used: 0, limit: 60, missing: 0 }, over: false },
       })
       expect(out.check.record.ok).toBe(true)
       expect(out.check.replay.entries.length).toBeGreaterThan(0)

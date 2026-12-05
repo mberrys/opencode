@@ -76,15 +76,36 @@ export function rules(directory: string): Permission.Rule[] {
 
 /**
  * The default models, on the Anthropic API (Michael, 2026-12-04): Sonnet 5.5 for the lead, which plans and checks, and
- * Haiku 5.5 for the subagents, which read and write. An agent's `model` in a config file still overrides them.
+ * Haiku 5.5 for the subagents, which read and write. Core's orchestrator tiers (`experimental.model_tiers`) replace these
+ * when it loads, and an agent's `model` in a config file overrides both.
  */
 export const MODELS = {
   lead: { id: Model.ID.make("claude-sonnet-5-5"), providerID: Provider.ID.make("anthropic") },
   subagent: { id: Model.ID.make("claude-haiku-5-5"), providerID: Provider.ID.make("anthropic") },
 }
 
+/**
+ * The orchestrator (core's fork-only default agent) is the lead researcher of issue #53: a research question in any
+ * chat runs this team. The `research` agent stays for a session that should do nothing else.
+ */
+export const LEAD = `When the user asks a research question, you are the lead researcher, and the reader, critic and writer are your team. Run it as follows.
+
+`
+
+/** Readers and critics may message the lead mid-task, such as when a sub-question is ambiguous. */
+const MESSAGE_PARENT = { action: "message_parent", resource: "*", effect: "allow" } as const
+
 export function install(editor: AgentEditor, directory: string) {
   const allowed = rules(directory)
+  const orchestrator = editor.get("orchestrator")
+  if (orchestrator !== undefined) {
+    orchestrator.system = `${orchestrator.system === undefined ? "" : `${orchestrator.system}\n\n`}${LEAD}${RESEARCH}${method("research")}`
+    orchestrator.permissions.push(
+      { action: "library", resource: "*", effect: "allow" },
+      { action: "evidence", resource: "*", effect: "allow" },
+      { action: "research", resource: "*", effect: "allow" },
+    )
+  }
   editor.update(Agent.ID.make("research"), (agent) => {
     agent.name = Agent.Name.make("Research")
     agent.description =
@@ -101,7 +122,7 @@ export function install(editor: AgentEditor, directory: string) {
     agent.mode = "subagent"
     agent.model = MODELS.subagent
     agent.system = READER + method("reader")
-    agent.permissions.push(...allowed, { action: "subagent", resource: "*", effect: "deny" })
+    agent.permissions.push(...allowed, { action: "subagent", resource: "*", effect: "deny" }, MESSAGE_PARENT)
   })
   editor.update(Agent.ID.make("critic"), (agent) => {
     agent.name = Agent.Name.make("Critic")
@@ -110,7 +131,7 @@ export function install(editor: AgentEditor, directory: string) {
     agent.mode = "subagent"
     agent.model = MODELS.subagent
     agent.system = CRITIC + method("critic")
-    agent.permissions.push(...allowed, { action: "subagent", resource: "*", effect: "deny" })
+    agent.permissions.push(...allowed, { action: "subagent", resource: "*", effect: "deny" }, MESSAGE_PARENT)
   })
   editor.update(Agent.ID.make("writer"), (agent) => {
     agent.name = Agent.Name.make("Writer")
