@@ -2,7 +2,8 @@ import { describe, expect } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { Effect, Layer } from "effect"
+import { Effect, Fiber, Layer, Queue, Stream } from "effect"
+import { AIError, InvalidRequestError } from "@opencode/ai/effect"
 import type { Tool } from "@opencode/schema/tool"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -65,7 +66,12 @@ const install = Effect.fnUntraced(function* (
   const changed: unknown[] = []
   const verdicts: string[] = []
   const rpc: { get?: (input: { sessionID: string }) => Effect.Effect<unknown> } = {}
+  const events = yield* Queue.unbounded<never>()
+  const compacts: string[] = []
+  // A test can hold the reviewer until it releases it, to land a command while the reviewer runs.
+  const gate: { before?: Effect.Effect<void> } = {}
   const context = host({
+    event: { subscribe: () => Stream.fromQueue(events) as never },
     rpc: Object.assign(
       () => {
         throw new Error("unused rpc.client")
@@ -129,7 +135,19 @@ const install = Effect.fnUntraced(function* (
       synthetic: (input) => Effect.sync(() => void sent.push(input as never)) as never,
       switchAgent: (input) => Effect.sync(() => void switched.push(input.agent)) as never,
       interrupt: () => Effect.void as never,
-      generate: () => Effect.sync(() => ({ text: verdicts.shift() ?? "" })) as never,
+      generate: () =>
+        Effect.gen(function* () {
+          if (gate.before) yield* gate.before
+          const text = verdicts.shift() ?? ""
+          if (text === "OVERFLOW")
+            return yield* Effect.fail(
+              new AIError({
+                reason: new InvalidRequestError({ message: "Too long", classification: "context-overflow" }),
+              }),
+            )
+          return { text }
+        }) as never,
+      compact: (input: { sessionID: string }) => Effect.sync(() => void compacts.push(input.sessionID)) as never,
       context: () => Effect.succeed([{ type: "assistant", content: [{ type: "tool" }] }]) as never,
       hook: ((name: string, callback: never) =>
         Effect.sync(() => {
@@ -155,7 +173,26 @@ const install = Effect.fnUntraced(function* (
     commands.get(name)!.execute({ sessionID: lead, prompt: { text }, delivery: "queue" })
   const state = () =>
     LoopModel.decode(store.get(`loop:${lead}`)).pipe((option) => (option._tag === "Some" ? option.value : undefined))
-  return { agent, tools, call, command, state, sent, hooks, switched, store, changed, verdicts, rpc }
+  // Let the forked event watcher start.
+  yield* Effect.yieldNow
+  const emit = (event: unknown) => Queue.offer(events, event as never).pipe(Effect.andThen(Effect.yieldNow))
+  return {
+    agent,
+    tools,
+    call,
+    command,
+    state,
+    sent,
+    hooks,
+    switched,
+    store,
+    changed,
+    verdicts,
+    rpc,
+    emit,
+    compacts,
+    gate,
+  }
 })
 
 const fails = <A, E extends { message: string }>(effect: Effect.Effect<A, E>) =>
@@ -499,6 +536,86 @@ describe("LoopPlugin", () => {
       expect(status).toContain("Round 1 of 3")
       expect(status).toContain("- n0 Baseline [answered]")
       expect(status).toContain(`Logs: ${path.join(dir, ".loop")}`)
+    }),
+  )
+
+  it.live("pauses on a user stop, recovers once from an oversized review, and never overwrites a pause", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped()).path
+      const loop = yield* install(dir)
+      const idle = loop.hooks.get("experimental.idle")!
+      const fire = () => idle({ sessionID: lead, background: [] } as never)
+
+      // `/goal clear the cache` is an objective, not the clear control; a quoted control word is one too.
+      yield* loop.command("clear the cache", "goal")
+      expect(loop.state()).toMatchObject({ goal: "clear the cache", status: "active" })
+      expect(
+        yield* fails(
+          loop.call("loop_contract", {
+            command: "x",
+            metric: "m",
+            direction: "max",
+            min_gain: 0,
+            replicates: 1,
+          }) as never,
+        ),
+      ).toContain("judged by a reviewer")
+
+      // Too large once: compact and wait for the next idle. Twice in the same round: pause.
+      loop.verdicts.push("OVERFLOW")
+      yield* fire()
+      expect(loop.compacts).toEqual([lead])
+      expect(loop.state()?.status).toBe("active")
+      loop.verdicts.push("OVERFLOW")
+      yield* fire()
+      expect(loop.state()).toMatchObject({ status: "paused" })
+      expect(loop.state()?.reason).toContain("too large")
+
+      // A pause that lands while the reviewer runs is kept, and no continuation is sent.
+      yield* loop.command("resume", "goal")
+      const sent = loop.sent.length
+      loop.verdicts.push('{"verdict":"continue","reason":"more to do"}')
+      loop.gate.before = loop.command("pause", "goal").pipe(Effect.orDie, Effect.asVoid)
+      yield* fire()
+      loop.gate.before = undefined
+      expect(loop.state()).toMatchObject({ status: "paused", reason: "Paused by the user" })
+      expect(loop.sent.slice(sent).some((message) => message.text.includes("Continue working"))).toBe(false)
+
+      // A user stop pauses a running loop; a shutdown does not.
+      yield* loop.command("resume", "goal")
+      yield* loop.emit({ type: "session.execution.interrupted", data: { sessionID: lead, reason: "shutdown" } })
+      expect(loop.state()?.status).toBe("active")
+      yield* loop.emit({ type: "session.execution.interrupted", data: { sessionID: lead, reason: "user" } })
+      expect(loop.state()).toMatchObject({ status: "paused", reason: "Stopped by the user" })
+      yield* loop.emit({ type: "session.deleted", data: { sessionID: lead } })
+      expect(loop.state()).toBeUndefined()
+    }),
+  )
+
+  it.live("keeps a node pruned while its run is measuring, and still records the run", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped()).path
+      repo(dir)
+      const loop = yield* install(dir)
+      yield* loop.command("raise the score")
+      yield* loop.call("loop_contract", {
+        command: "sh score.sh",
+        metric: "score",
+        direction: "max",
+        min_gain: 0,
+        replicates: 1,
+      })
+      yield* loop.call("loop_run", { node: "n0" })
+      yield* loop.call("loop_node", { parent: "n0", title: "Slow", hypothesis: "Sleep first." })
+      const node = loop.state()!.nodes[1]!
+      writeFileSync(path.join(node.worktree, "score.sh"), 'sleep 1\necho "score=$(cat value.txt)"\n')
+      sh(node.worktree, "commit", "-qam", "slow")
+      const running = yield* Effect.forkChild(loop.call("loop_run", { node: "n1" }))
+      yield* Effect.sleep("300 millis")
+      yield* loop.command("prune n1 changed my mind")
+      yield* Fiber.join(running).pipe(Effect.timeout("10 seconds"))
+      expect(loop.state()!.nodes[1]).toMatchObject({ status: "rejected" })
+      expect(loop.state()!.nodes[1]!.runs).toHaveLength(1)
     }),
   )
 })

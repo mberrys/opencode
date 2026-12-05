@@ -412,14 +412,14 @@ export function runs(loop: State, nodeID?: string) {
   const metric = loop.contract?.metric ?? "metric"
   const lines = loop.nodes
     .filter((item) => nodeID === undefined || item.id === nodeID)
-    .flatMap((item) =>
-      item.runs.map((run) => {
-        const values = run.values.map((value) => format(value)).join(", ")
-        const codes = run.exitCodes.join(", ")
-        const seconds = run.endedAt === undefined ? "?" : ((run.endedAt - run.startedAt) / 1000).toFixed(0)
-        return `- ${item.id} ${run.id}${run.heldout ? " (held-out)" : ""} @${run.commit.slice(0, 8)}: ${metric}=${values || "none"} · exit ${codes || "?"} · ${seconds}s · ${run.answered ? "answered" : "no answer"}${run.error ? ` · ${run.error}` : ""}`
-      }),
-    )
+    .flatMap((item) => item.runs.map((run) => ({ item, run })))
+    .toSorted((a, b) => a.run.startedAt - b.run.startedAt)
+    .map(({ item, run }) => {
+      const values = run.values.map((value) => format(value)).join(", ")
+      const codes = run.exitCodes.join(", ")
+      const seconds = run.endedAt === undefined ? "?" : ((run.endedAt - run.startedAt) / 1000).toFixed(0)
+      return `- ${item.id} ${run.id}${run.heldout ? " (held-out)" : ""} @${run.commit.slice(0, 8)}: ${metric}=${values || "none"} · exit ${codes || "?"} · ${seconds}s · ${run.answered ? "answered" : "no answer"}${run.error ? ` · ${run.error}` : ""}`
+    })
   return lines.length > 0 ? lines.join("\n") : nodeID ? `No runs of ${nodeID} yet.` : "No runs yet."
 }
 

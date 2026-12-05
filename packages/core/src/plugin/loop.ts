@@ -3,6 +3,7 @@ export * as LoopPlugin from "./loop.js"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { CommandInvocation } from "@opencode/plugin/effect/command"
+import { isContextOverflowFailure } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionIdleBackground } from "@opencode/plugin/effect/session"
 import { Agent } from "@opencode/schema/agent"
@@ -10,7 +11,7 @@ import { Goal } from "@opencode/schema/goal"
 import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { AppProcess } from "@opencode/util/process"
-import { Cause, Clock, Duration, Effect, Option, Schedule, Schema, Semaphore } from "effect"
+import { Cause, Clock, Duration, Effect, Option, Schedule, Schema, Semaphore, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 import { SessionSystemPrompt } from "../session/system-prompt.js"
 import { ShellSelect } from "../shell/select.js"
@@ -183,6 +184,34 @@ export const Plugin = define({
           return saved
         }),
       )
+
+    /**
+     * Changes the loop under the lock only if it is still the same loop and still running, so a `/loop pause` or
+     * `clear` that landed meanwhile is never overwritten. Returns the saved state, or undefined when it did not apply.
+     */
+    const applyIfActive = (sessionID: string, loopID: string, change: (loop: LoopModel.State) => LoopModel.State) =>
+      lock.withPermits(1)(
+        Effect.gen(function* () {
+          const current = yield* read(sessionID)
+          if (current?.id !== loopID || (current.status !== "active" && current.status !== "setup")) return undefined
+          const next = { ...change(current), updatedAt: yield* Clock.currentTimeMillis }
+          yield* write(sessionID, next)
+          return next
+        }),
+      )
+
+    /** Pauses a running loop without interrupting anything (the session already stopped). */
+    const pauseActive = (sessionID: string, reason: string) =>
+      lock.withPermits(1)(
+        Effect.gen(function* () {
+          const loop = yield* read(sessionID)
+          if (loop?.status !== "active" && loop?.status !== "setup") return
+          yield* write(sessionID, { ...loop, status: "paused", reason, updatedAt: yield* Clock.currentTimeMillis })
+        }),
+      )
+
+    // One compaction per reviewer round when its request is too large; a second overflow pauses the loop.
+    const compacted = new Map<string, string>()
 
     const nextLimits = (sessionID: string) =>
       ctx.storage
@@ -410,6 +439,10 @@ export const Plugin = define({
                 Effect.gen(function* () {
                   if (loop.contract !== undefined)
                     return yield* Effect.fail(new Tool.Error({ message: "The contract is fixed for the whole loop." }))
+                  if (loop.kind === "objective")
+                    return yield* Effect.fail(
+                      new Tool.Error({ message: "This loop is judged by a reviewer; it has no metric contract." }),
+                    )
                   const dirty = yield* git(["status", "--porcelain", "--untracked-files=no"], loop.repo)
                   if (dirty !== "")
                     return yield* Effect.fail(
@@ -552,6 +585,9 @@ export const Plugin = define({
               const loop = yield* update(sessionID, (loop) =>
                 Effect.gen(function* () {
                   const current = LoopModel.node(loop, item.id)!
+                  // Pruned (or otherwise decided) while it ran: keep the decision, still record the run.
+                  if (current.status === "rejected" || current.status === "promoted")
+                    return replace(loop, { ...current, runs: [...current.runs, result] })
                   const repairs = result.answered ? current.repairs : current.repairs + 1
                   const next = replace(loop, {
                     ...current,
@@ -947,7 +983,10 @@ export const Plugin = define({
             event.sessionID,
             `No progress in ${LoopModel.MAX_STALLS} turns: ${LoopModel.nextStep(loop)}`,
           )
-        yield* lock.withPermits(1)(write(event.sessionID, { ...loop, stalls, seen: loop.version }))
+        const applied = yield* applyIfActive(event.sessionID, loop.id, (current) =>
+          current.version === loop.version ? { ...current, stalls, seen: current.version } : current,
+        )
+        if (applied === undefined) return
         const usd = yield* spent(event.sessionID, loop)
         yield* ctx.session.synthetic({
           sessionID: event.sessionID,
@@ -967,6 +1006,26 @@ export const Plugin = define({
         ),
       ),
     )
+
+    // As goal.ts did: a user stop or a failed execution pauses the session's loop, and a deleted session drops it.
+    // A shutdown keeps it running; the next process sees the boot change and pauses it.
+    yield* ctx.event
+      .subscribe({ types: ["session.execution.interrupted", "session.execution.failed", "session.deleted"] })
+      .pipe(
+        Stream.runForEach((event) => {
+          const sessionID = event.data.sessionID as string
+          if (event.type === "session.deleted") return ctx.storage.remove(PREFIX + sessionID)
+          if (event.type === "session.execution.interrupted" && event.data.reason !== "user") return Effect.void
+          return pauseActive(
+            sessionID,
+            event.type === "session.execution.failed"
+              ? `The session failed: ${event.data.error.message}`
+              : "Stopped by the user",
+          )
+        }),
+        Effect.catchCause((cause) => Effect.logWarning("loop event watcher failed", { cause })),
+        Effect.forkScoped({ startImmediately: true }),
+      )
 
     // Objective loops: upstream /goal's stop hook, inside the loop's budgets. A reviewer reads the conversation and
     // answers done, continue, blocked, paused or wait; a repeated reason or a turn without tools counts as a stall.
@@ -995,11 +1054,29 @@ export const Plugin = define({
         wait:
           shells.length === 0 ? "" : '{"verdict":"wait","reason":"<the running shell whose result the goal needs>"}\n',
       })
-      const result = yield* ctx.session.generate({ sessionID: Session.ID.make(sessionID), prompt }).pipe(Effect.option)
-      const verdict = Option.isSome(result) ? parseVerdict(result.value.text) : undefined
+      // The reviewer runs right after the last step, before the next step's automatic compaction, so a long final
+      // step can leave more history than the model takes (as goal.ts handles it).
+      const result = yield* ctx.session.generate({ sessionID: Session.ID.make(sessionID), prompt }).pipe(
+        Effect.map((value) => ({ text: value.text })),
+        Effect.catchIf(isContextOverflowFailure, () => Effect.succeed("overflow" as const)),
+        Effect.option,
+      )
+      const overflow = Option.isSome(result) && result.value === "overflow"
+      if (!overflow) compacted.delete(sessionID)
+      const verdict = Option.isSome(result) && result.value !== "overflow" ? parseVerdict(result.value.text) : undefined
       // A pause, clear or new loop may have landed while the reviewer ran.
       const latest = yield* read(sessionID)
       if (latest?.id !== loop.id || latest.status !== "active") return
+      if (overflow) {
+        const key = `${latest.id}:${latest.judged ?? 0}`
+        if (compacted.get(sessionID) === key) {
+          compacted.delete(sessionID)
+          return yield* halt(sessionID, "The goal reviewer's request is too large for the model")
+        }
+        compacted.set(sessionID, key)
+        // The runner compacts before going idle, then runs this hook again on the smaller history.
+        return yield* ctx.session.compact({ sessionID: Session.ID.make(sessionID) } as never).pipe(Effect.ignore)
+      }
       if (verdict === undefined || (verdict.verdict === "wait" && shells.length === 0))
         return yield* halt(sessionID, "The goal reviewer gave no usable verdict")
       if (verdict.verdict === "wait") return
@@ -1011,14 +1088,13 @@ export const Plugin = define({
       const stalled = sameReason(latest.verdict, verdict.reason) || !(yield* usedTools(sessionID, latest.id))
       const stalls = stalled ? latest.stalls + 1 : 0
       if (stalls >= LoopModel.MAX_STALLS) return yield* halt(sessionID, `Not making progress: ${verdict.reason}`)
-      const next = {
-        ...latest,
-        judged: (latest.judged ?? 0) + 1,
+      const next = yield* applyIfActive(sessionID, latest.id, (current) => ({
+        ...current,
+        judged: (current.judged ?? 0) + 1,
         stalls,
         verdict: verdict.reason,
-        updatedAt: yield* Clock.currentTimeMillis,
-      }
-      yield* lock.withPermits(1)(write(sessionID, next))
+      }))
+      if (next === undefined) return
       yield* ctx.session.synthetic({
         sessionID: Session.ID.make(sessionID),
         text: [
@@ -1088,9 +1164,13 @@ export const Plugin = define({
 
     const command = (alias: boolean) => (input: CommandInvocation) =>
       Effect.gen(function* () {
-        const text = input.prompt.text.trim()
+        const raw = input.prompt.text.trim()
+        // A quoted /goal objective is never a control, as in upstream's goal.ts.
+        const quoted = alias ? /^(["'“‘])([\s\S]*)(["'”’])$/.exec(raw) : null
+        const text = quoted ? (quoted[2] ?? "").trim() : raw
         const [word = "", ...rest] = text.split(/\s+/)
-        const control = word.toLowerCase()
+        // `/goal clear the cache` is an objective: /goal keeps upstream's rule that a control is the whole text.
+        const control = quoted || (alias && rest.length > 0) ? "" : word.toLowerCase()
         const sessionID = input.sessionID as string
         const loop = yield* read(sessionID)
         const now = yield* Clock.currentTimeMillis
