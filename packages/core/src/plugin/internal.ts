@@ -268,7 +268,7 @@ const Research = {
   id: "opencode.research",
   effect: Effect.fn("ResearchPlugin")(function* (ctx: PluginContext) {
     if (!(yield* Flag.enabled("research"))) return
-    const research = yield* Effect.promise(() => import("@opencode/research"))
+    const research = yield* Effect.promise(() => import("#research"))
     yield* research.default.effect(ctx)
   }),
 }
