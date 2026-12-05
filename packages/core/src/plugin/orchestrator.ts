@@ -34,6 +34,9 @@ export const TIERS = ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5
 export const TIER_OF: Record<string, 0 | 1 | 2> = {
   orchestrator: 0,
   research: 0,
+  // Loop mode: the lead, and its critic on the same tier so it never sits below the workers it checks.
+  loop: 0,
+  "loop-critic": 0,
   general: 1,
   critic: 1,
   writer: 1,

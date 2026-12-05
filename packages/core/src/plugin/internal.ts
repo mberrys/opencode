@@ -111,6 +111,7 @@ import BrowserPlugin from "@opencode/plugin-browser"
 import { CommandPlugin } from "./command.js"
 import { IdentityPlugin } from "./identity.js"
 import { OrchestratorPlugin } from "./orchestrator.js"
+import { LoopPlugin } from "./loop.js"
 import { ForkNoticePlugin } from "./fork-notice.js"
 import { HomeMemoryPlugin } from "./home-memory.js"
 import { PlanPlugin } from "./plan.js"
@@ -317,6 +318,8 @@ const pre = [
   AgentPlugin.Plugin,
   // Fork-only: makes the orchestrator the default agent and adds message_parent.
   OrchestratorPlugin.Plugin,
+  // Fork-only: loop mode, an OpenResearch-style experiment loop (loop.ts).
+  LoopPlugin.Plugin,
   ForkNoticePlugin.Plugin,
   HomeMemoryPlugin.Plugin,
   PlanPlugin.Plugin,

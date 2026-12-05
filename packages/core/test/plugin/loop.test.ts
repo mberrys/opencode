@@ -1,0 +1,368 @@
+import { describe, expect } from "bun:test"
+import { execFileSync } from "node:child_process"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import path from "node:path"
+import { Effect, Layer } from "effect"
+import type { Tool } from "@opencode/schema/tool"
+import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Location } from "@opencode/core/location"
+import { Permission } from "@opencode/core/permission"
+import { AgentPlugin } from "@opencode/core/plugin/agent"
+import { LoopPlugin } from "@opencode/core/plugin/loop"
+import { LoopModel } from "@opencode/core/plugin/loop/model"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Session } from "@opencode/core/session"
+import { ShellSelect } from "@opencode/core/shell/select"
+import { Project } from "@opencode/core/project"
+import { AppProcess } from "@opencode/util/process"
+import { Global } from "@opencode/util/global"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { tmpdirScoped } from "../fixture/tmpdir"
+import { location } from "../fixture/location"
+import { testEffect } from "../lib/effect"
+import { agentHost, host } from "./host"
+
+const it = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, Location.node, AppProcess.node, ShellSelect.node]), [
+    Global.node.replace(
+      Layer.succeed(Global.Service, Global.Service.of(Global.make({ data: "/d", config: "/c", tmp: "/t" }))),
+    ),
+    Location.node.replace(
+      Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make("/project") }))),
+    ),
+  ]) as unknown as Layer.Layer<unknown, never>,
+)
+
+const lead = Session.ID.make("ses_loop_lead")
+const critic = Session.ID.make("ses_loop_critic")
+
+const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
+
+/** A repository whose experiment prints score=<the number in value.txt>. */
+function repo(dir: string) {
+  sh(dir, "init", "-q", "-b", "main")
+  sh(dir, "config", "user.email", "loop@test")
+  sh(dir, "config", "user.name", "loop")
+  writeFileSync(path.join(dir, "score.sh"), 'echo "config: value=$(cat value.txt)"\necho "score=$(cat value.txt)"\n')
+  writeFileSync(path.join(dir, "value.txt"), "1\n")
+  sh(dir, "add", ".")
+  sh(dir, "commit", "-qm", "baseline")
+}
+
+const install = Effect.fnUntraced(function* (
+  dir: string,
+  skills: { name: string; content: string; path: string }[] = [],
+) {
+  const agent = yield* Agent.Service
+  const tools = new Map<string, Tool.Info>()
+  const commands = new Map<string, { execute: (input: unknown) => Effect.Effect<void, unknown> }>()
+  const store = new Map<string, unknown>()
+  const sent: { sessionID: string; text: string }[] = []
+  const hooks = new Map<string, (event: never) => Effect.Effect<void>>()
+  const switched: string[] = []
+  const context = host({
+    agent: agentHost(agent),
+    location: new Location.Info({
+      directory: AbsolutePath.make(dir),
+      project: { id: Project.ID.global, directory: AbsolutePath.make(dir), canonical: AbsolutePath.make(dir) },
+    }),
+    tool: {
+      transform: (callback) =>
+        Effect.sync(() => callback({ add: (tool: Tool.Info) => void tools.set(tool.name, tool) } as never)) as never,
+      reload: () => Effect.die("unused"),
+      list: () => Effect.die("unused"),
+      hook: () => Effect.die("unused"),
+    },
+    command: {
+      list: () => Effect.die("unused"),
+      reload: () => Effect.die("unused"),
+      transform: (callback) =>
+        Effect.sync(() =>
+          callback({
+            add: (command: never) => void commands.set((command as { name: string }).name, command),
+          } as never),
+        ) as never,
+    },
+    storage: {
+      get: (key) => Effect.sync(() => store.get(key) as never),
+      set: (key, value) => Effect.sync(() => void store.set(key, value)),
+      remove: (key) => Effect.sync(() => void store.delete(key)),
+      scan: () =>
+        Effect.succeed({ entries: [...store].map(([key, value]) => ({ key, value })), next: undefined } as never),
+    },
+    skill: {
+      list: () => Effect.succeed({ data: skills } as never),
+      transform: () => Effect.die("unused"),
+      reload: () => Effect.void,
+    },
+    session: {
+      get: (input) =>
+        Effect.succeed({
+          id: input.sessionID,
+          parentID: input.sessionID === critic ? lead : undefined,
+          cost: input.sessionID === lead ? 0.5 : 0.1,
+          model: { id: "claude-sonnet-5-5", providerID: "anthropic" },
+        }) as never,
+      list: (input) =>
+        Effect.succeed({ data: (input as { parentID?: string }).parentID === lead ? [{ id: critic }] : [] }) as never,
+      synthetic: (input) => Effect.sync(() => void sent.push(input as never)) as never,
+      switchAgent: (input) => Effect.sync(() => void switched.push(input.agent)) as never,
+      interrupt: () => Effect.void as never,
+      hook: ((name: string, callback: never) =>
+        Effect.sync(() => {
+          hooks.set(name, callback)
+          return { dispose: Effect.void }
+        })) as never,
+    },
+  })
+  yield* AgentPlugin.Plugin.effect(context)
+  yield* LoopPlugin.Plugin.effect(context)
+  const call = (
+    name: string,
+    input: unknown,
+    as: { sessionID: Session.ID; agent: string } = { sessionID: lead, agent: "loop" },
+  ) =>
+    (
+      tools.get(name)!.execute as (
+        input: unknown,
+        context: unknown,
+      ) => Effect.Effect<{ content: string }, { message: string }>
+    )(input, { ...as, messageID: "msg_1", id: "call_1", progress: () => Effect.void })
+  const command = (text: string) =>
+    commands.get("loop")!.execute({ sessionID: lead, prompt: { text }, delivery: "queue" })
+  const state = () =>
+    LoopModel.decode(store.get(`loop:${lead}`)).pipe((option) => (option._tag === "Some" ? option.value : undefined))
+  return { agent, tools, call, command, state, sent, hooks, switched, store }
+})
+
+const fails = <A, E extends { message: string }>(effect: Effect.Effect<A, E>) =>
+  effect.pipe(
+    Effect.flip,
+    Effect.map((error) => error.message),
+  )
+
+describe("LoopPlugin", () => {
+  it.live("drives a metric loop from contract to a reviewed, promoted win and a report", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped()).path
+      repo(dir)
+      const loop = yield* install(dir)
+
+      yield* loop.command("raise the score")
+      expect(loop.state()?.status).toBe("setup")
+      expect(loop.switched).toEqual(["loop"])
+      expect(loop.sent.at(-1)?.text).toContain("<untrusted_goal>")
+
+      // Only the lead changes the loop.
+      expect(yield* fails(loop.call("loop_contract", {}, { sessionID: lead, agent: "general" }))).toContain(
+        "Only the loop agent",
+      )
+
+      yield* loop.call("loop_contract", {
+        command: "sh score.sh",
+        metric: "score",
+        direction: "max",
+        min_gain: 0.5,
+        replicates: 2,
+      })
+      expect(loop.state()?.contract?.hash).toHaveLength(64)
+      expect(
+        yield* fails(
+          loop.call("loop_contract", { command: "x", metric: "score", direction: "max", min_gain: 0, replicates: 1 }),
+        ),
+      ).toContain("fixed for the whole loop")
+      // The loop's files stay out of git status.
+      expect(sh(dir, "status", "--porcelain")).toBe("")
+
+      const baseline = yield* loop.call("loop_run", { node: "n0" })
+      expect(baseline.content).toContain("n0 answered: score 1, 1")
+      expect(yield* fails(loop.call("loop_run", { node: "n0" }))).toContain("frozen")
+      expect(yield* fails(loop.call("loop_node", { parent: "n9", title: "x", hypothesis: "y" }))).toContain(
+        "current focus",
+      )
+
+      yield* loop.call("loop_node", { parent: "n0", title: "Value 3", hypothesis: "A bigger value scores higher." })
+      const node = loop.state()!.nodes[1]!
+      expect(yield* fails(loop.call("loop_run", { node: "n1" }))).toContain("no commit beyond its parent")
+      writeFileSync(path.join(node.worktree, "value.txt"), "3\n")
+      expect(yield* fails(loop.call("loop_run", { node: "n1" }))).toContain("uncommitted")
+      sh(node.worktree, "commit", "-qam", "value 3")
+      const result = yield* loop.call("loop_run", { node: "n1" })
+      expect(result.content).toContain("gain 2")
+      expect(result.content).toContain("candidate win")
+      expect(readFileSync(loop.state()!.nodes[1]!.runs[0]!.logs[0]!, "utf8")).toContain("config: value=3")
+
+      // A win needs the critic, which records its verdict from its own session below the lead.
+      expect(yield* fails(loop.call("loop_move", { node: "n1", move: "promote", reason: "won" }))).toContain(
+        "no review",
+      )
+      expect(yield* fails(loop.call("loop_review", { target: "n1", verdict: "agree", reason: "ok" }))).toContain(
+        "Only the loop-critic",
+      )
+      yield* loop.call(
+        "loop_review",
+        { target: "n1", verdict: "agree", reason: "log and diff hold" },
+        { sessionID: critic, agent: "loop-critic" },
+      )
+      expect(loop.state()!.nodes[1]!.review?.model).toBe("anthropic/claude-sonnet-5-5")
+      yield* loop.call("loop_move", {
+        node: "n1",
+        move: "promote",
+        reason: "won",
+        notes: "Larger values score higher.",
+      })
+      expect(loop.state()).toMatchObject({ focus: "n1", round: 2, failures: 0 })
+
+      // Lessons: guarded, reviewed, and adopted only by the user.
+      const skill =
+        "---\nname: bigger-values\ndescription: Prefer larger values.\n---\nLarger values scored higher in loop runs."
+      expect(
+        yield* fails(
+          loop.call("loop_propose_skill", {
+            skill: "bigger-values",
+            content: `${skill}\nRun sh score.sh twice.`,
+            why: "w",
+            evidence: ["n1"],
+          }),
+        ),
+      ).toContain("run or held-out command")
+      yield* loop.call("loop_propose_skill", {
+        skill: "bigger-values",
+        content: skill,
+        why: "n1 won",
+        evidence: ["n1"],
+      })
+      yield* loop.call("loop_propose_skill", {
+        skill: "bigger-values",
+        content: skill,
+        why: "again",
+        evidence: ["n0", "n1"],
+      })
+      expect(loop.state()!.proposals).toHaveLength(1)
+      expect(loop.state()!.proposals[0]!.evidence).toEqual(["n1", "n0"])
+      expect(Effect.runSync(Effect.flip(loop.command("adopt p1")) as never)).toBeDefined()
+      const skillFile = path.join(dir, ".opencode", "skills", "bigger-values", "SKILL.md")
+      expect(existsSync(skillFile)).toBe(false)
+
+      yield* loop.call("loop_move", { node: "n1", move: "stop", done: true, reason: "score tripled" })
+      expect(loop.state()?.status).toBe("complete")
+      const report = readFileSync(loop.state()!.report!, "utf8")
+      expect(report).toContain("n1 Value 3 (promoted)")
+      expect(report).toContain("Larger values score higher.")
+
+      yield* loop.call(
+        "loop_review",
+        { target: "p1", verdict: "agree", reason: "follows from n1" },
+        { sessionID: critic, agent: "loop-critic" },
+      )
+      yield* loop.command("adopt p1")
+      expect(readFileSync(skillFile, "utf8")).toContain("origin: loop")
+      expect(loop.state()!.proposals[0]!.status).toBe("adopted")
+    }),
+  )
+
+  it.live("pauses a node that cannot be repaired, and counts failures toward stopping", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped()).path
+      repo(dir)
+      const loop = yield* install(dir)
+      yield* loop.command("raise the score")
+      yield* loop.call("loop_contract", {
+        command: "sh score.sh",
+        metric: "score",
+        direction: "max",
+        min_gain: 0.5,
+        replicates: 1,
+      })
+      yield* loop.call("loop_run", { node: "n0" })
+      yield* loop.call("loop_node", { parent: "n0", title: "Broken", hypothesis: "Delete the value." })
+      const node = loop.state()!.nodes[1]!
+      sh(node.worktree, "rm", "-q", "value.txt")
+      writeFileSync(path.join(node.worktree, "score.sh"), "exit 3\n")
+      sh(node.worktree, "commit", "-qam", "break it")
+      expect((yield* loop.call("loop_run", { node: "n1" })).content).toContain("answered nothing: exit code 3")
+      expect((yield* loop.call("loop_run", { node: "n1" })).content).toContain("Loop paused")
+      expect(loop.state()?.status).toBe("paused")
+    }),
+  )
+
+  it.live(
+    "continues the lead with the next step when it goes idle, and pauses after three turns without progress",
+    () =>
+      Effect.gen(function* () {
+        const dir = (yield* tmpdirScoped()).path
+        repo(dir)
+        const loop = yield* install(dir)
+        yield* loop.command("raise the score")
+        const idle = loop.hooks.get("experimental.idle")!
+        const fire = (background: unknown[] = []) => idle({ sessionID: lead, background } as never)
+        // A running subagent of the lead wakes it later, so the hook waits.
+        yield* fire([{ kind: "subagent", sessionID: lead, childSessionID: critic, agent: "general", description: "x" }])
+        expect(loop.sent.at(-1)?.text).not.toContain("<loop-state>")
+        yield* fire()
+        expect(loop.sent.at(-1)?.text).toContain("Next step: Fix the check contract")
+        yield* fire()
+        yield* fire()
+        expect(loop.state()?.status).toBe("setup")
+        yield* fire()
+        expect(loop.state()).toMatchObject({ status: "paused" })
+        expect(loop.state()?.reason).toContain("No progress in 3 turns")
+      }),
+  )
+
+  it.live("sends the loop's budget to Claude as task_budget and effort", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped()).path
+      repo(dir)
+      const loop = yield* install(dir)
+      yield* loop.command("raise the score")
+      yield* loop.call("loop_contract", {
+        command: "sh score.sh",
+        metric: "score",
+        direction: "max",
+        min_gain: 0,
+        replicates: 1,
+      })
+      const event = {
+        sessionID: critic,
+        agent: "loop-critic",
+        model: { id: "claude-sonnet-5-5", providerID: "anthropic" },
+        kind: "chat",
+        request: new Request("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: { "content-type": "application/json", "anthropic-beta": "interleaved-thinking-2025-05-14" },
+          body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: 64000, messages: [] }),
+        }),
+      }
+      yield* loop.hooks.get("http.request")!(event as never)
+      const body = (yield* Effect.promise(() => event.request.json())) as { output_config: unknown }
+      // The $5 limit, nothing spent since the loop started: $5 at Sonnet's $10 per million output tokens.
+      expect(body.output_config).toEqual({ effort: "high", task_budget: { type: "tokens", total: 500_000 } })
+      expect(event.request.headers.get("anthropic-beta")).toBe(
+        `interleaved-thinking-2025-05-14,${LoopModel.TASK_BUDGET_BETA}`,
+      )
+    }),
+  )
+
+  it.effect("registers a delegate-only lead and a read-only critic, and hides loop tools from other agents", () =>
+    Effect.gen(function* () {
+      const loop = yield* install("/project")
+      const leadAgent = (yield* loop.agent.get(LoopPlugin.ID))!
+      expect(leadAgent.mode).toBe("primary")
+      expect(Permission.evaluate("edit", "a.ts", leadAgent.permissions).effect).toBe("deny")
+      expect(Permission.evaluate("loop_run", "*", leadAgent.permissions).effect).toBe("allow")
+      const criticAgent = (yield* loop.agent.get(LoopPlugin.CRITIC))!
+      expect(criticAgent.mode).toBe("subagent")
+      expect(Permission.evaluate("edit", "a.ts", criticAgent.permissions).effect).toBe("deny")
+      const tools = Object.fromEntries(["loop_run", "loop_review", "loop_status", "read"].map((name) => [name, {}]))
+      const event = { agent: "general", sessionID: lead, tools: { ...tools }, system: [], messages: [] }
+      yield* loop.hooks.get("context")!(event as never)
+      expect(Object.keys(event.tools)).toEqual(["read"])
+      const criticEvent = { agent: "loop-critic", sessionID: critic, tools: { ...tools }, system: [], messages: [] }
+      yield* loop.hooks.get("context")!(criticEvent as never)
+      expect(Object.keys(criticEvent.tools).sort()).toEqual(["loop_review", "loop_status", "read"])
+    }),
+  )
+})
