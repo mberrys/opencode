@@ -1,0 +1,96 @@
+# Research harness
+
+Fork-only. Behind the `research` flag. The research harness answers a question with an answer whose every sentence
+rests on a quoted, checkable claim, and keeps the whole run on a tamper-evident record in `.research/`.
+
+## Turn it on
+
+`OPENCODE_FLAGS=research`, or `"experimental": { "research": true }` in config. It is on by default in local and dev
+builds and off in releases.
+
+## Ask a question
+
+- In any chat, ask a research question: the orchestrator acts as the lead researcher (see
+  [orchestrator.md](orchestrator.md)).
+- `/research <question>` starts a run explicitly.
+- The `research` agent is a session that does nothing else.
+- From the command line, `opencode research run <question>`.
+
+## How a run works
+
+1. **Scope.** The lead restates the question, splits it into sub-questions, and writes the protocol with
+   `research_protocol` before searching: question, scope, sub-questions, criteria, plan and effort. The record's hash
+   chain then shows the criteria came before the evidence.
+2. **Read.** One `reader` subagent per open sub-question, each in a fresh context. It finds works on OpenAlex, adds
+   them to the library, reads full text, cuts quotes by address, and writes claims. Arithmetic over quoted numbers goes
+   through `evidence_compute`, never mental math.
+3. **Challenge.** A `critic` (the anti reader) takes each reader's claim ids, without the reader's report, and looks
+   for published detractors. Each objection is a quote attached with `evidence_dispute`. When honest searching finds
+   none, it records that with `evidence_stands`.
+4. **Gaps.** A sub-question that cannot be answered gets a gap (`evidence_gap`) naming the searches it rests on and how
+   to close it. Silence is not an answer.
+5. **Answer.** The `writer` cannot search or read. It composes the answer from claim ids with `research_answer`, one
+   claim per sentence, and the program numbers the citations. Open gaps and unfinished work are disclosed in the
+   answer.
+
+The program enforces the rules: a claim citing a fragment this session never cut is refused, and nobody types a
+citation or byte range.
+
+### Effort and budgets
+
+The protocol's effort sets every budget, and the budget is written into the protocol so runs can be compared:
+
+| Effort     | Sub-questions | Sources each | Full text | Gap rounds | Minutes | Model calls | Input tokens |
+| ---------- | ------------: | -----------: | --------- | ---------: | ------: | ----------: | -----------: |
+| `fast`     |             2 |            3 | no        |          1 |      10 |          60 |           2M |
+| `standard` |             4 |            8 | yes       |          2 |      30 |         200 |          10M |
+| `deep`     |             8 |           12 | yes       |          3 |      60 |         500 |          25M |
+
+Once a run's budget is spent, searching, adding, reading and sending readers or critics are refused. The writer
+composes from what the run holds, and what is left is listed as unfinished in the answer.
+
+## Agents
+
+| Agent                       | Role                                                 | Tier   |
+| --------------------------- | ---------------------------------------------------- | ------ |
+| `orchestrator` / `research` | Lead: scope, dispatch, check status, send the writer | lead   |
+| `reader`                    | Answers one sub-question from sources                | narrow |
+| `critic`                    | Breaks claims and finds detractors                   | deep   |
+| `writer`                    | Composes the answer from claims only                 | deep   |
+
+Research agents may use only their own tools and ask you questions: no shell, no edits. Reading files outside the
+project, `.env` files, and fetching any URL ask first, so an instruction hidden in a web page cannot read a private file
+and send it elsewhere. Readers and critics may message the lead mid-task. Each agent gets its method skill's text in its
+system prompt (`scope-question`, `search-strategy`, `read-and-quote`, `find-detractors`, `write-from-claims`), and every
+receipt pins the skills it worked under.
+
+Research agents compact at about 400k tokens of context (see [orchestrator.md](orchestrator.md#compaction-for-research-agents)).
+
+## Tools
+
+| Namespace  | Tools                                                                                     |
+| ---------- | ----------------------------------------------------------------------------------------- |
+| `library`  | `find` (OpenAlex search), `add`, `add_many`, `outline`, `read`, `grep`, `search`, `cites` |
+| `evidence` | `quote`, `compute`, `claim`, `gap`, `dispute`, `stands`, `check`                          |
+| `research` | `protocol`, `claims`, `status`, `answer`                                                  |
+
+A passage's address names a sentence, such as `ab12:1/p1/s2`. Every passage comes back with its address, and a quote is
+cut by it. See [packages/research-library/README.md](../packages/research-library/README.md) for how works are added.
+
+## The record
+
+Everything a run does is committed to `.research/` beside the project: sources, copies, extracted texts, quotes,
+claims, judgments, and a receipt for every call. Every model call a run makes is kept too, with the exact request and
+response bodies, as an audit trail and the count the model-call budget is checked against.
+
+- What the record holds and how tiers are derived: [packages/research-record/CONTRACT.md](../packages/research-record/CONTRACT.md).
+- How it is stored, verified, exported and replayed, and how skill pins are kept:
+  [packages/research-store/STORE.md](../packages/research-store/STORE.md).
+- The command line (`opencode research verify|export|replay|show|add|adopt|reject|run`) and its exit codes:
+  [packages/research/CLI.md](../packages/research/CLI.md).
+
+### Tiers
+
+Each claim shows a tier, derived from the record and never stored: `unsupported`, `quoted`, `computed` (rests on a
+computation that replayed) or `adopted` (you adopted this exact claim revision at a terminal with
+`opencode research adopt`). An agent cannot adopt or reject: a ruling counts only when you confirm it at a terminal.
