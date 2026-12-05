@@ -475,4 +475,30 @@ describe("LoopPlugin", () => {
       expect(loop.state()?.reason).toContain("Not making progress")
     }),
   )
+
+  it.live("saves a budget set before the loop starts, and shows tree and logs in status", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped()).path
+      repo(dir)
+      const loop = yield* install(dir)
+      yield* loop.command("budget rounds=3 minutes=20 usd=1")
+      expect(loop.sent.at(-1)?.text).toContain("Saved for the next loop")
+      yield* loop.command("raise the score")
+      expect(loop.state()?.limits).toEqual({ rounds: 3, minutes: 20, usd: 1 })
+      expect(loop.store.has(`loop-next-budget:${lead}`)).toBe(false)
+      yield* loop.call("loop_contract", {
+        command: "sh score.sh",
+        metric: "score",
+        direction: "max",
+        min_gain: 0,
+        replicates: 1,
+      })
+      yield* loop.call("loop_run", { node: "n0" })
+      yield* loop.command("status")
+      const status = loop.sent.at(-1)!.text
+      expect(status).toContain("Round 1 of 3")
+      expect(status).toContain("- n0 Baseline [answered]")
+      expect(status).toContain(`Logs: ${path.join(dir, ".loop")}`)
+    }),
+  )
 })

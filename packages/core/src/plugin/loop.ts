@@ -41,6 +41,8 @@ import JUDGE from "./loop/judge.txt"
 export const ID = Agent.ID.make("loop")
 export const CRITIC = Agent.ID.make("loop-critic")
 const PREFIX = "loop:"
+/** A budget set with /loop budget before the session's next loop starts. */
+const NEXT = "loop-next-budget:"
 const TOOLS = [
   "loop_contract",
   "loop_judge",
@@ -181,6 +183,11 @@ export const Plugin = define({
           return saved
         }),
       )
+
+    const nextLimits = (sessionID: string) =>
+      ctx.storage
+        .get(NEXT + sessionID)
+        .pipe(Effect.map((value) => Option.getOrUndefined(Schema.decodeUnknownOption(LoopModel.Limits)(value))))
 
     /** The session that holds the loop: this one or an ancestor, so the critic and workers find their lead's loop. */
     const owner = Effect.fn("LoopPlugin.owner")(function* (sessionID: string) {
@@ -1089,7 +1096,11 @@ export const Plugin = define({
         const now = yield* Clock.currentTimeMillis
         if (text === "" || control === "status") {
           if (loop === undefined) return yield* Effect.fail(new Error(USAGE))
-          return yield* notify(sessionID, LoopModel.status(loop, yield* spent(sessionID, loop), now))
+          const parts = [LoopModel.status(loop, yield* spent(sessionID, loop), now)]
+          if (loop.nodes.length > 0) parts.push("Tree:", LoopModel.tree(loop))
+          if (loop.repo !== "") parts.push(`Logs: ${path.join(files(loop), "logs")}`)
+          if (loop.report) parts.push(`Report: ${loop.report}`)
+          return yield* notify(sessionID, parts.join("\n"))
         }
         if (control === "pause") {
           if (loop?.status !== "active" && loop?.status !== "setup")
@@ -1126,9 +1137,18 @@ export const Plugin = define({
           return yield* lock.withPermits(1)(write(sessionID, undefined))
         }
         if (control === "budget") {
-          if (loop === undefined) return yield* Effect.fail(new Error("No loop is set."))
+          // Before a loop starts (or after one ends), the budget is saved for the session's next loop.
+          const upcoming = loop === undefined || loop.status === "complete"
+          const pending = upcoming ? yield* nextLimits(sessionID) : undefined
           // Only the user raises a limit (OpenResearch's director rule).
-          const limits = { ...loop.limits }
+          const limits: { rounds: number; minutes: number; usd: number } = {
+            ...(upcoming ? (pending ?? LoopModel.DEFAULT_LIMITS) : loop.limits),
+          }
+          if (rest.length === 0)
+            return yield* notify(
+              sessionID,
+              `${upcoming ? "Next loop's budget" : "Loop budget"}: ${limits.rounds} rounds, ${limits.minutes} minutes, $${limits.usd}.`,
+            )
           for (const pair of rest) {
             const [key, value] = pair.split("=")
             const number = Number(value)
@@ -1136,7 +1156,14 @@ export const Plugin = define({
               limits[key] = number
             else return yield* Effect.fail(new Error(`Not a budget: ${pair}. ${USAGE}`))
           }
-          yield* lock.withPermits(1)(write(sessionID, { ...loop, limits, updatedAt: now }))
+          if (upcoming) {
+            yield* ctx.storage.set(NEXT + sessionID, limits as never)
+            return yield* notify(
+              sessionID,
+              `Saved for the next loop in this session: ${limits.rounds} rounds, ${limits.minutes} minutes, $${limits.usd}.`,
+            )
+          }
+          yield* lock.withPermits(1)(write(sessionID, { ...loop!, limits, updatedAt: now }))
           return yield* notify(
             sessionID,
             `Loop budget: ${limits.rounds} rounds, ${limits.minutes} minutes, $${limits.usd}.`,
@@ -1225,6 +1252,8 @@ export const Plugin = define({
           : yield* git(["rev-parse", "--show-toplevel"], ctx.location.directory).pipe(
               Effect.mapError(() => new Error("Loop mode needs a git repository. /loop watch and /goal do not.")),
             )
+        const pendingLimits = yield* nextLimits(sessionID)
+        if (pendingLimits !== undefined) yield* ctx.storage.remove(NEXT + sessionID)
         const created: LoopModel.State = {
           id: crypto.randomUUID(),
           goal,
@@ -1233,7 +1262,7 @@ export const Plugin = define({
           boot: boot(),
           startedAt: now,
           updatedAt: now,
-          limits: { ...(quick ? LoopModel.QUICK_LIMITS : LoopModel.DEFAULT_LIMITS) },
+          limits: { ...(pendingLimits ?? (quick ? LoopModel.QUICK_LIMITS : LoopModel.DEFAULT_LIMITS)) },
           costAtStart: yield* spend(sessionID),
           repo,
           round: 1,
