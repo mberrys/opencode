@@ -108,7 +108,6 @@ import { WellKnown } from "../wellknown.js"
 import { WriteTool } from "../tool/plugin/write.js"
 import { AgentPlugin } from "./agent.js"
 import BrowserPlugin from "@opencode/plugin-browser"
-import ResearchPlugin from "@opencode/research"
 import { CommandPlugin } from "./command.js"
 import { IdentityPlugin } from "./identity.js"
 import { ForkNoticePlugin } from "./fork-notice.js"
@@ -263,11 +262,14 @@ export const requirements = LayerNode.group([
 
 export type InternalPlugin = Plugin<Requirements | Scope.Scope>
 
+// The research harness is loaded only when its flag is on, so `@opencode/research` (Bun-only, unpublished) stays out of
+// core's runtime dependencies and the packed SDK. Its id is written out here for the same reason.
 const Research = {
-  id: ResearchPlugin.id,
+  id: "opencode.research",
   effect: Effect.fn("ResearchPlugin")(function* (ctx: PluginContext) {
     if (!(yield* Flag.enabled("research"))) return
-    yield* ResearchPlugin.effect(ctx)
+    const research = yield* Effect.promise(() => import("#research"))
+    yield* research.default.effect(ctx)
   }),
 }
 
