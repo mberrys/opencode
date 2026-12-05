@@ -115,6 +115,12 @@ jobs:
         if: runner.os == 'Linux'
         run: bun run lint:effect-simplifications
 
+      # Core's search tests run ripgrep. Without `rg` on the PATH, core downloads it, which the test harness forbids.
+      # Blacksmith's image has it; the fork's GitHub-hosted Ubuntu image does not.
+      - name: Provide ripgrep
+        if: runner.os == 'Linux'
+        run: command -v rg || (sudo apt-get update && sudo apt-get install -y ripgrep)
+
       - name: Configure git identity
         run: |
           git config --global user.email "bot@opencode.ai"

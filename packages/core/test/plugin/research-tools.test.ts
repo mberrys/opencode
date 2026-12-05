@@ -120,6 +120,7 @@ describe("research tools", () => {
         "evidence.gap",
         "evidence.quote",
         "library.add",
+        "library.add_many",
         "library.cites",
         "library.find",
         "library.grep",
@@ -140,12 +141,15 @@ describe("research tools", () => {
       expect(result.status).toBe("completed")
       // A failing tool call fails the program, and its message comes back as the program's output.
       expect(result.output.error ? result.output.output : undefined).toBeUndefined()
-      expect(
-        result.output.toolCalls.filter((call: { status: string }) => call.status !== "completed").length,
-      ).toBe(0)
+      expect(result.output.toolCalls.filter((call: { status: string }) => call.status !== "completed").length).toBe(0)
       const out = JSON.parse(result.output.output)
 
-      expect(out.before).toEqual({ claims: 0, gaps: 0, open: [] })
+      expect(out.before).toEqual({
+        claims: 0,
+        gaps: 0,
+        open: [],
+        budget: { minutes: { used: 0 }, modelCalls: { used: 0 }, over: false },
+      })
       expect(Object.keys(out.protocol).toSorted()).toEqual(["protocol", "receipt", "run"])
       expect(out.protocol.protocol).toMatch(/^protocol-/)
       expect(out.protocol.run).toMatch(/^run-/)
@@ -181,7 +185,15 @@ describe("research tools", () => {
         question: "Why did wage inequality rise?",
         claims: 1,
         gaps: 1,
-        open: [],
+        // The claim on `unions` has not had the critic's pass yet, so the sub-question is still owed.
+        open: [
+          {
+            subquestion: "unions",
+            detail: "How much did union decline contribute? has claims but no critic's pass",
+            close: expect.stringContaining("send the critic"),
+          },
+        ],
+        budget: { minutes: { used: 0, limit: 10 }, modelCalls: { used: 0, limit: 60 }, over: false },
       })
       expect(out.check.record.ok).toBe(true)
       expect(out.check.replay.entries.length).toBeGreaterThan(0)
