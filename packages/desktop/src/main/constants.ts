@@ -8,19 +8,18 @@ export const CHANNEL: Channel = raw === "local" || raw === "dev" || raw === "bet
 
 export const VERSION = app.isPackaged ? app.getVersion() : (process.env.OPENCODE_VERSION ?? app.getVersion())
 
-const appNames: Record<string, string> = {
-  dev: "OpenCode Dev",
-  beta: "OpenCode Beta",
-  prod: "OpenCode",
-}
+// The brand (packages/desktop/brand.ts) is embedded at build time by electron.vite.config.ts.
+const brand = import.meta.env.OPENCODE_DESKTOP_BRAND
 
-const appIDs: Record<string, string> = {
-  dev: "ai.opencode.desktop.dev",
-  beta: "ai.opencode.desktop.beta",
-  prod: "ai.opencode.desktop",
-}
+const channel = CHANNEL === "local" ? "dev" : CHANNEL
 
 // Local renderer/server mode keeps the dev application identity.
-export const APP_NAME = app.isPackaged ? appNames[CHANNEL] : "OpenCode Dev"
+export const APP_NAME = app.isPackaged ? brand.name[channel] : brand.name.dev
 
-export const APP_ID = app.isPackaged ? appIDs[CHANNEL] : "ai.opencode.desktop.dev"
+export const APP_ID = app.isPackaged ? brand.appId[channel] : brand.appId.dev
+
+/** The product's own name, without a channel suffix: window titles. */
+export const PRODUCT_NAME = brand.name.prod
+
+/** The URL scheme the app registers, without "://". */
+export const URL_SCHEME = brand.scheme
