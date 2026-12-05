@@ -124,7 +124,7 @@ describe("OrchestratorPlugin", () => {
   const ref = (id: string) => ({ id: Model.ID.make(id), providerID: Provider.ID.make("anthropic") })
   const models = Effect.fnUntraced(function* (agent: Agent.Interface) {
     return Object.fromEntries(
-      yield* Effect.forEach(["orchestrator", "general", "explore"], (id) =>
+      yield* Effect.forEach(["orchestrator", "build", "general", "explore"], (id) =>
         agent.get(Agent.ID.make(id)).pipe(Effect.map((info) => [id, info?.model] as const)),
       ),
     )
@@ -135,9 +135,12 @@ describe("OrchestratorPlugin", () => {
       const { agent } = yield* install()
       expect(yield* models(agent)).toEqual({
         orchestrator: ref("claude-sonnet-5-5"),
+        build: ref("claude-sonnet-5-5"),
         general: ref("claude-haiku-5-5"),
         explore: ref("claude-haiku-5-5"),
       })
+      // Plan's plugin is not installed here; it is on the lead tier with Build.
+      expect(OrchestratorPlugin.TIER_OF.plan).toBe(0)
     }),
   )
 
@@ -150,6 +153,7 @@ describe("OrchestratorPlugin", () => {
       ])
       expect(yield* models(agent)).toEqual({
         orchestrator: ref("claude-opus-5-5"),
+        build: ref("claude-opus-5-5"),
         general: ref("claude-sonnet-5-5"),
         explore: ref("claude-haiku-5-5"),
       })

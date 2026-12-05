@@ -33,6 +33,10 @@ export const TIERS = ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5
 /** Which tier each agent takes: 0 leads, 1 does deep subagent work, 2 does narrow subagent work. */
 export const TIER_OF: Record<string, 0 | 1 | 2> = {
   orchestrator: 0,
+  // Every primary agent starts on the lead tier, so Build and Plan do not fall back to a last-used or first-listed
+  // model from another provider (Michael, 2026-12-05).
+  build: 0,
+  plan: 0,
   research: 0,
   // Loop mode: the lead, and its critic on the same tier so it never sits below the workers it checks.
   loop: 0,
