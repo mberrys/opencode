@@ -281,7 +281,7 @@ const Research = {
     if (!(yield* Flag.enabled("research"))) return
     const compaction = yield* SessionCompaction.Service
     yield* compaction.transform((editor) => editor.configure({ buffer: RESEARCH_WINDOW - RESEARCH_COMPACT_AT }))
-    const research = yield* Effect.promise(() => import("@opencode/research"))
+    const research = yield* Effect.promise(() => import("#research"))
     yield* research.default.effect(ctx)
   }),
 }
@@ -291,7 +291,7 @@ const ResearchCapture = {
   id: "opencode.research.capture",
   effect: Effect.fn("ResearchCapturePlugin")(function* (ctx: PluginContext) {
     if (!(yield* Flag.enabled("research"))) return
-    const research = yield* Effect.promise(() => import("@opencode/research"))
+    const research = yield* Effect.promise(() => import("#research"))
     yield* research.Capture.effect(ctx)
   }),
 }

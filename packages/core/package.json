@@ -76,6 +76,10 @@
       "node": "./src/database/v1-migration.noop.ts",
       "workerd": "./src/database/v1-migration.noop.ts",
       "default": "./src/database/v1-migration.noop.ts"
+    },
+    "#research": {
+      "workerd": "./src/plugin/research.workerd.ts",
+      "default": "./src/plugin/research.ts"
     }
   },
   "devDependencies": {
