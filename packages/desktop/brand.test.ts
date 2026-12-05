@@ -33,6 +33,8 @@ test("without OPENCODE_DESKTOP_BRAND the app keeps OpenCode's identity", () => {
   expect(runtimeBrand(OPENCODE)).toEqual({ name: OPENCODE.name, appId: OPENCODE.appId, scheme: "opencode" })
   const prod = config("prod")
   expect(prod.productName).toBe("OpenCode")
+  // OpenCode keeps package.json's own author, homepage and description.
+  expect(prod.extraMetadata).toEqual({ desktopName: "ai.opencode.desktop.desktop" })
   expect(prod.artifactName).toBe("opencode-desktop-${os}-${arch}.${ext}")
   expect(prod.protocols).toEqual({ name: "OpenCode", schemes: ["opencode"] })
   expect(config("dev").protocols).toEqual({ name: "OpenCode", schemes: ["opencode"] })
@@ -48,7 +50,11 @@ test("a brand file sets the identity and resolves its icons next to it", () => {
     const built = config(channel, fixture)
     expect(built.appId).toBe(brand.appId[channel])
     expect(built.productName).toBe(brand.name[channel])
-    expect(built.extraMetadata?.desktopName).toBe(`${brand.appId[channel]}.desktop`)
+    expect(built.extraMetadata).toEqual({
+      desktopName: `${brand.appId[channel]}.desktop`,
+      author: { name: "Example <Org>" },
+      description: "An example & test brand",
+    })
     expect(built.linux?.desktop?.entry?.StartupWMClass).toBe(brand.appId[channel])
     expect(built.rpm?.packageName).toBe(brand.packageName[channel])
     expect(built.artifactName).toBe("example-desktop-${os}-${arch}.${ext}")

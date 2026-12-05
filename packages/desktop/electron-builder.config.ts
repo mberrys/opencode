@@ -63,6 +63,30 @@ function linuxExecutableName(appId: string): string {
   return appId.replace(/\.desktop$/, "")
 }
 
+interface PackageMetadata {
+  desktopName: string
+  version?: string
+  author?: { name: string }
+  description?: string
+  homepage?: string
+}
+
+// A brand replaces package.json's OpenCode author, homepage and description, which become the Linux packages'
+// maintainer, vendor, homepage and description. Release builds take their version from OPENCODE_VERSION.
+function packageMetadata(brand: Brand, desktopName: string): PackageMetadata {
+  const metadata: PackageMetadata = { desktopName }
+
+  if (process.env.OPENCODE_VERSION) metadata.version = process.env.OPENCODE_VERSION
+
+  if (isOpenCode(brand)) return metadata
+  metadata.author = { name: brand.metainfo.developer.name }
+  metadata.description = brand.metainfo.summary
+
+  if (brand.metainfo.homepage) metadata.homepage = brand.metainfo.homepage
+
+  return metadata
+}
+
 const getBase = (brand: Brand, appId: string): Configuration => {
   const target = getCurrentCli()
   const binding = previewBinding(target.os, target.cpu)
@@ -80,9 +104,7 @@ const getBase = (brand: Brand, appId: string): Configuration => {
     // https://developer.gnome.org/documentation/guidelines/maintainer/integrating.html
     // https://www.electron.build/docs/linux/
     // Release builds take their version from OPENCODE_VERSION instead of rewriting package.json.
-    extraMetadata: process.env.OPENCODE_VERSION
-      ? { desktopName, version: process.env.OPENCODE_VERSION }
-      : { desktopName },
+    extraMetadata: packageMetadata(brand, desktopName),
     files: [
       "out/**/*",
       "resources/**/*",
@@ -219,6 +241,8 @@ const getBase = (brand: Brand, appId: string): Configuration => {
       icon: `resources/icons`,
       category: "Development",
       executableName: linuxExecutableName(appId),
+      // undefined keeps electron-builder's default, package.json's author (OpenCode's own builds).
+      maintainer: isOpenCode(brand) ? undefined : brand.metainfo.developer.name,
       // Derive the installed `.desktop` filename from `desktopName`
       // (`ai.opencode.desktop.desktop` for prod) instead of `executableName`,
       // so window association is unaffected by the executable rename above.
