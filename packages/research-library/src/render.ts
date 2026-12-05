@@ -83,7 +83,8 @@ const shared = (() => {
         )
         if (open !== undefined) return open
       }
-      const started = import("playwright-core")
+      // A specifier the bundler can't see: the SDK bundles core, and playwright-core's optional chromium-bidi breaks it.
+      const started = (import(PLAYWRIGHT) as Promise<typeof import("playwright-core")>)
         .catch(() => {
           throw new RenderError("playwright-core is not installed, so pages that need JavaScript cannot be rendered")
         })
@@ -109,6 +110,8 @@ const shared = (() => {
     },
   }
 })()
+
+const PLAYWRIGHT: string = "playwright-core"
 
 type Chromium = typeof import("playwright-core").chromium
 
