@@ -47,6 +47,14 @@ const model = (bytes: string, response?: string) => ({
   ...(response === undefined ? {} : { response: new TextEncoder().encode(response) }),
 })
 
+const none = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+const tokens = (input: number, read = 0, write = 0, output = 0) => ({
+  input,
+  output,
+  reasoning: 0,
+  cache: { read, write },
+})
+
 describe("budgets", () => {
   test("a deep run is the run the gates were sized for: 8 x 12 sources, 3 passes, 60 min, 500 calls, 25M tokens", () => {
     expect(Evidence.budgets("deep")).toEqual({
@@ -94,7 +102,7 @@ describe("budget enforcement", () => {
     const ctx = {
       location: { directory: "/unused", project: { id: "project-1" } },
       permission: {},
-      session: { get: () => Effect.succeed({ parentID: undefined }) },
+      session: { get: () => Effect.succeed({ parentID: undefined, tokens: none }), hook: () => Effect.void },
       tool: {
         hook: (_name: string, callback: typeof before) =>
           Effect.sync(() => {
@@ -336,5 +344,184 @@ describe("model-call capture", () => {
         .filter((entry) => entry.revision.kind === "receipt" && entry.revision.body.step.kind === "model"),
     ).toHaveLength(0)
     await other.close()
+  })
+})
+
+describe("input-token budget", () => {
+  const usage = (input: number, cacheRead = 0, cacheWrite = 0): Evidence.RunUsage => ({
+    input,
+    cacheRead,
+    cacheWrite,
+    output: 7,
+    sessions: 1,
+    unread: 0,
+  })
+
+  test("status reports fresh input, cache reads and cache writes apart, and every input token counts to the limit", () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    const started = Evidence.protocol(store, call("session-lead"), plan("fast"))
+    const at = new Date(Date.parse(store.graph().ofKind("receipt").at(-1)!.revision.body.at.started))
+    // Without usage the token line is absent and the token limit is not checked.
+    expect(Evidence.status(store.graph(), started.run, at).budget.inputTokens).toBeUndefined()
+    const under = Evidence.status(store.graph(), started.run, at, usage(100_000, 1_799_999, 100_000))
+    expect(under.budget.inputTokens).toEqual({
+      used: 1_999_999,
+      limit: 2_000_000,
+      fresh: 100_000,
+      cacheRead: 1_799_999,
+      cacheWrite: 100_000,
+      output: 7,
+      sessions: 1,
+      unread: 0,
+    })
+    expect(under.budget.over).toBe(false)
+    expect(under.unfinished).toEqual([])
+    // One more cache read reaches the limit: a cached token is still an input token.
+    const over = Evidence.status(store.graph(), started.run, at, usage(100_000, 1_800_000, 100_000))
+    expect(over.budget).toMatchObject({ inputTokens: { used: 2_000_000 }, over: true })
+    expect(over.unfinished.map((item) => item.subquestion)).toEqual(["unions"])
+  })
+
+  test("an answer after a token stop discloses what is unfinished, and keeps what the run spent", () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    const started = Evidence.protocol(store, call("session-lead"), plan("fast"))
+    const answered = Evidence.answer(
+      store,
+      call("session-lead", started.run),
+      { sentences: [{ text: "The run stopped before it could answer." }] },
+      usage(2_000_000),
+    )
+    expect(answered.markdown).toContain("## Not finished: the run's budget was spent")
+    expect(answered.markdown).toContain("How much did union decline contribute?")
+    const receipt = store.graph().latest(answered.receipt)!.revision
+    if (receipt.kind !== "receipt") throw new Error("expected a receipt")
+    const step = receipt.body.step
+    if (step.kind !== "tool" || step.output === "none") throw new Error("expected a stored output")
+    const output = JSON.parse(new TextDecoder().decode(store.readBlob(step.output.digest as never)))
+    expect(output.budget).toMatchObject({ inputTokens: { used: 2_000_000, limit: 2_000_000 }, over: true })
+  })
+
+  /** A fake plugin context: sessions with usage, the tool hook and the tools it installs. */
+  const harness = async (store: Store.Store, sessions: Map<string, { parentID?: string; tokens: unknown }>) => {
+    let before: ((event: any) => Effect.Effect<void, unknown>) | undefined
+    let prompt: ((event: any) => Effect.Effect<void, unknown>) | undefined
+    const tools = new Map<string, any>()
+    const ctx = {
+      location: { directory: "/unused", project: { id: "project-1" } },
+      permission: {},
+      session: {
+        get: ({ sessionID }: { sessionID: string }) => {
+          const session = sessions.get(sessionID)
+          return session === undefined ? Effect.fail(new Error(`no session ${sessionID}`)) : Effect.succeed(session)
+        },
+        hook: (_name: string, callback: typeof prompt) =>
+          Effect.sync(() => {
+            prompt = callback
+          }),
+      },
+      tool: {
+        hook: (_name: string, callback: typeof before) =>
+          Effect.sync(() => {
+            before = callback
+          }),
+        transform: (edit: (editor: any) => void) =>
+          Effect.sync(() => edit({ namespace: () => {}, add: (tool: { name: string }) => tools.set(tool.name, tool) })),
+      },
+    }
+    await Effect.runPromise(Tools.install(ctx as never, () => store) as Effect.Effect<unknown>)
+    const context = (sessionID: string) => ({
+      sessionID,
+      agent: "research",
+      id: `tool-${(calls += 1)}`,
+      messageID: "m",
+    })
+    return {
+      allowed: (tool: string, input: unknown = {}, sessionID = "session-lead") =>
+        Effect.runPromise(
+          before!({ tool, input, sessionID }).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ),
+        ),
+      prompt: (sessionID: string) => Effect.runPromise(prompt!({ sessionID })),
+      execute: (name: string, input: unknown, sessionID = "session-lead") =>
+        Effect.runPromise(tools.get(name).execute(input, context(sessionID)) as Effect.Effect<any, unknown>),
+    }
+  }
+
+  test("the run's tokens are its sessions' own usage: the lead's since its prompt, and its readers'", async () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    const sessions = new Map<string, { parentID?: string; tokens: unknown }>([
+      // The lead had spent 1,000 fresh tokens chatting before the prompt that started the run.
+      ["session-lead", { tokens: tokens(1_000) }],
+    ])
+    const run = await harness(store, sessions)
+    await run.prompt("session-lead")
+    const started = (await run.execute("protocol", plan("fast"))).output as { run: string }
+    sessions.set("session-lead", { tokens: tokens(501_000, 400_000, 100_000, 50) })
+    sessions.set("session-reader", { parentID: "session-lead", tokens: tokens(100_000, 800_000, 0, 20) })
+    sessions.set("session-other", { tokens: tokens(5_000_000) })
+    Receipt.model(store, call("session-reader", started.run), new Date().toISOString(), model("r", "a"))
+    // A session in another run is not this run's; a session that cannot be read is skipped and reported.
+    Receipt.model(store, call("session-other", "run-other"), new Date().toISOString(), model("x", "y"))
+    Receipt.model(store, call("session-gone", started.run), new Date().toISOString(), model("g", "h"))
+    const status = (await run.execute("status", {})) as { output: any; content: string }
+    expect(status.output.budget.inputTokens).toEqual({
+      used: 1_900_000,
+      limit: 2_000_000,
+      fresh: 600_000,
+      cacheRead: 1_200_000,
+      cacheWrite: 100_000,
+      output: 70,
+      sessions: 2,
+      unread: 1,
+    })
+    expect(status.content).toContain(
+      "1900000 of 2000000 input tokens (fresh 600000, cache read 1200000, cache write 100000; output 70; 1 sessions could not be read)",
+    )
+    expect(await run.allowed("library_find")).toBe(true)
+    // The reader's next call reads 100,000 more tokens from the cache: the run reaches its limit and stops.
+    sessions.set("session-reader", { parentID: "session-lead", tokens: tokens(100_000, 900_000, 0, 20) })
+    expect(await run.allowed("library_find")).toBe(false)
+    expect(await run.allowed("library_read", {}, "session-reader")).toBe(false)
+    expect(await run.allowed("subagent", { agent: "reader" })).toBe(false)
+    expect(await run.allowed("subagent", { agent: "critic" })).toBe(false)
+    expect(await run.allowed("subagent", { agent: "writer" })).toBe(true)
+    expect(await run.allowed("research_status")).toBe(true)
+    const stopped = (await run.execute("status", {})) as { output: any }
+    expect(stopped.output.budget.over).toBe(true)
+    expect(stopped.output.unfinished.map((item: { subquestion?: string }) => item.subquestion)).toEqual(["unions"])
+  })
+
+  test("a second run in the same lead session counts only its own tokens, not the first run's or its readers'", async () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    const sessions = new Map<string, { parentID?: string; tokens: unknown }>([["session-lead", { tokens: none }]])
+    const run = await harness(store, sessions)
+    await run.prompt("session-lead")
+    const first = (await run.execute("protocol", plan("fast"))).output as { run: string }
+    sessions.set("session-child-1", { parentID: "session-lead", tokens: tokens(1_500_000) })
+    Receipt.model(store, call("session-child-1", first.run), new Date().toISOString(), model("r", "a"))
+    sessions.set("session-lead", { tokens: tokens(1_000_000) })
+    // The first run is over its limit; the second starts from the lead's usage when its prompt arrived.
+    expect(await run.allowed("library_find")).toBe(false)
+    await run.prompt("session-lead")
+    const second = (await run.execute("protocol", plan("fast"))).output as { run: string }
+    expect(second.run).not.toBe(first.run)
+    sessions.set("session-lead", { tokens: tokens(1_100_000) })
+    const status = (await run.execute("status", {})) as { output: any }
+    expect(status.output.budget.inputTokens).toMatchObject({ used: 100_000, sessions: 1, unread: 0 })
+    expect(await run.allowed("library_find")).toBe(true)
+    // Without the prompt's figure, the lead's usage is taken when the protocol is written.
+    const fresh = await harness(store, sessions)
+    const third = (await fresh.execute("protocol", plan("fast"))).output as { run: string }
+    sessions.set("session-lead", { tokens: tokens(1_150_000) })
+    expect(((await fresh.execute("status", {})) as { output: any }).output.budget.inputTokens).toMatchObject({
+      used: 50_000,
+    })
+    expect(third.run).not.toBe(second.run)
   })
 })

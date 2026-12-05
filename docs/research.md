@@ -49,6 +49,15 @@ The protocol's effort sets every budget, and the budget is written into the prot
 Once a run's budget is spent, searching, adding, reading and sending readers or critics are refused. The writer
 composes from what the run holds, and what is left is listed as unfinished in the answer.
 
+Minutes run from the protocol or the first call made while scoping it. Model calls are the `model` receipts on the
+record. Input tokens come from OpenCode's own per-session usage (`Session.Info.tokens`), summed over every session
+the record shows working in the run: the lead, counted from the prompt that started the run (or from when the protocol
+was written, if the server restarted in between), and each reader, critic and writer. `research_status` reports fresh
+input, cache reads and cache writes apart, plus output. All three input kinds count toward the limit, because whether
+a prefix was still in the prompt cache depends on timing, not on the run's work, and the limit is there to compare
+runs. Usage lands when a model step ends, so the step in flight is counted at its end. A session that can't be read is
+skipped and reported. The answer's receipt keeps what the run had spent when it answered.
+
 ## Agents
 
 | Agent                       | Role                                                 | Tier   |
@@ -81,7 +90,8 @@ cut by it. See [packages/research-library/README.md](../packages/research-librar
 
 Everything a run does is committed to `.research/` beside the project: sources, copies, extracted texts, quotes,
 claims, judgments, and a receipt for every call. Every model call a run makes is kept too, with the exact request and
-response bodies, as an audit trail and the count the model-call budget is checked against.
+response bodies, as an audit trail and the count the model-call budget is checked against. The token budget is
+counted from OpenCode's session usage, not from these bodies.
 
 - What the record holds and how tiers are derived: [packages/research-record/CONTRACT.md](../packages/research-record/CONTRACT.md).
 - How it is stored, verified, exported and replayed, and how skill pins are kept:

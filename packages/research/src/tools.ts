@@ -81,11 +81,77 @@ export const install = Effect.fn("ResearchTools.install")(function* (
         ),
     )
 
+  /** A session's usage so far, as OpenCode keeps it; none when the session cannot be read. */
+  const tokensOf = (sessionID: Session.ID) =>
+    ctx.session.get({ sessionID }).pipe(
+      Effect.map(
+        (session): Evidence.Usage => ({
+          input: session.tokens.input,
+          cacheRead: session.tokens.cache.read,
+          cacheWrite: session.tokens.cache.write,
+          output: session.tokens.output + session.tokens.reasoning,
+        }),
+      ),
+      Effect.option,
+    )
+
+  // Each session's usage when its user's prompt arrived, so a run started from it counts the lead's scoping calls but
+  // not what the session spent before. Kept for a few sessions, in this process only; without it, the lead's usage is
+  // taken when the protocol is written.
+  const atPrompt = new Map<Session.ID, Evidence.Usage>()
+  yield* ctx.session.hook("prompt", (event) =>
+    tokensOf(event.sessionID).pipe(
+      Effect.map((usage) => {
+        if (Option.isNone(usage)) return
+        atPrompt.delete(event.sessionID)
+        atPrompt.set(event.sessionID, usage.value)
+        if (atPrompt.size > 32) atPrompt.delete(atPrompt.keys().next().value!)
+      }),
+    ),
+  )
+
+  /**
+   * A run's token usage: the sum of OpenCode's own per-session usage over the sessions the record shows working in the
+   * run, the lead's less what it had spent before the run. A session that cannot be read is skipped and counted as
+   * unread. Sessions are taken from the record, not the session tree, so a child left from an earlier run of the same
+   * lead is not counted again.
+   */
+  const usageOf = (run: string) =>
+    Effect.gen(function* () {
+      const { lead, sessions } = Evidence.sessionsOf(store().graph(), run)
+      const before = Evidence.usageBefore(store(), run)
+      const read = yield* Effect.forEach(sessions, (id) => tokensOf(id as Session.ID), { concurrency: 8 })
+      const sum = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, sessions: 0, unread: 0 }
+      read.forEach((usage, index) => {
+        if (Option.isNone(usage)) return void (sum.unread += 1)
+        const less = sessions[index] === lead && before !== undefined ? before : undefined
+        sum.sessions += 1
+        sum.input += Math.max(0, usage.value.input - (less?.input ?? 0))
+        sum.cacheRead += Math.max(0, usage.value.cacheRead - (less?.cacheRead ?? 0))
+        sum.cacheWrite += Math.max(0, usage.value.cacheWrite - (less?.cacheWrite ?? 0))
+        sum.output += Math.max(0, usage.value.output - (less?.output ?? 0))
+      })
+      return sum as Evidence.RunUsage
+    })
+  /** The run's usage, or none when it cannot be counted, which leaves the token limit unchecked rather than failing. */
+  const usageFor = (run: string) =>
+    run === "none"
+      ? Effect.succeed(undefined)
+      : usageOf(run).pipe(
+          Effect.catchCause((cause) =>
+            Effect.as(Effect.logWarning("research could not count a run's tokens", { cause }), undefined),
+          ),
+        )
+
   // Once a run's budget is spent, nothing in it may search, add or read another source, or send another reader or
   // critic. The lead can still read what is open, send the writer and compose the answer from what the run holds.
   const overBudget = (sessionID: Session.ID) =>
     runOf(sessionID).pipe(
-      Effect.map((run) => run !== "none" && Evidence.budget(store().graph(), run).over),
+      Effect.flatMap((run) =>
+        run === "none"
+          ? Effect.succeed(false)
+          : Effect.map(usageFor(run), (usage) => Evidence.budget(store().graph(), run, new Date(), usage).over),
+      ),
       Effect.orElseSucceed(() => false),
     )
   const SPENDS = new Set(["reader", "critic"])
@@ -518,7 +584,10 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       }),
       output: ProtocolOutput,
       execute: (input, tool) =>
-        run(tool, (call) => Evidence.protocol(store(), call, input)).pipe(
+        Effect.flatMap(
+          Effect.map(tokensOf(tool.sessionID), (now) => atPrompt.get(tool.sessionID) ?? Option.getOrUndefined(now)),
+          (before) => run(tool, (call) => Evidence.protocol(store(), call, input, before)),
+        ).pipe(
           Effect.map((result) => ({ output: result, content: `protocol ${result.protocol} starts ${result.run}` })),
         ),
     })
@@ -560,12 +629,15 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     editor.add({
       name: "status",
       description:
-        "What this run still owes: sub-questions with neither a claim nor a gap, claims the critic has not passed over, and claims with no evidence. Also what the run has spent against its budget: minutes and model calls. Once the budget is spent, what is left is listed as unfinished, and the answer discloses it.",
+        "What this run still owes: sub-questions with neither a claim nor a gap, claims the critic has not passed over, and claims with no evidence. Also what the run has spent against its budget: minutes, model calls and input tokens (fresh, cache read and cache write apart). Once the budget is spent, what is left is listed as unfinished, and the answer discloses it.",
       options: { namespace: "research", permission: "research" },
       input: Schema.Struct({}),
       output: StatusOutput,
       execute: (_input, tool) =>
-        run(tool, (call) => Evidence.status(store().graph(), call.context.run)).pipe(
+        Effect.flatMap(runOf(tool.sessionID), usageFor).pipe(
+          Effect.flatMap((usage) =>
+            run(tool, (call) => Evidence.status(store().graph(), call.context.run, new Date(), usage)),
+          ),
           Effect.map((result) => ({
             output: result,
             content:
@@ -599,7 +671,8 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       }),
       output: AnswerOutput,
       execute: (input, tool) =>
-        run(tool, (call) => Evidence.answer(store(), call, input)).pipe(
+        Effect.flatMap(runOf(tool.sessionID), usageFor).pipe(
+          Effect.flatMap((usage) => run(tool, (call) => Evidence.answer(store(), call, input, usage))),
           Effect.map((result) => ({ output: result, content: result.markdown })),
         ),
     })
@@ -782,6 +855,17 @@ const StatusOutput = Schema.Struct({
   budget: Schema.Struct({
     minutes: Spent,
     modelCalls: Schema.Struct({ ...Spent.fields, missing: Schema.Number }),
+    inputTokens: Schema.optional(
+      Schema.Struct({
+        ...Spent.fields,
+        fresh: Schema.Number,
+        cacheRead: Schema.Number,
+        cacheWrite: Schema.Number,
+        output: Schema.Number,
+        sessions: Schema.Number,
+        unread: Schema.Number,
+      }),
+    ),
     over: Schema.Boolean,
   }),
 })
@@ -790,7 +874,13 @@ const of = (spent: { readonly used: number; readonly limit?: number }) =>
   spent.limit === undefined ? `${spent.used}` : `${spent.used} of ${spent.limit}`
 
 function budgetLine(budget: Evidence.Budget) {
-  const line = `budget: ${of(budget.minutes)} minutes, ${of(budget.modelCalls)} model calls${budget.modelCalls.missing === 0 ? "" : ` (${budget.modelCalls.missing} more were made but not kept on the record)`}`
+  const tokens = budget.inputTokens
+  const line = [
+    `budget: ${of(budget.minutes)} minutes, ${of(budget.modelCalls)} model calls${budget.modelCalls.missing === 0 ? "" : ` (${budget.modelCalls.missing} more were made but not kept on the record)`}`,
+    tokens === undefined
+      ? "input tokens not counted (session usage could not be read)"
+      : `${of(tokens)} input tokens (fresh ${tokens.fresh}, cache read ${tokens.cacheRead}, cache write ${tokens.cacheWrite}; output ${tokens.output}${tokens.unread === 0 ? "" : `; ${tokens.unread} sessions could not be read`})`,
+  ].join(", ")
   return budget.over
     ? `${line}. The budget is spent: searching, reading, readers and critics are refused. Send the writer and compose the answer; what is left is disclosed as unfinished.`
     : line

@@ -379,6 +379,7 @@ export function protocol(
     readonly plan: string
     readonly effort: Effort
   },
+  before?: Usage,
 ) {
   const started = Receipt.now(call)
   if (input.subquestions.length === 0) throw new Error("a protocol has at least one sub-question")
@@ -394,8 +395,71 @@ export function protocol(
     budgets: budgets(input.effort),
   })
   const result = { protocol: written.objectId, run }
-  const receipt = Receipt.commit(store, inRun, started, stored("research.protocol", input, result), [written])
+  // The lead session's usage before this run, so a session that chatted or ran before counts only this run's tokens.
+  const output = before === undefined ? result : { ...result, before }
+  const receipt = Receipt.commit(store, inRun, started, stored("research.protocol", input, output), [written])
   return { ...result, receipt: receipt.receipt.objectId }
+}
+
+/**
+ * Model tokens, as OpenCode records them for each session (`Session.Info.tokens`): `input` is fresh input, sent
+ * without the prompt cache; `cacheRead` and `cacheWrite` are input read from and written to the cache; `output`
+ * includes reasoning. On the Anthropic API these are `input_tokens`, `cache_read_input_tokens`,
+ * `cache_creation_input_tokens` and `output_tokens`.
+ */
+export interface Usage {
+  readonly input: number
+  readonly cacheRead: number
+  readonly cacheWrite: number
+  readonly output: number
+}
+
+/** A run's token usage: summed over the sessions that made its model calls, with any they could not be read for. */
+export interface RunUsage extends Usage {
+  readonly sessions: number
+  readonly unread: number
+}
+
+/** Every input token the model was sent: fresh, read from the cache, and written to it. The input-token limit counts this. */
+export const inputOf = (usage: Usage) => usage.input + usage.cacheRead + usage.cacheWrite
+
+/**
+ * The sessions whose usage is a run's: the lead that wrote its protocol, and every session that made a model call or
+ * a tool call in it, as the record holds them, each with the run it was resolved to at the time of the call.
+ */
+export function sessionsOf(graph: Graph.Graph, run: string) {
+  const protocol = protocolOf(graph, run)
+  const lead = protocol === undefined || protocol.context === "none" ? undefined : protocol.context.session
+  const all = new Set(
+    graph.inRun(run).flatMap((entry) => (entry.revision.context === "none" ? [] : [entry.revision.context.session])),
+  )
+  return { lead, sessions: [...all] }
+}
+
+/** The lead's usage before the run, as `protocol` kept it; none when it was not known. */
+export function usageBefore(store: Store.Reader, run: string): Usage | undefined {
+  const receipt = store
+    .graph()
+    .inRun(run)
+    .map((entry) => entry.revision)
+    .find(
+      (revision): revision is ResearchRecord.Revision<"receipt"> =>
+        revision.kind === "receipt" &&
+        revision.body.step.kind === "tool" &&
+        revision.body.step.tool === "research.protocol",
+    )
+  if (receipt === undefined || receipt.body.step.kind !== "tool" || receipt.body.step.output === "none")
+    return undefined
+  try {
+    const output = JSON.parse(
+      new TextDecoder().decode(store.readBlob(receipt.body.step.output.digest as Canonical.Digest)),
+    ) as {
+      before?: Usage
+    }
+    return output.before
+  } catch {
+    return undefined
+  }
 }
 
 export interface Open {
@@ -455,7 +519,7 @@ export function criticOf(graph: Graph.Graph, claim: ResearchRecord.Revision<"cla
  * claims with no evidence. Once the budget is spent, what is left is not owed but disclosed: it moves to `unfinished`,
  * which the answer shows under its own heading, so the run can finish without a search it can no longer afford.
  */
-export function status(graph: Graph.Graph, run: string, now = new Date()) {
+export function status(graph: Graph.Graph, run: string, now = new Date(), usage?: RunUsage) {
   const protocol = protocolOf(graph, run)
   const inRun = graph
     .inRun(run)
@@ -475,7 +539,7 @@ export function status(graph: Graph.Graph, run: string, now = new Date()) {
   const evidenced = new Set(
     claims.flatMap((item) => (evidenceOf(graph, ResearchRecord.refOf(item)).length > 0 ? [item.objectId] : [])),
   )
-  const budget = spent(graph, run, protocol, now)
+  const budget = spent(graph, run, protocol, now, usage)
   const unanswered = (protocol?.body.subquestions ?? []).flatMap((item) =>
     answered.has(item.id) || gaps.has(item.id)
       ? []
@@ -517,17 +581,25 @@ export function status(graph: Graph.Graph, run: string, now = new Date()) {
 export type Budget = ReturnType<typeof spent>
 
 /** What the run has spent against its budget, without the rest of its status. */
-export function budget(graph: Graph.Graph, run: string, now = new Date()) {
-  return spent(graph, run, protocolOf(graph, run), now)
+export function budget(graph: Graph.Graph, run: string, now = new Date(), usage?: RunUsage) {
+  return spent(graph, run, protocolOf(graph, run), now, usage)
 }
 
 /**
  * What the run has spent against its protocol's limits: minutes since its first step, the protocol or a model call
  * made while scoping it, and the model calls captured on the record. `missing` counts calls captured but never
- * committed, found as holes in their numbers. Over any limit, the run sends no more readers or critics and composes
- * the answer from what it has.
+ * committed, found as holes in their numbers. With the run's token usage, also the input tokens it has sent against its
+ * limit, with fresh input, cache reads and cache writes apart; every input token counts toward the limit, cached or
+ * not, so the limit does not depend on whether a prefix was still in the cache. Over any limit, the run sends no more
+ * readers or critics and composes the answer from what it has.
  */
-function spent(graph: Graph.Graph, run: string, protocol: ReturnType<typeof protocolOf>, now: Date) {
+function spent(
+  graph: Graph.Graph,
+  run: string,
+  protocol: ReturnType<typeof protocolOf>,
+  now: Date,
+  usage: RunUsage | undefined,
+) {
   const limits = protocol?.body.budgets ?? {}
   const number = (key: string) => (typeof limits[key] === "number" ? (limits[key] as number) : undefined)
   const receipts = graph.inRun(run).flatMap((entry) => (entry.revision.kind === "receipt" ? [entry.revision] : []))
@@ -539,7 +611,20 @@ function spent(graph: Graph.Graph, run: string, protocol: ReturnType<typeof prot
     receipt === undefined ? [] : [Date.parse(receipt.body.at.started)],
   )
   const minutes = opened === undefined ? 0 : Math.floor((now.getTime() - Math.min(...first)) / 60_000)
-  const limit = { minutes: number("minutes"), modelCalls: number("modelCalls") }
+  const limit = { minutes: number("minutes"), modelCalls: number("modelCalls"), inputTokens: number("inputTokens") }
+  const tokens =
+    usage === undefined
+      ? undefined
+      : {
+          used: inputOf(usage),
+          ...(limit.inputTokens === undefined ? {} : { limit: limit.inputTokens }),
+          fresh: usage.input,
+          cacheRead: usage.cacheRead,
+          cacheWrite: usage.cacheWrite,
+          output: usage.output,
+          sessions: usage.sessions,
+          unread: usage.unread,
+        }
   return {
     minutes: { used: minutes, ...(limit.minutes === undefined ? {} : { limit: limit.minutes }) },
     modelCalls: {
@@ -547,9 +632,11 @@ function spent(graph: Graph.Graph, run: string, protocol: ReturnType<typeof prot
       ...(limit.modelCalls === undefined ? {} : { limit: limit.modelCalls }),
       missing: holes(models),
     },
+    ...(tokens === undefined ? {} : { inputTokens: tokens }),
     over:
       (limit.minutes !== undefined && minutes >= limit.minutes) ||
-      (limit.modelCalls !== undefined && models.length >= limit.modelCalls),
+      (limit.modelCalls !== undefined && models.length >= limit.modelCalls) ||
+      (tokens?.limit !== undefined && tokens.used >= tokens.limit),
   }
 }
 
@@ -696,7 +783,12 @@ export interface Sentence {
  * Writes the answer as an artifact over the claims it rests on, and renders it: each sentence with its claim's tier
  * and numbered sources, then each claim's quotes, then the open items.
  */
-export function answer(store: Store.Store, call: Call, input: { readonly sentences: readonly Sentence[] }) {
+export function answer(
+  store: Store.Store,
+  call: Call,
+  input: { readonly sentences: readonly Sentence[] },
+  usage?: RunUsage,
+) {
   const started = Receipt.now(call)
   if (input.sentences.length === 0) throw new Error("an answer has at least one sentence")
   const graph = store.graph()
@@ -724,11 +816,19 @@ export function answer(store: Store.Store, call: Call, input: { readonly sentenc
     transformation: "research.answer@1",
   })
   const result = { answer: artifact.objectId }
-  const written = Receipt.commit(store, call, started, stored("research.answer", input, result), [artifact])
+  // What the run had spent when it answered, kept with the answer: a later read has no session usage to recount.
+  const spentThen = budget(graph, call.context.run, new Date(), usage)
+  const written = Receipt.commit(
+    store,
+    call,
+    started,
+    stored("research.answer", input, { ...result, budget: spentThen }),
+    [artifact],
+  )
   return {
     ...result,
     receipt: written.receipt.objectId,
-    markdown: render(store, input.sentences, claims, call.context.run),
+    markdown: render(store, input.sentences, claims, call.context.run, usage),
   }
 }
 
@@ -737,6 +837,7 @@ function render(
   sentences: readonly Sentence[],
   claims: readonly (ResearchRecord.Revision<"claim"> | undefined)[],
   run: string,
+  usage: RunUsage | undefined,
 ) {
   const graph = store.graph()
   const known = facts(store, graph)
@@ -801,7 +902,7 @@ function render(
     const source = graph.latest(objectId)!.revision
     return `${number}. ${citationOf(graph, ResearchRecord.refOf(source as ResearchRecord.Revision<"source">))}`
   })
-  const owed = status(graph, run)
+  const owed = status(graph, run, new Date(), usage)
   const open = owed.open.map((item) => `- ${item.detail}. To close: ${item.close}.`)
   const unfinished = owed.unfinished.map((item) => `- ${item.detail}.`)
   return [
