@@ -1,3 +1,4 @@
+/// <reference path="./pdfjs-worker.d.ts" />
 export * as Pdf from "./pdf.js"
 
 import type { Block, Placed } from "./extract.js"
