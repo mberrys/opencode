@@ -8,6 +8,7 @@ import { Script } from "@opencode/script"
 import { embed } from "@opencode/script/highlights"
 import { createSolidTransformPlugin } from "@opentui/solid/bun-plugin"
 import type { BunPlugin } from "bun"
+import { pdfjsWithoutCanvas } from "@opencode/research-library/build-plugin"
 import pkg from "../package.json"
 import { discoverPluginRuntimeSpecifiers, pluginRuntimeLoaderCode } from "@opencode/plugin/runtime-modules"
 import { buildAppArchive } from "./app-assets"
@@ -196,6 +197,8 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
       pluginRuntimePlugin,
       wsReexportPlugin,
       simulationGraphPlugin,
+      // Fork: keeps pdf.js's optional canvas package name out of the binary (verify-artifact forbids it).
+      pdfjsWithoutCanvas,
       modelsSnapshot,
     ],
     external: ["node-gyp"],
