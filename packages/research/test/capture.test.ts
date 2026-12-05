@@ -175,12 +175,12 @@ describe("model-call capture", () => {
     }
     const scope = Effect.runSync(Scope.make())
     await Effect.runPromise(Capture.effect(ctx as never).pipe(Scope.provide(scope)) as Effect.Effect<unknown>)
-    const send = async (sessionID: string, body: string, response: Response, agent = "reader") => {
+    const send = async (sessionID: string, body: string, response: Response, agent = "reader", kind = "primary") => {
       const event = {
         sessionID,
         agent,
         model: { id: "fake-1", providerID: "fake" },
-        kind: "primary",
+        kind,
         request: new Request("https://model.test/v1/chat", { method: "POST", body }),
       }
       await Effect.runPromise(hooks["http.request"]!(event))
@@ -246,6 +246,8 @@ describe("model-call capture", () => {
     const host = await plugin(dir)
     // Scoping the question: no run yet. A coding session's call outside a run is not held.
     await host.send("session-lead", '{"scope":1}', new Response("data: scope\n\n"), "research")
+    // The session's title is asked under the title agent while the lead scopes: it is the run's call too.
+    await host.send("session-lead", '{"title":1}', new Response("{}"), "title", "title")
     await host.send("session-code", '{"code":1}', new Response("ok"), "build")
     await settle()
     expect(
@@ -264,9 +266,9 @@ describe("model-call capture", () => {
         entry.revision.kind === "receipt" && entry.revision.body.step.kind === "model" ? [entry.revision] : [],
       )
     const calls = receipts.map((item) => (item.context === "none" ? "" : item.context.call))
-    expect(calls).toHaveLength(2)
-    expect(calls.map((id) => id.replace(/^model:[0-9a-f]+#/, ""))).toEqual(["1", "2"])
-    expect(Evidence.status(store.graph(), started.run).budget.modelCalls).toEqual({ used: 2, limit: 60, missing: 0 })
+    expect(calls).toHaveLength(3)
+    expect(calls.map((id) => id.replace(/^model:[0-9a-f]+#/, ""))).toEqual(["1", "2", "3"])
+    expect(Evidence.status(store.graph(), started.run).budget.modelCalls).toEqual({ used: 3, limit: 60, missing: 0 })
     await host.close()
   })
 

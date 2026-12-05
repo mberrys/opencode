@@ -41,7 +41,8 @@ interface Done {
  * from sessions outside a research run, and in projects without a record, are not kept. A call over a provider's
  * WebSocket is kept the same way, as the frames sent and the frames received. A plugin's own `experimental.generate`
  * call belongs to no session, so it belongs to no run and is not kept. The lead's calls before it
- * writes the protocol are held in memory, a few per session, and kept once the session has a run.
+ * writes the protocol, and the session's title call, are held in memory, a few per session, and kept once the session
+ * has a run.
  */
 export const Capture = Plugin.define({
   id: "opencode.research.capture",
@@ -59,6 +60,11 @@ export const Capture = Plugin.define({
     // The lead's calls before it writes the protocol, such as scoping the question, belong to no run yet. They are held
     // here, a few per session, and committed to the run once the session has one.
     const early = new Map<Session.ID, Done[]>()
+
+    // The session's title is asked of the model, under the title agent, while the lead is still scoping: it is the run's
+    // call too, and its tokens are in the session's usage.
+    const held = (event: { readonly agent: string; readonly kind: string }) =>
+      event.agent === LEAD || event.kind === "title"
 
     const runOf = (sessionID: Session.ID) => {
       const store = record.get({ create: false })
@@ -129,8 +135,8 @@ export const Capture = Plugin.define({
     yield* ctx.session.hook("http.request", (event) =>
       Effect.gen(function* () {
         const run = yield* runOf(event.sessionID)
-        // Outside a run, only the lead's calls are held, in case it is about to write a protocol.
-        if (run === "none" && event.agent !== LEAD) return
+        // Outside a run, only the lead's calls and the session's title are held, in case it is about to write a protocol.
+        if (run === "none" && !held(event)) return
         const started = new Date().toISOString()
         // A copy of the body; the hook keeps the request object, so the original is sent as is.
         const body = new Uint8Array(yield* Effect.promise(() => event.request.clone().arrayBuffer()))
@@ -148,7 +154,7 @@ export const Capture = Plugin.define({
         const open = sockets.get(event.sessionID)
         if (open !== undefined && open.received.length === 0) return void open.sent.push(event.frame)
         const run = yield* runOf(event.sessionID)
-        if (run === "none" && event.agent !== LEAD) return
+        if (run === "none" && !held(event)) return
         sockets.set(event.sessionID, {
           run,
           started: new Date().toISOString(),
