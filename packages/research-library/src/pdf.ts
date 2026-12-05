@@ -182,7 +182,7 @@ function linesOf(items: readonly TextItem[], page: number): Line[] {
 /**
  * Puts a one-column page back into reading order when its content stream is not in it. Some word processors draw the
  * rest of a line, or a whole passage, after text that sits lower on the page, so the stream runs down the page, jumps
- * back up and runs down again. A page is only touched when it shows such a jump (a line more than a line's height
+ * back up and runs down again. A page is only touched when it shows such a jump (a line a line's height or more
  * above the one before it, in the same column) and no two long lines sit side by side; then its lines are read top to
  * bottom, and left to right within a row. A page in two or more columns is left in stream order.
  */
@@ -194,7 +194,7 @@ function ordered(lines: Line[]): Line[] {
       before !== undefined &&
       line.text.length > 15 &&
       before.text.length > 15 &&
-      line.box[1] > before.box[1] + Math.max(line.size, before.size) &&
+      line.box[1] >= before.box[1] + Math.max(line.size, before.size) &&
       shared(line, before) > 0
     )
   })

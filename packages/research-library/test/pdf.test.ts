@@ -269,6 +269,20 @@ describe("reading order and words across lines", () => {
     )
   })
 
+  test("reorders a one-column page whose stream jumps back up by exactly one line's height", async () => {
+    const one = await text([
+      [
+        body(700, "The first line of this page is drawn first in the stream,"),
+        body(678, "and the third line is drawn second, ahead of the line above"),
+        body(689, "then the second line comes third in the content stream order,"),
+        body(667, "it, so the jump back up the page is exactly eleven points."),
+      ],
+    ])
+    expect(one.join(" ")).toBe(
+      "The first line of this page is drawn first in the stream, then the second line comes third in the content stream order, and the third line is drawn second, ahead of the line above it, so the jump back up the page is exactly eleven points.",
+    )
+  })
+
   test("keeps a line-end hyphen in a document that does not break words, and counts twenty-two as hyphenated", async () => {
     const lines = (page: number) => filler(page, 690, 38)
     const kept = await text([
