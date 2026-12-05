@@ -1,3 +1,4 @@
+/// <reference path="./pdfjs-worker.d.ts" />
 export * as Pdf from "./pdf.js"
 
 import type { Block, Placed } from "./extract.js"
@@ -8,7 +9,7 @@ import type { Block, Placed } from "./extract.js"
  */
 export const ID = "research-pdf"
 export const PDFJS = "6.4.299"
-export const VERSION = `1+pdfjs-${PDFJS}`
+export const VERSION = `3+pdfjs-${PDFJS}`
 
 export interface Extracted {
   readonly blocks: Block[]
@@ -26,6 +27,13 @@ interface Line {
   box: Box
 }
 
+/** A page's lines, and its height and bottom edge in the units of the lines' boxes (the bottom need not be y = 0). */
+interface Page {
+  readonly lines: Line[]
+  readonly height: number
+  readonly bottom: number
+}
+
 interface TextItem {
   readonly str: string
   readonly transform: readonly number[]
@@ -39,20 +47,27 @@ interface TextItem {
  * without a text layer (a scan) yields no blocks; OCR is not done here.
  *
  * GUESS: reading order is the content stream's order, which is right for most born-digital papers (LaTeX, Word) and
- * wrong for some two-column layouts and for tables.
+ * wrong for some two-column layouts and for tables. A one-column page whose stream jumps back up the page is the
+ * exception: it is read top to bottom (see `ordered`).
  */
 export async function blocks(bytes: Uint8Array): Promise<Extracted> {
-  const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs")
+  const { getDocument, OPS } = await import("pdfjs-dist/legacy/build/pdf.mjs")
+  // pdf.js runs its worker in-process ("fake worker") by importing `./pdf.worker.mjs` next to itself, which is not
+  // there once the CLI is bundled. Handing it the worker module first works bundled and unbundled alike.
+  globalThis.pdfjsWorker ??= await import("pdfjs-dist/legacy/build/pdf.worker.mjs")
   // pdf.js takes ownership of the buffer it is given, so it reads a copy.
   const task = getDocument({ data: bytes.slice(), disableFontFace: true, useSystemFonts: false, verbosity: 0 })
   try {
     const document = await task.promise
-    const pages: { lines: Line[]; height: number }[] = []
+    const pages: Page[] = []
     for (let number = 1; number <= document.numPages; number++) {
       const page = await document.getPage(number)
       const content = await page.getTextContent()
+      const raw = content.items as TextItem[]
+      // A page without text (a scan with no OCR layer) skips the operator list, which would decode its images.
+      const items = raw.some((item) => item.str.trim() !== "") ? respace(raw, await spacesOf(page, OPS)) : raw
       const [, y0, , y1] = page.view
-      pages.push({ lines: linesOf(content.items as TextItem[], number), height: Math.abs(y1 - y0) || 792 })
+      pages.push({ lines: ordered(linesOf(items, number)), height: Math.abs(y1 - y0) || 792, bottom: Math.min(y0, y1) })
       page.cleanup()
     }
     const kept = dropRunning(pages)
@@ -64,6 +79,62 @@ export async function blocks(bytes: Uint8Array): Promise<Extracted> {
   } finally {
     await task.destroy()
   }
+}
+
+/**
+ * The page's characters in content-stream order with the spaces the PDF itself draws, read from the operator list,
+ * which keeps space glyphs that the text content drops. Some OCR layers (JSTOR's, for one) end every word with a space
+ * glyph and then place the next word a little left of where that space ends; pdf.js reads the overlap as kerning and
+ * drops the space, so `of these problems` comes out `of theseproblems`. Only spaces the PDF draws are put back.
+ */
+async function spacesOf(
+  page: { getOperatorList(): Promise<{ fnArray: number[]; argsArray: unknown[][] }> },
+  OPS: Record<string, number>,
+) {
+  const list = await page.getOperatorList()
+  let text = ""
+  for (let index = 0; index < list.fnArray.length; index++) {
+    if (list.fnArray[index] !== OPS.showText) continue
+    for (const glyph of (list.argsArray[index]?.[0] ?? []) as unknown[]) {
+      if (glyph === null || typeof glyph !== "object") continue
+      const { unicode, isSpace } = glyph as { unicode?: string; isSpace?: boolean }
+      text += isSpace || /^\s+$/.test(unicode ?? "") ? " " : (unicode ?? "")
+    }
+  }
+  // Text content applies compatibility normalization (ligatures); match it.
+  return text.normalize("NFKC")
+}
+
+/**
+ * Puts back the spaces the text content lost, by walking its characters alongside the operator list's. Both come from
+ * the same content stream in the same order, so a space between two characters in the operator list belongs between
+ * them in the item too. If the two stop agreeing, the page is left as pdf.js read it.
+ */
+function respace(items: readonly TextItem[], drawn: string): TextItem[] {
+  const glyphs = [...drawn]
+  let at = 0
+  const out: TextItem[] = []
+  for (const item of items) {
+    let str = ""
+    for (const char of item.str) {
+      if (/\s/.test(char)) {
+        str += char
+        continue
+      }
+      let spaced = false
+      while (at < glyphs.length && glyphs[at] !== char) {
+        if (!/\s/.test(glyphs[at]!)) return [...items]
+        spaced = true
+        at++
+      }
+      if (at >= glyphs.length) return [...items]
+      if (spaced && !str.endsWith(" ")) str += " "
+      str += char
+      at++
+    }
+    out.push({ ...item, str })
+  }
+  return out
 }
 
 /** Items that share a baseline join into a line; a gap wider than a fifth of the font size becomes a space. */
@@ -110,33 +181,227 @@ function linesOf(items: readonly TextItem[], page: number): Line[] {
 }
 
 /**
- * Drops bare page numbers in the top or bottom tenth of a page, and lines that repeat in those margins on at least
- * three pages and half of all pages (running heads), counting digits as alike.
- *
- * GUESS: the margin and repeat thresholds are tuned on nothing yet; a short heading that repeats in the margin of
- * every page would be dropped too.
+ * Puts a one-column page back into reading order when its content stream is not in it. Some word processors draw the
+ * rest of a line, or a whole passage, after text that sits lower on the page, so the stream runs down the page, jumps
+ * back up and runs down again. A page is only touched when it shows such a jump (a line a line's height or more
+ * above the one before it, in the same column) and no two long lines sit side by side; then its lines are read top to
+ * bottom, and left to right within a row. A page in two or more columns is left in stream order.
  */
-function dropRunning(pages: readonly { lines: Line[]; height: number }[]) {
-  const inMargin = (line: Line, height: number) => line.box[1] < height * 0.1 || line.box[1] > height * 0.9
-  const shape = (text: string) => text.toLowerCase().replace(/\d+/g, "#")
-  const seen = new Map<string, Set<number>>()
+function ordered(lines: Line[]): Line[] {
+  const shared = (a: Line, b: Line) => Math.min(a.box[2], b.box[2]) - Math.max(a.box[0], b.box[0])
+  const jumps = lines.some((line, index) => {
+    const before = lines[index - 1]
+    return (
+      before !== undefined &&
+      line.text.length > 15 &&
+      before.text.length > 15 &&
+      line.box[1] >= before.box[1] + Math.max(line.size, before.size) &&
+      shared(line, before) > 0
+    )
+  })
+  if (!jumps) return lines
+  const long = lines.filter((line) => line.text.length >= 30)
+  if (long.length < 2) return lines
+  // One column: no two long lines sit side by side.
+  if (long.some((line) => long.some((other) => shared(line, other) <= 0))) return lines
+  const rows: Line[][] = []
+  for (const line of lines.toSorted((a, b) => b.box[1] - a.box[1])) {
+    const row = rows.at(-1)
+    if (row !== undefined && row[0]!.box[1] - line.box[1] < Math.min(row[0]!.size, line.size) * 0.4) row.push(line)
+    else rows.push([line])
+  }
+  return rows.flatMap((row) => row.toSorted((a, b) => a.box[0] - b.box[0]))
+}
+
+/**
+ * Drops page furniture: bare page numbers, running heads and feet, and labels printed in the same place page after
+ * page. Three tests, any of which drops a line:
+ *
+ * - A line is at an edge when it is in the top eighth (12%) of its page, or in the bottom eighth and among the page's
+ *   three lowest lines, so footnotes in the bottom margin are not candidates. An edge line is a running head when its
+ *   first two words of four or more letters (or, lacking any, its letters) recur at an edge of at least three pages and
+ *   a quarter of all pages. Keying on long words ignores page numbers, volume numbers and OCR misreadings of them
+ *   (`XXI1`, `4II`), and a quarter rather than a half catches journals that alternate a left head and a right head.
+ * - A line at the top edge is also a running head when its letters nearly match a top line at the same height on two
+ *   or more of the dozen pages around it. That catches heads an OCR layer spells differently on every page (`SLA VE LABOR`,
+ *   `SOMEF RECENT AD VA.NCES`), and heads that run for one section of a long document only.
+ * - A line at the top edge that carries the page's number, counting up with the numbers on the pages around it, is a
+ *   running head whatever its words.
+ * - Anywhere on the page, a short line printed with the same text at the same spot on at least three pages and a
+ *   quarter of all pages is a label (a section name in the margin, a watermark), not prose.
+ *
+ * GUESS: a short heading that repeats at the top of a quarter of the pages would be dropped too, as would a table
+ * caption that repeats, nearly letter for letter, at the same height on three neighbouring pages.
+ */
+function dropRunning(pages: readonly Page[]) {
+  const edges = new Map<Line, "top" | "bottom">()
+  for (const page of pages) {
+    for (const line of page.lines) if (line.box[1] - page.bottom > page.height * 0.88) edges.set(line, "top")
+    const lowest = page.lines.toSorted((a, b) => a.box[1] - b.box[1]).slice(0, 3)
+    for (const line of lowest) if (line.box[1] - page.bottom < page.height * 0.12) edges.set(line, "bottom")
+  }
+  const shape = (text: string) => {
+    const words = text.toLowerCase().match(/\p{L}{4,}/gu) ?? []
+    return words.length > 0 ? words.slice(0, 2).join(" ") : text.toLowerCase().replace(/[^\p{L}]+/gu, "") || "#"
+  }
+  const seen = new Map<string, Line[]>()
+  for (const line of edges.keys()) seen.set(shape(line.text), [...(seen.get(shape(line.text)) ?? []), line])
+  const enough = (on: number) => pages.length >= 3 && on >= 3 && on >= pages.length / 4
+  const tall = (line: Line) => pages[line.page - 1]?.height ?? 792
+  // Counted at the line's own height only: a paragraph's first line can open with the running head's words
+  // (`Philosophical practice stands out`), but it sits a line or more below the head.
+  // At the foot, a page's last footnote sits at the same height on every page, and short notes repeat their words
+  // (`24 Agamben, Homo Sacer, 71`). A running foot differs from one page to the next in its page number at most, so
+  // there the lines must also agree in every number but one, and that one must count up with the pages; and it takes
+  // two pages in five, not one in four.
+  const numbers = (text: string) => text.match(/\d+/g) ?? []
+  const counts = (line: Line, other: Line) => {
+    const mine = numbers(line.text)
+    const theirs = numbers(other.text)
+    if (mine.length !== theirs.length) return false
+    const differ = mine.flatMap((number, at) => (number === theirs[at] ? [] : [Number(theirs[at]) - Number(number)]))
+    return differ.length === 0 || (differ.length === 1 && differ[0] === other.page - line.page)
+  }
+  const running = (line: Line) => {
+    const foot = edges.get(line) === "bottom"
+    const on = new Set(
+      (seen.get(shape(line.text)) ?? [])
+        .filter((other) => Math.abs(other.box[1] - line.box[1]) <= tall(line) * 0.02)
+        .filter((other) => !foot || counts(line, other))
+        .map((other) => other.page),
+    ).size
+    return enough(on) && (!foot || on >= pages.length * 0.4)
+  }
+
+  // A top line that carries its page's number, counting up with the pages around it, is a running head whatever its
+  // words: `32 THE BUREAU`, `APPENDIXES. 33`, `36 THE BUREAU`.
+  const numbered = new Map<number, { line: Line; numbers: number[] }[]>()
+  for (const [line, side] of edges) {
+    if (side !== "top" || line.text.length > 80) continue
+    const numbers = [/^(\d{1,4})\b/.exec(line.text)?.[1], /\b(\d{1,4})$/.exec(line.text)?.[1]].flatMap((found) =>
+      found === undefined ? [] : [Number(found)],
+    )
+    if (numbers.length > 0) numbered.set(line.page, [...(numbered.get(line.page) ?? []), { line, numbers }])
+  }
+  const paged = (line: Line) => {
+    const mine = numbered.get(line.page)?.find((head) => head.line === line)
+    if (mine === undefined) return false
+    return mine.numbers.some((number) => {
+      let on = 0
+      for (let other = line.page - NEIGHBOURS; other <= line.page + NEIGHBOURS; other++) {
+        if (other === line.page) continue
+        const fits = numbered
+          .get(other)
+          ?.some((head) => head.numbers.some((theirs) => theirs - number === other - line.page))
+        if (fits) on += 1
+      }
+      return on >= 2
+    })
+  }
+
+  // Edge lines by page, as letters only, for the neighbouring-page test.
+  const letters = (text: string) => text.toLowerCase().replace(/[^\p{L}]+/gu, "")
+  const heads = new Map<number, { line: Line; side: "top" | "bottom"; key: string }[]>()
+  for (const [line, side] of edges) {
+    const key = letters(line.text)
+    if (key.length < 6 || key.length > 100) continue
+    heads.set(line.page, [...(heads.get(line.page) ?? []), { line, side, key }])
+  }
+  const echoed = (line: Line) => {
+    const mine = heads.get(line.page)?.find((head) => head.line === line)
+    // Only at the top: the last line of a page's footnotes sits at the same height on every page too, and short
+    // notes repeat (`Ibid., 34.`).
+    if (mine === undefined || mine.side !== "top") return false
+    const near = tall(line) * 0.03
+    let on = 0
+    for (let other = line.page - NEIGHBOURS; other <= line.page + NEIGHBOURS; other++) {
+      if (other === line.page) continue
+      const match = heads
+        .get(other)
+        ?.some(
+          (head) =>
+            head.side === mine.side && Math.abs(head.line.box[1] - line.box[1]) <= near && alike(head.key, mine.key),
+        )
+      if (match) on += 1
+      if (on >= 2) return true
+      // A short article shows each of its alternating heads only twice: the very same words at the very same place
+      // on one other page are enough.
+      const twin = heads.get(other)?.some(
+        (head) =>
+          head.side === mine.side &&
+          head.key === mine.key &&
+          // The very same words: letters alone would let `Research Question 1` stand for `Research Question 2`.
+          head.line.text.replace(/\s+/g, " ").toLowerCase() === line.text.replace(/\s+/g, " ").toLowerCase() &&
+          mine.key.length >= 12 &&
+          Math.abs(head.line.box[1] - line.box[1]) <= 1 &&
+          Math.abs(head.line.box[0] - line.box[0]) <= 1 &&
+          Math.abs(head.line.box[2] - line.box[2]) <= 1,
+      )
+      if (twin) return true
+    }
+    return false
+  }
+
+  // The same short text at the same spot, anywhere on the page.
+  const spot = (line: Line) => `${Math.round(line.box[0] / 4)}:${Math.round(line.box[1] / 4)}:${line.text}`
+  const placed = new Map<string, Set<number>>()
   for (const page of pages)
     for (const line of page.lines)
-      if (inMargin(line, page.height))
-        seen.set(shape(line.text), (seen.get(shape(line.text)) ?? new Set()).add(line.page))
-  const running = (text: string) => {
-    const on = seen.get(shape(text))?.size ?? 0
-    return pages.length >= 3 && on >= 3 && on >= pages.length / 2
+      if (line.text.length <= 80) placed.set(spot(line), (placed.get(spot(line)) ?? new Set()).add(line.page))
+  const label = (line: Line) => line.text.length <= 80 && enough(placed.get(spot(line))?.size ?? 0)
+
+  const furniture = new Set<Line>()
+  for (const page of pages)
+    for (const line of page.lines)
+      if (
+        (edges.has(line) &&
+          (/^(?:page\s+)?[0-9ivxlc]+$/i.test(line.text) || running(line) || echoed(line) || paged(line))) ||
+        label(line)
+      )
+        furniture.add(line)
+  // A line at the foot with kept text right above it is the last line of that text (a footnote), not a running foot,
+  // which stands apart. Read top to bottom, so the lines of a running foot of several lines are judged in turn.
+  for (const page of pages)
+    for (const line of page.lines.toSorted((a, b) => b.box[1] - a.box[1])) {
+      if (!furniture.has(line) || edges.get(line) !== "bottom" || label(line) || /^[0-9ivxlc]+$/i.test(line.text))
+        continue
+      const above = page.lines.some(
+        (other) =>
+          !furniture.has(other) &&
+          other.box[1] > line.box[1] &&
+          other.box[1] - line.box[1] <= Math.max(line.size, other.size) * 1.6 &&
+          other.box[0] < line.box[2] &&
+          line.box[0] < other.box[2],
+      )
+      if (above) furniture.delete(line)
+    }
+  const lines = pages.flatMap((page) => page.lines.filter((line) => !furniture.has(line)))
+  return { lines, dropped: furniture.size }
+}
+
+/** How many pages either side a running head is looked for. */
+const NEIGHBOURS = 6
+
+/** Whether two strings of letters are the same but for a few characters: at most three in ten differ. */
+function alike(a: string, b: string) {
+  const longer = Math.max(a.length, b.length)
+  const allowed = Math.floor(longer * 0.3)
+  if (Math.abs(a.length - b.length) > allowed) return false
+  if (a === b) return true
+  // Edit distance, one row at a time.
+  let row = Array.from({ length: b.length + 1 }, (_, index) => index)
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i]
+    let least = i
+    for (let j = 1; j <= b.length; j++) {
+      const cost = Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1))
+      next.push(cost)
+      if (cost < least) least = cost
+    }
+    if (least > allowed) return false
+    row = next
   }
-  let dropped = 0
-  const lines = pages.flatMap((page) =>
-    page.lines.filter((line) => {
-      const drop = inMargin(line, page.height) && (/^(?:page\s+)?[0-9ivxlc]+$/i.test(line.text) || running(line.text))
-      if (drop) dropped += 1
-      return !drop
-    }),
-  )
-  return { lines, dropped }
+  return row[b.length]! <= allowed
 }
 
 const NAMED_SECTION =
@@ -150,13 +415,17 @@ const REFERENCE_START = /^(?:\[\d+\]|\d+\.\s)/
  * section of a paper. A paragraph ends at a wide vertical gap, or after a short line that ends a sentence. Inside a
  * reference list, a line that starts `[n]` or `n.` starts a new entry.
  *
+ * Footnotes are set aside and come out as their own blocks after the paragraph that was open when they were met, so a
+ * sentence that runs onto the next page reads straight on instead of having that page's notes in its middle.
+ *
  * GUESS: a word hyphenated across a line break is joined without its hyphen when the next line starts in lower case,
- * so `compu-` + `tation` reads `computation`; a hyphenated compound split at its hyphen (`well-` + `known`) loses the
- * hyphen too. The quote is then of the joined word, not of the glyphs as printed.
+ * unless the document writes the hyphenated form elsewhere (`counter-history`), or both halves are words the document
+ * uses and the joined form is not (`five-year`). Before a capital or a digit the hyphen is kept (`post-Marxist`,
+ * `1977-1978`). The quote is then of the word as the document spells it, not of the glyphs as printed.
  */
 function group(lines: readonly Line[]): Block[] {
   if (lines.length === 0) return []
-  const body = median(lines.flatMap((line) => Array<number>(Math.min(line.text.length, 200)).fill(line.size)))
+  const body = bodySize(lines)
   const leading = median(
     lines.flatMap((line, index) => {
       const next = lines[index + 1]
@@ -165,33 +434,44 @@ function group(lines: readonly Line[]): Block[] {
       return gap > 0 ? [gap] : []
     }),
   )
+  const notes = footnotes(lines, body, leading)
+  const words = vocabulary(lines)
 
   const blocks: Block[] = []
-  let text = ""
-  let layout: Placed[] = []
+  const paragraph = builder(words)
+  const note = builder(words)
+  let deferred: Line[] = []
   let references = false
-  const flush = () => {
-    if (text !== "") blocks.push({ kind: "paragraph", text, layout })
-    text = ""
-    layout = []
-  }
-  const append = (line: Line) => {
-    if (text === "") {
-      text = line.text
-      layout = [{ start: 0, end: line.text.length, page: line.page, box: line.box }]
-      return
+  const flush = (last = false) => {
+    const done = paragraph.take()
+    if (done !== undefined) blocks.push({ kind: "paragraph", ...done })
+    // At the end, a note still held open from an earlier flush comes out too.
+    if (deferred.length === 0 && !last) return
+    // Hold the notes while the text before them is mid-sentence (a quotation set off on the next page, say).
+    if (!last && done !== undefined && !SENTENCE_END.test(done.text)) return
+    for (const line of deferred) {
+      if (FOOTNOTE_START.test(line.text)) {
+        const finished = note.take()
+        if (finished !== undefined) blocks.push({ kind: "paragraph", ...finished })
+      }
+      note.append(line)
     }
-    const hyphenated = /\p{L}-$/u.test(text) && /^\p{Ll}/u.test(line.text)
-    if (hyphenated) text = text.slice(0, -1)
-    else text += " "
-    const start = text.length
-    text += line.text
-    layout.push({ start, end: text.length, page: line.page, box: line.box })
+    deferred = []
+    // A note that stops mid-sentence at the foot of its page goes on at the foot of the next: keep it open for that.
+    if (!last && !SENTENCE_END.test(note.text())) return
+    const finished = note.take()
+    if (finished !== undefined) blocks.push({ kind: "paragraph", ...finished })
   }
 
   let previous: Line | undefined
   let before: Line | undefined
   for (const line of lines) {
+    // A footnote call drawn after its line lands on a line of its own (`38`, `39 40`); it would split the sentence.
+    if (line.size < body * 0.8 && /^[\d\s,*†‡]+$/.test(line.text)) continue
+    if (notes.has(line)) {
+      deferred.push(line)
+      continue
+    }
     const large = line.size >= body * 1.15 && line.text.length <= 160
     const named = NAMED_SECTION.exec(line.text)
     const numbered = line.size >= body - 0.5 && NUMBERED_HEADING.test(line.text) && !references
@@ -208,12 +488,10 @@ function group(lines: readonly Line[]): Block[] {
         depth === undefined
       ) {
         blocks.pop()
-        text = last.text
-        layout = [...(last.layout ?? [])]
-        append(line)
-        blocks.push({ kind: "heading", text, layout, level: last.level })
-        text = ""
-        layout = []
+        const heading = builder(words)
+        heading.restore(last.text, [...(last.layout ?? [])])
+        heading.append(line)
+        blocks.push({ kind: "heading", ...heading.take()!, level: last.level })
       } else {
         blocks.push({
           kind: "heading",
@@ -227,13 +505,261 @@ function group(lines: readonly Line[]): Block[] {
       previous = line
       continue
     }
-    if (previous !== undefined && text !== "" && breaks(before, previous, line, { leading, body, references })) flush()
-    append(line)
+    if (previous !== undefined && !paragraph.empty() && breaks(before, previous, line, { leading, body, references }))
+      flush()
+    paragraph.append(line)
     before = previous
     previous = line
   }
-  flush()
+  flush(true)
   return blocks
+}
+
+const SENTENCE_END = /[.!?]["'”’)\]]*\d*$/
+
+/**
+ * The body text's font size: the largest size that carries at least a quarter of the characters. In a paper heavy with
+ * notes, the notes' smaller size can carry more characters than the body's, so the plain median would be the notes'.
+ */
+function bodySize(lines: readonly Line[]) {
+  const chars = new Map<number, number>()
+  let total = 0
+  for (const line of lines) {
+    const size = Math.round(line.size * 2) / 2
+    chars.set(size, (chars.get(size) ?? 0) + line.text.length)
+    total += line.text.length
+  }
+  const common = [...chars].filter(([, count]) => count >= total / 4).map(([size]) => size)
+  if (common.length === 0)
+    return median(lines.flatMap((line) => Array<number>(Math.min(line.text.length, 200)).fill(line.size)))
+  const size = Math.max(...common)
+  // The representative size of that bucket, so lines compare against what pdf.js measured, not the rounded value.
+  return median(lines.filter((line) => Math.round(line.size * 2) / 2 === size).map((line) => line.size))
+}
+
+/** A footnote starts with its number (or a mark), possibly run into the first word: `12 Ibid.`, `12Ibid.`, `* See`. */
+const FOOTNOTE_START = /^(?:\d{1,3}|[*†‡§¹²³⁴⁵⁶⁷⁸⁹⁰]+)(?=[\s\p{L}("“‘'])/u
+/**
+ * The same, allowing the marks OCR makes of a superscript number or sign (`I`, `l`, `'`, `°`), and a lettered note
+ * (`a Journal of`), each before a capital or an opening quote.
+ */
+const OCR_FOOTNOTE_START =
+  /^(?:\d{1,3}|[*†‡§¹²³⁴⁵⁶⁷⁸⁹⁰]+|[Il'’°]\s?(?=["“‘\s]*\p{Lu})|[a-e]\s(?=\p{Lu}))(?=[\s\p{L}("“‘'])/u
+
+/**
+ * The lines that are footnotes. On each page, the candidates are the lines set smaller than the body that sit below
+ * the lowest line of body text in their column. In each column they are taken from the first that starts like a note;
+ * small lines above that one are a block quote that ends the page, and stay body text. The one exception is when the
+ * last note of the page before stops mid-sentence: then those lines are the rest of that note and are taken too, so a
+ * note that runs over the page break stays out of the body on both pages.
+ *
+ * Small lines directly above the first note, at the notes' own spacing, are taken as the end of the last page's note
+ * as well, which covers a note that ends its page on a full stop and still goes on.
+ *
+ * GUESS: notes are smaller than the body by more than half a point and come below all body text; endnotes, and notes
+ * set at body size, are read as body text. A note that goes on overleaf after a full stop, with no new note under
+ * it, is read as body text there.
+ */
+function footnotes(lines: readonly Line[], body: number, leading: number) {
+  const notes = new Set<Line>()
+  const byPage = new Map<number, Line[]>()
+  for (const line of lines) byPage.set(line.page, [...(byPage.get(line.page) ?? []), line])
+  const overlaps = (a: Line, b: Line) => a.box[0] < b.box[2] && b.box[0] < a.box[2]
+  // The page whose last note stopped mid-sentence, if the page just read had one.
+  let open: number | undefined
+  // The last page that had notes.
+  let before: number | undefined
+  for (const [number, page] of [...byPage].toSorted((a, b) => a[0] - b[0])) {
+    const continued = open === number - 1
+    open = undefined
+    // An OCR layer's type sizes drift from page to page; a page with nothing at the document's body size is measured
+    // against its own.
+    const sized = (size: number) => page.filter((line) => Math.abs(line.size - size) <= 0.5 && line.text.length >= 20)
+    const local = sized(body).length > 0 ? body : bodySize(page)
+    const text = sized(local)
+    if (text.length === 0) continue
+    // Below every line of body text in its own column: in two columns, notes sit under one column only.
+    const zone = page
+      .filter(
+        (line) =>
+          line.size < local - 0.5 && !text.some((other) => other.box[1] < line.box[1] - 1 && overlaps(other, line)),
+      )
+      .filter((line) => text.some((other) => other.box[1] > line.box[1] && overlaps(other, line)))
+      .toSorted((a, b) => b.box[1] - a.box[1] || a.box[0] - b.box[0])
+    // Candidates that overlap sideways share a column. A short line (the last of a note, a stray footnote call) must
+    // not split the lines under it into a column of their own, so a line joins every column it overlaps.
+    let columns: Line[][] = []
+    for (const line of zone) {
+      const joins = columns.filter((lines) => lines.some((other) => overlaps(other, line)))
+      columns = [...columns.filter((lines) => !joins.includes(lines)), [...joins.flat(), line]]
+    }
+    for (const column of columns) column.sort((a, b) => b.box[1] - a.box[1] || a.box[0] - b.box[0])
+    columns.sort((a, b) => Math.min(...a.map((line) => line.box[0])) - Math.min(...b.map((line) => line.box[0])))
+    let last: Line | undefined
+    for (const [index, column] of columns.entries()) {
+      // A note's first line can measure as body size (OCR type sizes are rough). The line right above the candidates,
+      // spaced like them and tighter than body text, and starting like a note, is that first line.
+      const top = column[0]!
+      const pitch = column.length > 1 ? top.box[1] - column[1]!.box[1] : 0
+      const above = page
+        .filter((line) => !zone.includes(line) && line.box[1] > top.box[1] && overlaps(line, top))
+        .toSorted((a, b) => a.box[1] - b.box[1])[0]
+      if (
+        above !== undefined &&
+        pitch > 0 &&
+        leading > 0 &&
+        above.box[1] - top.box[1] <= pitch * 1.25 &&
+        above.box[1] - top.box[1] < leading * 0.8 &&
+        OCR_FOOTNOTE_START.test(above.text)
+      )
+        column.unshift(above)
+      // The first note is the first line that starts like one. Further down than the top, that needs a second sign,
+      // or a quoted list's `705 in good standing` would pass: the line before ends a sentence, or a gap wider than
+      // the spacing of the lines after it sets it apart.
+      const first = column.findIndex((line, at) => {
+        if (!OCR_FOOTNOTE_START.test(line.text)) return false
+        const before = column[at - 1]
+        const after = column[at + 1]
+        if (before === undefined || SENTENCE_END.test(before.text)) return true
+        return after !== undefined && before.box[1] - line.box[1] > (line.box[1] - after.box[1]) * 1.3
+      })
+      // Small lines right above the first note, spaced like the notes with no gap between, are the end of a note
+      // from the page before; a block quote stands off from the notes by a gap. Where that note stopped
+      // mid-sentence, a column with no new note in it is its end too, from the last gap down.
+      let from = first
+      if (index === 0 && (continued || (first > 0 && before === number - 1))) {
+        const step = (at: number) => column[at - 1]!.box[1] - column[at]!.box[1]
+        const pitch = median(column.slice(1).map((_, at) => step(at + 1)))
+        if (first < 0) from = column.length - 1
+        else if (first > 0 && step(first) <= pitch * (continued ? 2.2 : 1.3)) from = first - 1
+        while (from > 0 && from !== first && pitch > 0 && step(from) <= pitch * 1.3) from -= 1
+        if (column.length === 1) from = first < 0 ? 0 : first
+      }
+      if (from < 0) continue
+      for (const line of column.slice(from)) {
+        notes.add(line)
+        last = line
+      }
+    }
+    if (last !== undefined) before = number
+    if (last !== undefined && !SENTENCE_END.test(last.text)) open = number
+  }
+  return notes
+}
+
+/**
+ * The words the document uses away from line ends, lower-cased, so a line-end hyphen can be resolved the way the
+ * document itself spells the word: `counter-history` if it writes that elsewhere, `computation` if it writes that.
+ *
+ * Also whether the document breaks words at line ends at all. Many are set without hyphenation (a word processor's
+ * default), and in those every line-end hyphen belongs to its word (`deep-seated`). Hyphenated text ends a line in a
+ * hyphen often (one line in eight to one in four in the papers measured), unhyphenated text rarely (under one in
+ * forty), so the document breaks words when at least one line in twenty ends in a hyphen before a lower-case letter.
+ * Below that it still does if more of those hyphens join into words it uses elsewhere than stand in compounds it
+ * uses elsewhere (an OCR layer that kept only a few of its line-end hyphens).
+ */
+function vocabulary(lines: readonly Line[]) {
+  const words = new Set<string>()
+  lines.forEach((line, index) => {
+    const found = line.text.toLowerCase().match(/[\p{L}\p{N}]+(?:[-\u2010][\p{L}\p{N}]+)*/gu) ?? []
+    const from = index > 0 && HYPHEN_END.test(lines[index - 1]!.text) ? 1 : 0
+    const to = HYPHEN_END.test(line.text) ? found.length - 1 : found.length
+    for (const word of found.slice(from, to)) {
+      words.add(word.replace(/\u2010/g, "-"))
+      for (const part of word.split(/[-\u2010]/)) words.add(part)
+    }
+  })
+  let ends = 0
+  let joined = 0
+  let compound = 0
+  lines.forEach((line, index) => {
+    const next = lines[index + 1]
+    if (next === undefined || !HYPHEN_END.test(line.text) || !/^\p{Ll}/u.test(next.text)) return
+    ends += 1
+    const [left, right] = halves(line.text, next.text)
+    if (words.has(left + right)) joined += 1
+    else if (words.has(`${left}-${right}`)) compound += 1
+  })
+  const hyphenates = ends * 20 >= lines.length || joined > compound
+  return { words, hyphenates }
+}
+
+type Vocabulary = ReturnType<typeof vocabulary>
+
+/** The word parts either side of a line-end hyphen, lower-cased. */
+function halves(text: string, next: string): [string, string] {
+  return [
+    (/([\p{L}\p{N}]+)[-\u2010\u00AD]$/u.exec(text)?.[1] ?? "").toLowerCase(),
+    (/^[\p{L}\p{N}]+/u.exec(next)?.[0] ?? "").toLowerCase(),
+  ]
+}
+
+const HYPHEN_END = /[\p{L}\p{N}][-\u2010\u00AD]$/u
+
+/** Joins lines into one block's text, resolving a hyphen at the end of a line. */
+function builder(words: Vocabulary) {
+  let text = ""
+  let layout: Placed[] = []
+  return {
+    empty: () => text === "",
+    text: () => text,
+    restore(from: string, placed: Placed[]) {
+      text = from
+      layout = placed
+    },
+    take() {
+      if (text === "") return undefined
+      const done = { text, layout }
+      text = ""
+      layout = []
+      return done
+    },
+    append(line: Line) {
+      if (text === "") {
+        text = line.text
+        layout = [{ start: 0, end: line.text.length, page: line.page, box: line.box }]
+        return
+      }
+      if (HYPHEN_END.test(text)) {
+        const join = joinAt(text, line.text, words)
+        if (join === "drop") {
+          text = text.slice(0, -1)
+          // The dropped hyphen was the last character of the line before; its placement ends one sooner.
+          const end = layout.at(-1)
+          if (end !== undefined && end.end > text.length) layout[layout.length - 1] = { ...end, end: text.length }
+        } else if (join === "space") text += " "
+        else if (text.endsWith("\u2010")) text = text.slice(0, -1) + "-"
+      } else text += " "
+      const start = text.length
+      text += line.text
+      layout.push({ start, end: text.length, page: line.page, box: line.box })
+    },
+  }
+}
+
+const TENS = /^(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)$/
+const UNITS =
+  /^(?:one|two|three|four|five|six|seven|eight|nine|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)$/
+
+/** How a line ending `left-` joins the next line: drop the hyphen, keep it with no space, or keep a space. */
+function joinAt(text: string, next: string, { words, hyphenates }: Vocabulary): "drop" | "keep" | "space" {
+  if (text.endsWith("\u00AD")) return "drop"
+  if (/^[\p{Lu}\p{N}]/u.test(next)) return "keep"
+  if (!/^\p{Ll}/u.test(next)) return "space"
+  const [left, right] = halves(text, next)
+  const joined = left + right
+  // A compound wrapped at its first hyphen (`state-` + `of-the-art`) is looked up whole.
+  const rest = (/^[\p{L}\p{N}]+(?:[-\u2010][\p{L}\p{N}]+)+/u.exec(next)?.[0] ?? "")
+    .toLowerCase()
+    .replace(/\u2010/g, "-")
+  if (rest !== "" && words.has(`${left}-${rest}`)) return "keep"
+  if (words.has(`${left}-${right}`) && !words.has(joined)) return "keep"
+  if (words.has(joined)) return "drop"
+  // A document that does not break words at line ends wrote this hyphen itself.
+  if (!hyphenates) return "keep"
+  if (TENS.test(left) && UNITS.test(right)) return "keep"
+  if (left.length >= 3 && right.length >= 3 && words.has(left) && words.has(right)) return "keep"
+  return "drop"
 }
 
 /**
@@ -247,6 +773,8 @@ function breaks(
   measure: { leading: number; body: number; references: boolean },
 ) {
   if (measure.references && REFERENCE_START.test(line.text)) return true
+  // A word broken across the lines continues the paragraph, whatever the gap or font.
+  if (HYPHEN_END.test(previous.text) && /^\p{Ll}/u.test(line.text)) return false
   if (Math.abs(line.size - previous.size) > 0.5) return true
   const column = (other: Line | undefined) =>
     other !== undefined && other.page === previous.page && Math.abs(other.box[0] - previous.box[0]) < measure.body * 2
