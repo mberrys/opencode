@@ -87,6 +87,21 @@ describe("reading order and words across lines", () => {
     expect(texts.join("\n")).not.toContain("Author: A Paper")
   })
 
+  test("keeps the hyphen of a compound wrapped at its first hyphen", async () => {
+    const read = await Pdf.blocks(
+      makePdf([
+        [
+          body(700, "A state-of-the-art method is used, then a compu-"),
+          body(686, "tation of the state-"),
+          body(672, "of-the-art record follows."),
+        ],
+      ]),
+    )
+    expect(read.blocks.map((block) => block.text).join(" ")).toBe(
+      "A state-of-the-art method is used, then a computation of the state-of-the-art record follows.",
+    )
+  })
+
   test("keeps a hyphen before a capital and in a compound the document hyphenates elsewhere", async () => {
     const read = await Pdf.blocks(
       makePdf([

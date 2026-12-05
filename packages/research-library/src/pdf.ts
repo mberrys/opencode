@@ -748,6 +748,11 @@ function joinAt(text: string, next: string, { words, hyphenates }: Vocabulary): 
   if (!/^\p{Ll}/u.test(next)) return "space"
   const [left, right] = halves(text, next)
   const joined = left + right
+  // A compound wrapped at its first hyphen (`state-` + `of-the-art`) is looked up whole.
+  const rest = (/^[\p{L}\p{N}]+(?:[-\u2010][\p{L}\p{N}]+)+/u.exec(next)?.[0] ?? "")
+    .toLowerCase()
+    .replace(/\u2010/g, "-")
+  if (rest !== "" && words.has(`${left}-${rest}`)) return "keep"
   if (words.has(`${left}-${right}`) && !words.has(joined)) return "keep"
   if (words.has(joined)) return "drop"
   // A document that does not break words at line ends wrote this hyphen itself.
