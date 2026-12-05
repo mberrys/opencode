@@ -137,19 +137,21 @@ export async function addMany(store: Store.Store, inputs: readonly Input[], give
       } finally {
         free()
       }
-    })()
+    })().then(
+      (draft) => ({ ok: true as const, draft }),
+      (error: unknown) => ({ ok: false as const, error }),
+    )
+    // Queued now, in input order, so a later input whose fetch finishes first still commits after this one.
     results.push(
-      acquired.then(
-        (draft) =>
-          serial(async () => {
-            const known = held(store, input)
-            if (known !== undefined)
-              return { ok: true as const, ...(await commitHeld(store, input, each, started, known)) }
-            if (draft === undefined) return { ok: true as const, ...(await add(store, input, each)) }
-            return { ok: true as const, ...(await commit(store, input, each, started, draft)) }
-          }).catch(fail),
-        (error: unknown) => serial(async () => fail(error)),
-      ),
+      serial(async () => {
+        const fetched = await acquired
+        if (!fetched.ok) return fail(fetched.error)
+        const draft = fetched.draft
+        const known = held(store, input)
+        if (known !== undefined) return { ok: true as const, ...(await commitHeld(store, input, each, started, known)) }
+        if (draft === undefined) return { ok: true as const, ...(await add(store, input, each)) }
+        return { ok: true as const, ...(await commit(store, input, each, started, draft)) }
+      }).catch(fail),
     )
   }
   return Promise.all(results)
