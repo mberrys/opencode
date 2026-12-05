@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { Receipt } from "@opencode/research-library"
+import { Receipt, Script } from "@opencode/research-library"
 import { Replay, Store } from "@opencode/research-store"
 import { Effect, Exit, Scope } from "effect"
 import fs from "node:fs"
@@ -104,9 +104,9 @@ describe("budget enforcement", () => {
       permission: {},
       session: { get: () => Effect.succeed({ parentID: undefined, tokens: none }), hook: () => Effect.void },
       tool: {
-        hook: (_name: string, callback: typeof before) =>
+        hook: (name: string, callback: typeof before) =>
           Effect.sync(() => {
-            before = callback
+            if (name === "execute.before") before = callback
           }),
         transform: () => Effect.void,
       },
@@ -408,6 +408,7 @@ describe("input-token budget", () => {
   /** A fake plugin context: sessions with usage, the tool hook and the tools it installs. */
   const harness = async (store: Store.Store, sessions: Map<string, { parentID?: string; tokens: unknown }>) => {
     let before: ((event: any) => Effect.Effect<void, unknown>) | undefined
+    let after: ((event: any) => Effect.Effect<void, unknown>) | undefined
     let prompt: ((event: any) => Effect.Effect<void, unknown>) | undefined
     const tools = new Map<string, any>()
     const ctx = {
@@ -424,9 +425,10 @@ describe("input-token budget", () => {
           }),
       },
       tool: {
-        hook: (_name: string, callback: typeof before) =>
+        hook: (name: string, callback: typeof before) =>
           Effect.sync(() => {
-            before = callback
+            if (name === "execute.before") before = callback
+            if (name === "execute.after") after = callback
           }),
         transform: (edit: (editor: any) => void) =>
           Effect.sync(() => edit({ namespace: () => {}, add: (tool: { name: string }) => tools.set(tool.name, tool) })),
@@ -448,6 +450,7 @@ describe("input-token budget", () => {
           ),
         ),
       prompt: (sessionID: string) => Effect.runPromise(prompt!({ sessionID })),
+      after: (event: unknown) => Effect.runPromise(after!(event)),
       execute: (name: string, input: unknown, sessionID = "session-lead") =>
         Effect.runPromise(tools.get(name).execute(input, context(sessionID)) as Effect.Effect<any, unknown>),
     }
@@ -560,5 +563,77 @@ describe("input-token budget", () => {
       output: 8,
     })
     expect(Evidence.usageBefore(store, fine.run)).toEqual({ input: 5, cacheRead: 6, cacheWrite: 7, output: 8 })
+  })
+
+  test("a Code Mode program run in a research run is kept as a script receipt that replays with no live call", async () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    const sessions = new Map<string, { parentID?: string; tokens: unknown }>([["session-lead", { tokens: none }]])
+    const run = await harness(store, sessions)
+    const started = (await run.execute("protocol", plan("fast"))).output as { run: string }
+    sessions.set("session-reader", { parentID: "session-lead", tokens: none })
+    sessions.set("session-solo", { tokens: none })
+    const script = {
+      code: `const read = await tools.library.read({ address: "ab12:1" }); return read.sentences.length + 1`,
+      started: new Date().toISOString(),
+      calls: [
+        {
+          index: 0,
+          kind: "tool",
+          tool: "library.read",
+          input: { address: "ab12:1" },
+          result: { status: "success", output: { sentences: [{ text: "One." }, { text: "Two." }] } },
+        },
+      ],
+      result: { ok: true, value: 3 },
+    }
+    const event = (sessionID: string, id: string) => ({
+      tool: "execute",
+      codemode: false,
+      sessionID,
+      agent: "reader",
+      messageID: "m",
+      id,
+      input: { code: script.code },
+      status: "completed",
+      result: { content: [] },
+      script,
+    })
+    await run.after(event("session-reader", "call-script"))
+    // Outside a research run nothing is kept, and a call with no program is not a script.
+    await run.after(event("session-solo", "call-solo"))
+    await run.after({ ...event("session-reader", "call-plain"), tool: "library_read", script: undefined })
+    const scripts = store
+      .graph()
+      .ofKind("receipt")
+      .map((entry) => entry.revision)
+      .filter((revision) => revision.kind === "receipt" && revision.body.step.kind === "script")
+    expect(scripts).toHaveLength(1)
+    expect(scripts[0].context).toMatchObject({ run: started.run, session: "session-reader", call: "call-script" })
+    const step = scripts[0].kind === "receipt" ? scripts[0].body.step : undefined
+    expect(step).toMatchObject({
+      kind: "script",
+      engine: Script.CODEMODE,
+      calls: [{ tool: "library.read", version: Tools.PROGRAM }],
+    })
+    const checked = await Evidence.check(store, started.run)
+    expect(checked.replay.entries.filter((entry) => entry.step === "script opencode.codemode")).toEqual([
+      expect.objectContaining({ status: "match" }),
+    ])
+  })
+
+  test("a subagent working in its lead's run cannot start another run", async () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    const sessions = new Map<string, { parentID?: string; tokens: unknown }>([["session-lead", { tokens: none }]])
+    const run = await harness(store, sessions)
+    await run.execute("protocol", plan("fast"))
+    sessions.set("session-critic", { parentID: "session-lead", tokens: none })
+    const head = store.head()
+    await expect(run.execute("protocol", plan("fast"), "session-critic")).rejects.toThrow("cannot start another")
+    expect(store.head()).toEqual(head)
+    // The lead may still start a second run of its own.
+    await run.execute("protocol", plan("fast"))
+    expect(store.head()).not.toEqual(head)
   })
 })

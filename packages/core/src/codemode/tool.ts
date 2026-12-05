@@ -10,6 +10,8 @@ import type {
   Metadata,
   Namespace as ToolNamespace,
   Result,
+  Script,
+  ScriptCall,
 } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import { CallID } from "@opencode/schema/tool"
@@ -144,6 +146,8 @@ export const create = (
   permission: Permission.Interface,
   /** With `full_codemode`, the session's services, which turn on the experimental `path` and `Bun` globals. */
   services?: Context.Context<Services>,
+  /** Receives each program's run, by the `execute` call's id, before the call settles: see `Script`. */
+  onScript?: (id: ToolContext["id"], script: Script) => void,
 ) => {
   return {
     name: "execute",
@@ -185,6 +189,8 @@ export const create = (
         // The files the program changes, shown under the call as it runs and when it ends in the foreground. A failed
         // or stopped one keeps them too, since they really changed.
         const diffs = CodeModeDiffs.make(record((items) => items))
+        const started = new Date().toISOString()
+        const script = onScript === undefined ? undefined : scriptLog()
         const result = yield* runtime(inventory)
           .execute(code, undefined, {
             extensions: runExtensions(services !== undefined),
@@ -218,7 +224,7 @@ export const create = (
                     yield* Ref.update(files, (items) => [...items, { index, files: outputFileParts }])
                   return resultValue(executed)
                 }),
-              hooks: progressHooks(record),
+              hooks: script === undefined ? progressHooks(record) : both(progressHooks(record), script.hooks),
             }),
             // A failed or interrupted call keeps its last progress, so send pending rows before it settles.
             Effect.onError(() =>
@@ -228,6 +234,14 @@ export const create = (
             Effect.provide(yield* executionServices(context, permission, services)),
             Effect.provideService(CodeModeDiffs.Service, diffs),
           )
+        if (script !== undefined)
+          onScript?.(context.id, {
+            code,
+            started,
+            calls: script.calls(),
+            // The error as the model is shown it, without the logs.
+            result: result.ok ? { ok: true, value: result.value } : { ok: false, error: errorText(result.error) },
+          })
         const toolCalls = yield* Ref.get(calls)
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
@@ -299,6 +313,70 @@ function progressHooks(record: (update: (items: Array<ExecuteCall>) => Array<Exe
     },
     "extension.after": settle,
   } satisfies CodeMode.Hooks
+}
+
+/**
+ * The calls a program makes, numbered in the order they start, with what each gave the program back. Tool hooks see
+ * every tool call, `search` included, with its decoded input and the output after its JSON round trip, which is what the
+ * program got. Extension calls are named only.
+ */
+function scriptLog() {
+  const entries: Array<ScriptCall> = []
+  const rows = new WeakMap<object, number>()
+  const hooks = {
+    "tool.before": (call) =>
+      Effect.sync(() => {
+        rows.set(call, entries.length)
+        entries.push({
+          index: entries.length,
+          kind: "tool",
+          tool: call.name,
+          input: call.input,
+          result: { status: "interrupted" },
+        })
+      }),
+    "tool.after": (call, result) =>
+      Effect.sync(() => {
+        const index = rows.get(call)
+        if (index === undefined) return
+        const entry = entries[index]
+        if (entry.kind !== "tool") return
+        entries[index] = {
+          ...entry,
+          result:
+            result.status === "success"
+              ? { status: "success", output: result.value }
+              : result.status === "failure"
+                ? { status: "failure", error: failureMessage(result.error) }
+                : { status: "interrupted" },
+        }
+      }),
+    "extension.before": (call) =>
+      Effect.sync(() => {
+        entries.push({ index: entries.length, kind: "extension", extension: `${call.extension}.${call.name}` })
+      }),
+  } satisfies CodeMode.Hooks
+  return { hooks, calls: () => [...entries] }
+}
+
+const failureMessage = (error: unknown) => {
+  const message = error instanceof globalThis.Error ? error.message : String(error)
+  return message === "" ? "failed" : message
+}
+
+/** Runs both sets of hooks, `first` before `second`. */
+function both(first: CodeMode.Hooks, second: CodeMode.Hooks): CodeMode.Hooks {
+  const keys = ["tool.before", "tool.after", "extension.before", "extension.after"] as const
+  return Object.fromEntries(
+    keys.map((key) => [
+      key,
+      (...args: [never, never]) =>
+        Effect.andThen(
+          (first[key] as ((...args: [never, never]) => Effect.Effect<void>) | undefined)?.(...args) ?? Effect.void,
+          (second[key] as ((...args: [never, never]) => Effect.Effect<void>) | undefined)?.(...args) ?? Effect.void,
+        ),
+    ]),
+  ) as CodeMode.Hooks
 }
 
 const isPinned = (registration: Info) => {
@@ -511,12 +589,12 @@ function displayInput(input: unknown): Record<string, typeof Schema.Json.Type> |
   return input as Record<string, typeof Schema.Json.Type>
 }
 
+function errorText(error: { readonly message: string; readonly suggestions?: ReadonlyArray<string> }) {
+  return [error.message, ...(error.suggestions ?? []).filter((hint) => !error.message.includes(hint))].join("\n").trim()
+}
+
 function formatResult(result: CodeMode.Result) {
-  const output = result.ok
-    ? formatValue(result.value)
-    : [result.error.message, ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint))]
-        .join("\n")
-        .trim()
+  const output = result.ok ? formatValue(result.value) : errorText(result.error)
   const warnings =
     result.ok && result.warnings && result.warnings.length > 0
       ? `Warnings:\n${result.warnings.map((item) => `- [${item.kind}] ${item.message}`).join("\n")}`

@@ -1,7 +1,7 @@
 export * as Evidence from "./evidence.js"
 
 import { Canonical, Fragment, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
-import { Compute, Receipt, Skill, Tree, Workspace } from "@opencode/research-library"
+import { Compute, Receipt, Script, Skill, Tree, Workspace } from "@opencode/research-library"
 import { Replay, type Store } from "@opencode/research-store"
 import { Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
@@ -533,16 +533,19 @@ export function status(graph: Graph.Graph, run: string, now = new Date(), usage?
   const claims = inRun.flatMap((revision) => (revision.kind === "claim" ? [revision] : []))
   // A claim the critic wrote is an objection, not an answer, and is not itself owed a critic's pass.
   const answers = claims.filter((item) => !byCritic(graph, item))
+  const evidenced = new Set(
+    claims.flatMap((item) => (evidenceOf(graph, ResearchRecord.refOf(item)).length > 0 ? [item.objectId] : [])),
+  )
+  // A sub-question is answered by a claim that cites evidence: a claim with none answers nothing.
   const answered = new Set(
-    answers.flatMap((item) => (item.body.addresses === "none" ? [] : [item.body.addresses.subquestion])),
+    answers.flatMap((item) =>
+      item.body.addresses === "none" || !evidenced.has(item.objectId) ? [] : [item.body.addresses.subquestion],
+    ),
   )
   const gaps = new Set(
     inRun.flatMap((revision) =>
       revision.kind === "judgment" && revision.body.type === "gap" ? [revision.body.subquestion] : [],
     ),
-  )
-  const evidenced = new Set(
-    claims.flatMap((item) => (evidenceOf(graph, ResearchRecord.refOf(item)).length > 0 ? [item.objectId] : [])),
   )
   const budget = spent(graph, run, protocol, now, usage)
   const unanswered = (protocol?.body.subquestions ?? []).flatMap((item) =>
@@ -572,8 +575,16 @@ export function status(graph: Graph.Graph, run: string, now = new Date(), usage?
       : [{ detail: `the claim "${item.body.text}" has no evidence`, close: "cite a fragment, or drop the claim" }],
   )
   const owed = [...unanswered, ...unchecked]
+  const asked = (protocol?.body.subquestions ?? []).map((item) => item.id)
+  const unfinished = budget.over ? new Set(unanswered.map((item) => item.subquestion)) : new Set<string>()
   return {
     protocol: protocol?.objectId,
+    account: {
+      asked,
+      answered: asked.filter((id) => answered.has(id)),
+      disclosed: asked.filter((id) => !answered.has(id) && (gaps.has(id) || unfinished.has(id))),
+      missing: asked.filter((id) => !answered.has(id) && !gaps.has(id) && !unfinished.has(id)),
+    },
     question: protocol?.body.question,
     claims: answers.length,
     gaps: gaps.size,
@@ -757,11 +768,20 @@ function placeOf(store: Store.Reader, graph: Graph.Graph, fragment: ResearchReco
  * Rechecks the record and replays the run's receipts. A replay error is a defect and is raised, not counted as an
  * unverifiable step.
  */
-export function check(store: Store.Store, run: string | undefined) {
-  return {
-    record: store.verify(),
-    replay: Replay.run(store, { script: Compute.replay, ...(run === undefined ? {} : { run }) }),
-  }
+/** The record's verification, and a replay of the run's receipts (of every receipt without a run). */
+export async function check(store: Store.Store, run: string | undefined) {
+  return { record: store.verify(), replay: await replay(store, run) }
+}
+
+/**
+ * Replays receipts: computations run again in their engine, and Code Mode scripts run again in their interpreter with
+ * every tool call answered from its log, so a script that called tools replays with no live call (C6).
+ */
+export function replay(store: Store.Reader, run: string | undefined) {
+  return Replay.runAsync(store, {
+    script: Replay.engines(Compute.replay, Script.replay),
+    ...(run === undefined ? {} : { run }),
+  })
 }
 
 /**
@@ -797,6 +817,11 @@ export function answer(
   const started = Receipt.now(call)
   if (input.sentences.length === 0) throw new Error("an answer has at least one sentence")
   const graph = store.graph()
+  // Answered plus disclosed equals asked: every sub-question has a claim that cites evidence, a recorded gap, or, once
+  // the budget is spent, a place in what the answer lists as unfinished. Until then there is no answer.
+  const account = status(graph, call.context.run, new Date(), usage).account
+  if (account.asked.length === 0) throw new Error("an answer belongs to a run with a protocol; write it first")
+  if (account.missing.length > 0) throw new Error(unaccounted(graph, call.context.run, account))
   const claims = input.sentences.map((sentence) =>
     sentence.claim === undefined ? undefined : head(graph, sentence.claim, "claim"),
   )
@@ -827,7 +852,7 @@ export function answer(
     store,
     call,
     started,
-    stored("research.answer", input, { ...result, budget: spentThen }),
+    stored("research.answer", input, { ...result, budget: spentThen, account }),
     [artifact],
   )
   return {
@@ -835,6 +860,29 @@ export function answer(
     receipt: written.receipt.objectId,
     markdown: render(store, input.sentences, claims, call.context.run, usage),
   }
+}
+
+/** Each sub-question in a run: asked, answered by an evidenced claim, disclosed as a gap or unfinished, or neither. */
+export type Account = ReturnType<typeof status>["account"]
+
+/** Why an answer is refused: the sub-questions with neither a claim nor a disclosure, and what to do about each. */
+export function unaccounted(graph: Graph.Graph, run: string, account: Account) {
+  const texts = new Map((protocolOf(graph, run)?.body.subquestions ?? []).map((item) => [item.id, item.text]))
+  return [
+    `${account.missing.length} of ${account.asked.length} sub-questions are neither answered nor disclosed, and answered plus disclosed must equal asked:`,
+    ...account.missing.map((id) => `- ${id}: ${texts.get(id) ?? id}`),
+    "Assess what the sources support for each: a claim that cites quotes, which may say the sources support it, support it only in part, disagree, or do not support it; or a gap that names the searches it rests on.",
+  ].join("\n")
+}
+
+/** A run's recorded gaps, newest per sub-question, as the answer discloses them. */
+function gapsOf(graph: Graph.Graph, run: string) {
+  return graph
+    .inRun(run)
+    .filter((entry) => graph.isHead(entry))
+    .flatMap((entry) =>
+      entry.revision.kind === "judgment" && entry.revision.body.type === "gap" ? [entry.revision.body] : [],
+    )
 }
 
 function render(
@@ -908,6 +956,12 @@ function render(
     return `${number}. ${citationOf(graph, ResearchRecord.refOf(source as ResearchRecord.Revision<"source">))}`
   })
   const owed = status(graph, run, new Date(), usage)
+  const subquestions = new Map((protocolOf(graph, run)?.body.subquestions ?? []).map((item) => [item.id, item.text]))
+  const gaps = gapsOf(graph, run).flatMap((gap) =>
+    gap.type === "gap"
+      ? [`- ${subquestions.get(gap.subquestion) ?? gap.subquestion}: ${gap.missing}. To close: ${gap.close}.`]
+      : [],
+  )
   const open = owed.open.map((item) => `- ${item.detail}. To close: ${item.close}.`)
   const unfinished = owed.unfinished.map((item) => `- ${item.detail}.`)
   return [
@@ -921,6 +975,7 @@ function render(
     "## References",
     "",
     ...references,
+    ...(gaps.length === 0 ? [] : ["", "## Gaps: what the sources could not answer", "", ...gaps]),
     ...(open.length === 0 ? [] : ["", "## Open", "", ...open]),
     ...(unfinished.length === 0 ? [] : ["", "## Not finished: the run's budget was spent", "", ...unfinished]),
     "",

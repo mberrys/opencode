@@ -648,6 +648,7 @@
       "name": "@opencode/research-library",
       "version": "2.3.0",
       "dependencies": {
+        "@opencode/codemode": "workspace:*",
         "@opencode/research-record": "workspace:*",
         "@opencode/research-store": "workspace:*",
         "effect": "catalog:",

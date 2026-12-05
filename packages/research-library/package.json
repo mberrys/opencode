@@ -15,6 +15,7 @@
     "typecheck:tsc": "tsc --noEmit"
   },
   "dependencies": {
+    "@opencode/codemode": "workspace:*",
     "@opencode/research-record": "workspace:*",
     "@opencode/research-store": "workspace:*",
     "effect": "catalog:",

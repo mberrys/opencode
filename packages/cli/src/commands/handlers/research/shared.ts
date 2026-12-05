@@ -1,5 +1,6 @@
 import { EOL } from "node:os"
 import path from "node:path"
+import type { Graph } from "@opencode/research-record"
 import { Store } from "@opencode/research-store"
 import { Effect, Option } from "effect"
 
@@ -41,3 +42,31 @@ export const openWriter = (directory: Option.Option<string>) =>
 
 export const print = (lines: readonly string[]) =>
   Effect.sync(() => process.stdout.write(lines.filter((line) => line !== "").join(EOL) + EOL))
+
+/**
+ * The runs started since `since`, each with whether it ended in an answer. The research plugin composes an answer only
+ * once answered plus disclosed equals asked, so a run with an answer balanced its sub-questions, and one without did not.
+ */
+export function runsSince(graph: Graph.Graph, since: Date) {
+  const tool = (name: string) =>
+    graph
+      .ofKind("receipt")
+      .map((entry) => entry.revision)
+      .filter(
+        (revision) =>
+          revision.kind === "receipt" &&
+          revision.body.step.kind === "tool" &&
+          revision.body.step.tool === name &&
+          revision.body.outcome.status === "ok" &&
+          revision.context !== "none",
+      )
+  const answered = new Set(
+    tool("research.answer").map((revision) => (revision.context === "none" ? "" : revision.context.run)),
+  )
+  return tool("research.protocol")
+    .filter((revision) => revision.kind === "receipt" && Date.parse(revision.body.at.started) >= since.getTime())
+    .map((revision) => {
+      const run = revision.context === "none" ? "none" : revision.context.run
+      return { run, answered: answered.has(run) }
+    })
+}

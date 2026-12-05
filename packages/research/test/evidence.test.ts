@@ -344,12 +344,30 @@ describe("a run", () => {
       evidence: [{ fragment: quoted.fragment, role: "supports" }],
       subquestion: "unions",
     })
+    // Answered plus disclosed must equal asked: the education sub-question is unanswered, so no answer yet.
+    expect(() =>
+      Evidence.answer(lib.store, call("session-writer", started.run), {
+        sentences: [{ text: "Union decline explains about a fifth of the rise.", claim: claimed.claim }],
+      }),
+    ).toThrow("1 of 2 sub-questions are neither answered nor disclosed")
+    expect(Evidence.status(lib.store.graph(), started.run).account).toEqual({
+      asked: ["unions", "education"],
+      answered: ["unions"],
+      disclosed: [],
+      missing: ["education"],
+    })
+    disclose(lib.store, started.run)
+    expect(Evidence.status(lib.store.graph(), started.run).account).toMatchObject({
+      disclosed: ["education"],
+      missing: [],
+    })
     const answered = Evidence.answer(lib.store, call("session-writer", started.run), {
       sentences: [
         { text: "Union decline explains about a fifth of the rise.", claim: claimed.claim },
         { text: "More work is needed." },
       ],
     })
+    expect(answered.markdown).toContain("## Gaps: what the sources could not answer")
     expect(answered.markdown).toContain(
       "Union decline explains about a fifth of the rise. [1] More work is needed. _(unsupported)_",
     )
@@ -359,9 +377,25 @@ describe("a run", () => {
     const graph = lib.store.graph()
     const artifact = graph.heads(graph.lastSeq).find((entry) => entry.revision.objectId === answered.answer)!.revision
     expect(artifact).toMatchObject({ kind: "artifact", body: { transformation: "research.answer@1" } })
-    expect(Evidence.check(lib.store, started.run)).toMatchObject({ record: { ok: true }, replay: { mismatches: 0 } })
+    expect(await Evidence.check(lib.store, started.run)).toMatchObject({
+      record: { ok: true },
+      replay: { mismatches: 0 },
+    })
   })
 })
+
+/** Records a gap for every sub-question of the run that is neither answered nor disclosed, as a reader would. */
+function disclose(store: Store.Store, run: string) {
+  const graph = store.graph()
+  const searched = graph.inRun(run).find((entry) => entry.revision.kind === "receipt")!.revision.objectId
+  for (const subquestion of Evidence.status(graph, run).account.missing)
+    Evidence.gap(store, call("session-reader", run), {
+      subquestion,
+      missing: "no stored source addresses it",
+      searched: [searched],
+      close: "add sources on it",
+    })
+}
 
 describe("a computation", () => {
   /** The stored script of the share computation. */
@@ -381,10 +415,12 @@ describe("a computation", () => {
     return { lib, started, reader, quoted }
   }
 
-  const answer = (lib: Awaited<ReturnType<typeof project>>, run: string, claim: string) =>
-    Evidence.answer(lib.store, call("session-writer", run), {
+  const answer = (lib: Awaited<ReturnType<typeof project>>, run: string, claim: string) => {
+    disclose(lib.store, run)
+    return Evidence.answer(lib.store, call("session-writer", run), {
       sentences: [{ text: "Union density fell by about two thirds.", claim }],
     })
+  }
 
   test("backs a claim at the computed tier, and replays to its recorded result", async () => {
     const run = await computing()
@@ -410,7 +446,7 @@ describe("a computation", () => {
     expect(answered.markdown).toContain("Tier: **computed**")
     expect(answered.markdown).toContain(`computation ${computed.computation}, supports`)
     expect(answered.markdown).not.toContain("does not replay")
-    const checked = Evidence.check(run.lib.store, run.started.run)
+    const checked = await Evidence.check(run.lib.store, run.started.run)
     expect(checked).toMatchObject({ record: { ok: true }, replay: { ok: true, mismatches: 0, unverifiable: 0 } })
     expect(checked.replay.entries.filter((entry) => entry.step === "script research.compute")).toEqual([
       expect.objectContaining({ status: "match" }),
@@ -473,7 +509,7 @@ describe("a computation", () => {
     const answered = answer(run.lib, run.started.run, claimed.claim)
     expect(answered.markdown).toContain("Tier: **unsupported**")
     expect(answered.markdown).toContain("the computation does not replay to its recorded result")
-    expect(Evidence.check(run.lib.store, run.started.run).replay).toMatchObject({ ok: false, mismatches: 1 })
+    expect((await Evidence.check(run.lib.store, run.started.run)).replay).toMatchObject({ ok: false, mismatches: 1 })
   })
 
   test("whose recorded result is not what its script computes fails replay and stays unsupported", async () => {
@@ -509,7 +545,7 @@ describe("a computation", () => {
       evidence: [{ computation: artifact.objectId, role: "supports" }],
     })
     expect(answer(run.lib, run.started.run, claimed.claim).markdown).toContain("Tier: **unsupported**")
-    expect(Evidence.check(run.lib.store, run.started.run).replay.entries).toContainEqual(
+    expect((await Evidence.check(run.lib.store, run.started.run)).replay.entries).toContainEqual(
       expect.objectContaining({ step: "script research.compute", status: "mismatch" }),
     )
   })
@@ -601,5 +637,29 @@ describe("the research agents' permissions", () => {
     for (const id of ["reader", "critic"])
       expect(agents.get(id)!.permissions.at(-1)).toEqual({ action: "message_parent", resource: "*", effect: "allow" })
     expect(agents.get("writer")!.permissions).not.toContainEqual(expect.objectContaining({ action: "message_parent" }))
+  })
+
+  test("let only a lead start a run: research_protocol is hidden from the reader, critic and writer", () => {
+    type Agent = { permissions: { action: string; resource: string; effect: string }[] }
+    const agents = new Map<string, Agent>([["orchestrator", { permissions: [] }]])
+    const editor = {
+      get: (id: string) => agents.get(id),
+      update: (id: string, edit: (agent: Agent) => void) => {
+        const agent = agents.get(id) ?? { permissions: [] }
+        edit(agent)
+        agents.set(id, agent)
+      },
+    }
+    Agents.install(editor as never, "/work/project")
+    // As core decides it: the last rule whose action matches, when it is a deny of every resource, hides the tool.
+    const hidden = (id: string, action: string) => {
+      const rule = agents.get(id)!.permissions.findLast((item) => item.action === "*" || item.action === action)
+      return rule?.effect === "deny" && rule.resource === "*"
+    }
+    for (const id of ["reader", "critic", "writer"]) {
+      expect(hidden(id, Tools.PROTOCOL)).toBe(true)
+      expect(hidden(id, "research")).toBe(false)
+    }
+    for (const id of ["research", "orchestrator"]) expect(hidden(id, Tools.PROTOCOL)).toBe(false)
   })
 })

@@ -1,7 +1,7 @@
 export * as Tools from "./tools.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Add, Fetch, Find, Receipt } from "@opencode/research-library"
+import { Add, Fetch, Find, Receipt, Script } from "@opencode/research-library"
 import { Ref } from "@opencode/research-record"
 import type { Store } from "@opencode/research-store"
 import type { Session } from "@opencode/schema/session"
@@ -12,6 +12,9 @@ import { Evidence } from "./evidence.js"
 import { sources } from "./skills.js"
 
 export const PROGRAM = "research@2.3.0"
+
+/** The permission that starts a run, apart from the rest of `research`: only a lead is given it. */
+export const PROTOCOL = "research_protocol"
 
 const failure = (error: unknown) =>
   error instanceof Tool.Error
@@ -187,6 +190,59 @@ export const install = Effect.fn("ResearchTools.install")(function* (
             : Effect.void,
         )
       : Effect.void,
+  )
+
+  /**
+   * The run a session joined through its parent, when it wrote no protocol of its own: a subagent sent by a lead. Such a
+   * session never starts a run (#56 live check: a critic wrote a protocol and began a second run).
+   */
+  const subagentRun = (sessionID: Session.ID) =>
+    Effect.gen(function* () {
+      const own = store()
+        .graph()
+        .inSession(sessionID)
+        .some((entry) => entry.revision.kind === "protocol")
+      if (own) return undefined
+      const parent = yield* ctx.session.get({ sessionID }).pipe(
+        Effect.map((session) => session.parentID),
+        Effect.mapError(failure),
+      )
+      if (parent === undefined) return undefined
+      const run = yield* runOf(parent)
+      return run === "none" ? undefined : run
+    })
+
+  // Every Code Mode program a run's agents execute is kept as a script receipt: its code, each call it made with its
+  // input and what came back, and its result, so replay can run it again from the record with no live call (C6). A
+  // program outside a research run is not kept. Keeping it never fails the call.
+  yield* ctx.tool.hook("execute.after", (event) =>
+    event.script === undefined
+      ? Effect.void
+      : runOf(event.sessionID).pipe(
+          Effect.flatMap((run) =>
+            run === "none"
+              ? Effect.void
+              : Effect.sync(() =>
+                  Script.record(
+                    store(),
+                    {
+                      program: PROGRAM,
+                      key: `script:${event.id}`,
+                      skills: sources(event.agent),
+                      context: {
+                        run,
+                        session: event.sessionID,
+                        message: event.messageID,
+                        call: event.id,
+                        initiator: { voice: "agent", id: event.agent },
+                      },
+                    },
+                    Script.codemode(event.script!, new Date().toISOString(), versionOf),
+                  ),
+                ),
+          ),
+          Effect.catchCause((cause) => Effect.logWarning("research could not keep a script receipt", { cause })),
+        ),
   )
 
   return yield* ctx.tool.transform((editor) => {
@@ -570,7 +626,12 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       input: Schema.Struct({}),
       output: CheckOutput,
       execute: (_input, tool) =>
-        run(tool, (call) => Evidence.check(store(), call.context.run === "none" ? undefined : call.context.run)).pipe(
+        Effect.flatMap(callOf(tool), (call) =>
+          Effect.tryPromise({
+            try: () => Evidence.check(store(), call.context.run === "none" ? undefined : call.context.run),
+            catch: failure,
+          }),
+        ).pipe(
           Effect.map((result) => ({
             output: result,
             content: [
@@ -584,8 +645,9 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     editor.add({
       name: "protocol",
       description:
-        "Start a run: the question, scope, sub-questions, criteria, plan and effort, written before searching.",
-      options: { namespace: "research", permission: "research" },
+        "Start a run: the question, scope, sub-questions, criteria, plan and effort, written before searching. Only the lead starts a run; a reader, critic or writer works in its lead's run.",
+      // Its own permission, so the subagents, whose rules allow the rest of `research`, never see it.
+      options: { namespace: "research", permission: PROTOCOL },
       input: Schema.Struct({
         question: Schema.String,
         scope: Schema.Struct({ in: Schema.Array(Schema.String), out: Schema.Array(Schema.String) }),
@@ -596,10 +658,19 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       }),
       output: ProtocolOutput,
       execute: (input, tool) =>
-        Effect.flatMap(
-          Effect.map(tokensOf(tool.sessionID), (now) => atPrompt.get(tool.sessionID) ?? Option.getOrUndefined(now)),
-          (before) => run(tool, (call) => Evidence.protocol(store(), call, input, before)),
+        Effect.flatMap(subagentRun(tool.sessionID), (joined) =>
+          joined === undefined
+            ? Effect.void
+            : Effect.fail(
+                new Tool.Error({
+                  message: `This session works in its lead's run ${joined} and cannot start another. Report back to the lead instead.`,
+                }),
+              ),
         ).pipe(
+          Effect.andThen(
+            Effect.map(tokensOf(tool.sessionID), (now) => atPrompt.get(tool.sessionID) ?? Option.getOrUndefined(now)),
+          ),
+          Effect.flatMap((before) => run(tool, (call) => Evidence.protocol(store(), call, input, before))),
           // A prompt's figure starts one run: a second protocol from the same prompt starts from its own moment.
           Effect.tap(() => Effect.sync(() => atPrompt.delete(tool.sessionID))),
           Effect.map((result) => ({ output: result, content: `protocol ${result.protocol} starts ${result.run}` })),
@@ -659,6 +730,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
                 ? "no protocol yet: write one with research_protocol"
                 : [
                     `${result.question}: ${result.claims} claims, ${result.gaps} gaps`,
+                    `asked ${result.account.asked.length}: ${result.account.answered.length} answered, ${result.account.disclosed.length} disclosed, ${result.account.missing.length} neither`,
                     ...result.open.map((item) => `- ${item.detail}. To close: ${item.close}.`),
                     result.open.length === 0 ? "nothing is open" : "",
                     ...(result.unfinished.length === 0
@@ -861,6 +933,12 @@ const OpenItem = Schema.Struct({
 
 const StatusOutput = Schema.Struct({
   protocol: Schema.optional(Schema.String),
+  account: Schema.Struct({
+    asked: Schema.Array(Schema.String),
+    answered: Schema.Array(Schema.String),
+    disclosed: Schema.Array(Schema.String),
+    missing: Schema.Array(Schema.String),
+  }),
   question: Schema.optional(Schema.String),
   claims: Schema.Number,
   gaps: Schema.Number,
@@ -906,6 +984,10 @@ const AnswerOutput = Schema.Struct({ answer: Schema.String, receipt: Schema.Stri
  * The run a session works in: the newest protocol it wrote, or else its parent's run. A reader or writer runs in a
  * child session, so it joins the run of the session that sent it, never another run in the same project.
  */
+/** The version a script receipt gives a call: this program's for its own tools, else the host's. */
+const OWN = ["library.", "evidence.", "research."]
+const versionOf = (tool: string) => (OWN.some((prefix) => tool.startsWith(prefix)) ? PROGRAM : "opencode")
+
 export function resolveRun<E>(
   store: () => Store.Reader,
   sessionID: Session.ID,

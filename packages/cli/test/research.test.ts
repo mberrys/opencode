@@ -6,6 +6,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { OPENCODE_VERSION } from "../src/version"
+import { runsSince } from "../src/commands/handlers/research/shared"
+import { Receipt } from "@opencode/research-library"
 import { isolatedEnv } from "./fixture/environment"
 
 const made: string[] = []
@@ -145,6 +147,38 @@ describe("opencode research", () => {
       server.stop(true)
     }
   }, 90_000)
+})
+
+describe("research run's check", () => {
+  test("a run started since the command began has balanced its sub-questions only when it ended in an answer", () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    try {
+      const actor = (run: string, key: string) => ({
+        program: "research@2.3.0",
+        key,
+        context: { run, session: "s", message: "m", call: key, initiator: { voice: "agent" as const, id: "research" } },
+      })
+      const tool = (name: string) => ({
+        tool: name,
+        version: "1",
+        replay: "stored" as const,
+        input: {},
+        output: {},
+        schema: { input: `${name}-input@1`, output: `${name}-output@1` },
+      })
+      Receipt.commit(store, actor("run-old", "k0"), "2026-12-01T00:00:00.000Z", tool("research.protocol"), [])
+      const since = new Date("2026-12-05T00:00:00.000Z")
+      Receipt.commit(store, actor("run-done", "k1"), "2026-12-05T01:00:00.000Z", tool("research.protocol"), [])
+      Receipt.commit(store, actor("run-done", "k2"), "2026-12-05T01:30:00.000Z", tool("research.answer"), [])
+      Receipt.commit(store, actor("run-open", "k3"), "2026-12-05T02:00:00.000Z", tool("research.protocol"), [])
+      expect(runsSince(store.graph(), since)).toEqual([
+        { run: "run-done", answered: true },
+        { run: "run-open", answered: false },
+      ])
+    } finally {
+      store.close()
+    }
+  })
 })
 
 function claim() {

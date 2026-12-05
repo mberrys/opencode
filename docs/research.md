@@ -30,8 +30,19 @@ builds and off in releases.
 4. **Gaps.** A sub-question that cannot be answered gets a gap (`evidence_gap`) naming the searches it rests on and how
    to close it. Silence is not an answer.
 5. **Answer.** The `writer` cannot search or read. It composes the answer from claim ids with `research_answer`, one
-   claim per sentence, and the program numbers the citations. Open gaps and unfinished work are disclosed in the
-   answer.
+   claim per sentence, and the program numbers the citations. Gaps and unfinished work are disclosed in the answer.
+
+The goal is to assess what the sources support, not to find support: a sub-question the sources support only in part,
+disagree on, or do not support is answered by a claim that says so. Answered plus disclosed must equal asked:
+`research_answer` refuses until every sub-question has a claim that cites evidence, a gap, or (once the budget is
+spent) a place among the unfinished, and `opencode research run` exits 2 when its run ended without an answer. Only
+the lead starts a run: `research_protocol` has its own permission, which the reader, critic and writer are not given,
+and it refuses a session that works in its parent's run.
+
+Every Code Mode program a run's agents execute is kept as a script receipt: its code, each tool call it made in start
+order with its input and what came back, and its result. `opencode research replay` runs it again in Code Mode's
+interpreter with every tool call answered from that log, so no live call is made, and compares the result's digest. A
+program that used `fetch` or another extension, searched the catalog, or read the clock or randomness is unverifiable.
 
 The program enforces the rules: a claim citing a fragment this session never cut is refused, and nobody types a
 citation or byte range.

@@ -1,14 +1,16 @@
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/effect/service"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { ServerConnection } from "../../../services/server-connection"
 import { waitForPlugins } from "../../../services/plugin-startup"
+import { open, runsSince } from "./shared"
 
 const PROMPT = [
+  "Assess what the sources support; a sub-question they support only in part, or not at all, is a finding too.",
   "Scope it first and write the protocol with research_protocol, then send one reader per sub-question.",
-  "Quote before you claim, record every gap, and finish by composing the answer with research_answer.",
+  "Quote before you claim, record every gap, and finish by composing the answer with research_answer once answered plus disclosed equals asked.",
 ]
 
 export default Runtime.handler(
@@ -30,6 +32,7 @@ export default Runtime.handler(
         "the server has no research agent; turn the research flag on with OPENCODE_FLAGS=research or experimental.research",
       )
     // SIGINT and SIGTERM interrupt this fiber; the abort signal cancels the run first. A failed run is reported.
+    const since = new Date()
     yield* Effect.tryPromise({
       try: (signal) =>
         runNonInteractive(
@@ -53,5 +56,21 @@ export default Runtime.handler(
         ),
       catch: (error) => (error instanceof Error ? error.message : String(error)),
     }).pipe(Effect.catch(report))
+    if (process.exitCode !== undefined && process.exitCode !== 0) return
+    // The session ended: the record must show a run it started that ended in an answer, which the research plugin
+    // composes only once answered plus disclosed equals asked. A run with gaps, or one the sources do not support, has
+    // such an answer and exits 0.
+    const runs = yield* Effect.scoped(
+      Effect.map(open(Option.none()), (reader) => runsSince(reader.graph(), since)),
+    ).pipe(Effect.orElseSucceed(() => []))
+    if (runs.length === 0) return yield* report("the run wrote no protocol, so it never started")
+    const unanswered = runs.filter((item) => !item.answered)
+    if (unanswered.length === 0) return
+    yield* Effect.sync(() => {
+      process.stderr.write(
+        `${unanswered.map((item) => item.run).join(", ")} ended without an answer: answered plus disclosed must equal asked. See research_status, or \`opencode research show\` for the protocol.\n`,
+      )
+      process.exitCode = 2
+    })
   }),
 )

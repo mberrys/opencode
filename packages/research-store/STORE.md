@@ -91,11 +91,17 @@ Small files are packed for the reason the record keeps them as rows: a bundle is
 
 ## Replay
 
-`Replay.run(reader, { run?, rerun? })` walks the receipts in commit order and rechecks each step:
+`Replay.run(reader, { run?, rerun?, script? })` walks the receipts in commit order and rechecks each step:
 
 - A tool recorded as `rerun` runs again through `rerun(tool, version, input)`, and its output must have the recorded digest.
 - A tool recorded as `stored`, a model call and a command are answered from their stored files, which must be intact.
-- A script cannot replay yet.
+- A script runs again through `script(step, bytes, read)` in its engine, and its result must have the recorded digest.
+  A script that called tools is answered from its call log: `read` gives each call's stored input and output, and an
+  unreadable one is a mismatch. Every artifact of the result's schema that the receipt wrote must hold the result. An
+  engine may answer `{ unverifiable }` with its reason.
+
+`Replay.runAsync` does the same with engines that may be asynchronous, such as Code Mode's (`research-library`
+`Script.replay`), and `Replay.engines(...)` tries several in turn.
 
 A step that cannot be rechecked is `unverifiable`, never a pass: `ok` needs at least one receipt, no mismatch and nothing unverifiable.
 

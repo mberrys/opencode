@@ -173,6 +173,15 @@ const layer = Layer.effect(
         input,
       })
 
+    // Each Code Mode program's run, by its `execute` call's id, from the moment it ends until that call's after-hook.
+    const scripts = new Map<string, Tool.Script>()
+
+    const take = (id: string) => {
+      const script = scripts.get(id)
+      scripts.delete(id)
+      return script
+    }
+
     const executeTool = Effect.fn("Tool.execute")(function* (
       tool: Tool.Info,
       name: string,
@@ -188,6 +197,9 @@ const layer = Layer.effect(
       const execution = yield* execute(tool, input, context).pipe(
         Effect.map((value) => ({ value })),
         Effect.catchTag("Tool.Error", (failure) => Effect.succeed({ failure })),
+        // Taken out as the call settles, so an interrupted call leaves nothing behind.
+        Effect.map((settled) => ({ ...settled, script: take(context.id) })),
+        Effect.onInterrupt(() => Effect.sync(() => scripts.delete(context.id))),
       )
       const base = {
         tool: name,
@@ -198,6 +210,7 @@ const layer = Layer.effect(
         messageID: context.messageID,
         id: context.id,
         input,
+        ...(execution.script === undefined ? {} : { script: execution.script }),
       }
       if ("failure" in execution) {
         const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
@@ -355,6 +368,7 @@ const layer = Layer.effect(
                   (name, item, input, context) => run(inventory.tools, item, name, input, context),
                   permission,
                   full ? options.services : undefined,
+                  (id, script) => scripts.set(id, script),
                 )
                 const entry = cached ?? {
                   inventory,

@@ -1,4 +1,4 @@
-import { Compute } from "@opencode/research-library"
+import { Compute, Script } from "@opencode/research-library"
 import { Replay } from "@opencode/research-store"
 import { Effect, Option } from "effect"
 import { Commands } from "../../commands"
@@ -10,7 +10,13 @@ export default Runtime.handler(
   Effect.fn("cli.research.replay")(function* (input) {
     const reader = yield* open(input.directory)
     const run = Option.getOrUndefined(input.run)
-    const report = Replay.run(reader, { script: Compute.replay, ...(run === undefined ? {} : { run }) })
+    // A Code Mode script runs again in its interpreter, every tool call answered from its log: no live call is made.
+    const report = yield* Effect.promise(() =>
+      Replay.runAsync(reader, {
+        script: Replay.engines(Compute.replay, Script.replay),
+        ...(run === undefined ? {} : { run }),
+      }),
+    )
     yield* print([
       ...report.entries.map(
         (entry) => `${String(entry.seq).padStart(5)}  ${entry.status.padEnd(12)} ${entry.step}: ${entry.detail}`,
