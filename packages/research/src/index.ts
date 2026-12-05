@@ -1,21 +1,20 @@
 import { Plugin } from "@opencode/plugin/effect"
-import { Store } from "@opencode/research-store"
 import { Effect } from "effect"
 import { Agents } from "./agents.js"
+import { Record } from "./record.js"
 import { skills } from "./skills.js"
 import { Tools } from "./tools.js"
+
+export { Capture } from "./capture.js"
 
 // The research harness. Core registers it only when the `research` flag is on.
 export default Plugin.define({
   id: "opencode.research",
   effect: Effect.fn("ResearchPlugin")(function* (ctx) {
     // The record is opened on the first research call, so a project that never researches gets no `.research/`.
-    const opened: Store.Store[] = []
-    const store = () => {
-      if (opened.length === 0) opened.push(Store.open(ctx.location.directory, { projectId: ctx.location.project.id }))
-      return opened[0]
-    }
-    yield* Effect.addFinalizer(() => Effect.sync(() => opened.splice(0).forEach((item) => item.close())))
+    const record = Record.handle(ctx.location.directory, ctx.location.project.id)
+    const store = () => record.get()!
+    yield* Effect.addFinalizer(() => Effect.sync(record.release))
 
     yield* Tools.install(ctx, store)
     yield* ctx.agent.transform((editor) => Agents.install(editor, ctx.location.directory))

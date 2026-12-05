@@ -108,13 +108,13 @@ import { WellKnown } from "../wellknown.js"
 import { WriteTool } from "../tool/plugin/write.js"
 import { AgentPlugin } from "./agent.js"
 import BrowserPlugin from "@opencode/plugin-browser"
-import ResearchPlugin from "@opencode/research"
 import { CommandPlugin } from "./command.js"
 import { IdentityPlugin } from "./identity.js"
+import { OrchestratorPlugin } from "./orchestrator.js"
+import { LoopPlugin } from "./loop.js"
 import { ForkNoticePlugin } from "./fork-notice.js"
 import { HomeMemoryPlugin } from "./home-memory.js"
 import { PlanPlugin } from "./plan.js"
-import { GoalPlugin } from "./goal.js"
 import { DeliveryPlugin } from "./delivery.js"
 import { ModelsDevPlugin } from "./models-dev.js"
 import { McpCodeModeDefaultsPlugin } from "./mcp-codemode-defaults.js"
@@ -263,11 +263,39 @@ export const requirements = LayerNode.group([
 
 export type InternalPlugin = Plugin<Requirements | Scope.Scope>
 
+/**
+ * With the research flag on, a research agent's session compacts automatically when its context reaches 400k tokens,
+ * not near the top of the window (Michael, 2026-12-04). Other agents, such as a coding session's, keep core's default.
+ * Compaction is configured as room kept free below the window, so this is the window minus 400k: on a 1M-token window
+ * it keeps 600k free. A window of 600k or less ignores a buffer that large and keeps core's default.
+ */
+export const RESEARCH_COMPACT_AT = 400_000
+const RESEARCH_WINDOW = 1_000_000
+const RESEARCH_AGENTS = ["research", "reader", "critic", "writer"]
+
+// The research harness is loaded only when its flag is on, so `@opencode/research` (Bun-only, unpublished) stays out of
+// core's runtime dependencies and the packed SDK. Its plugin ids are written out here for the same reason.
 const Research = {
-  id: ResearchPlugin.id,
+  id: "opencode.research",
   effect: Effect.fn("ResearchPlugin")(function* (ctx: PluginContext) {
     if (!(yield* Flag.enabled("research"))) return
-    yield* ResearchPlugin.effect(ctx)
+    const compaction = yield* SessionCompaction.Service
+    const buffer = RESEARCH_WINDOW - RESEARCH_COMPACT_AT
+    yield* compaction.transform((editor) =>
+      editor.configure({ agents: Object.fromEntries(RESEARCH_AGENTS.map((agent) => [agent, { buffer }])) }),
+    )
+    const research = yield* Effect.promise(() => import("#research"))
+    yield* research.default.effect(ctx)
+  }),
+}
+
+// Registered last, so its `http.request` hook sees the request body as sent, after every rewrite (check C1).
+const ResearchCapture = {
+  id: "opencode.research.capture",
+  effect: Effect.fn("ResearchCapturePlugin")(function* (ctx: PluginContext) {
+    if (!(yield* Flag.enabled("research"))) return
+    const research = yield* Effect.promise(() => import("#research"))
+    yield* research.Capture.effect(ctx)
   }),
 }
 
@@ -287,11 +315,16 @@ const pre = [
   WellKnownPlugin.Plugin,
   VcsGitPlugin.Plugin,
   AgentPlugin.Plugin,
+  // Fork-only: makes the orchestrator the default agent and adds message_parent.
+  OrchestratorPlugin.Plugin,
+  // Fork-only: loop mode, an OpenResearch-style experiment loop (loop.ts).
+  LoopPlugin.Plugin,
   ForkNoticePlugin.Plugin,
   HomeMemoryPlugin.Plugin,
   PlanPlugin.Plugin,
   CommandPlugin.Plugin,
-  GoalPlugin.Plugin,
+  // Fork-only: upstream GoalPlugin (goal.ts, kept unedited) is not registered. Loop mode supersedes it: /goal starts
+  // a quick loop, and loop serves the Goal RPC that the goal pill reads.
   Delivery,
   SkillPlugin.Plugin,
   VcsHgPlugin.Plugin,
@@ -324,6 +357,8 @@ const pre = [
   WebSearchTool.Plugin,
   WriteTool.Plugin,
   Research,
+  // Fork-only: model tiers for the orchestrator and subagents, after Research so they cover its agents.
+  OrchestratorPlugin.Tiers,
   WarmingPlugin.Plugin,
 ] as const satisfies readonly InternalPlugin[]
 
@@ -348,6 +383,7 @@ const post = [
   DynamicProviderPlugin,
   ConfigWebSearchPlugin.Plugin,
   ConfigPolicyPlugin.Plugin,
+  ResearchCapture,
 ] as const satisfies readonly InternalPlugin[]
 
 // Repository config must not switch off policy enforcement or the Console connection that delivers

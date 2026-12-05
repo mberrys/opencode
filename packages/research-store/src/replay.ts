@@ -49,7 +49,8 @@ export interface Options {
  */
 export function run(reader: Store.Reader, options: Options = {}): Report {
   const graph = reader.graph()
-  const entries = graph.entries
+  // One run's receipts come from the graph's index of that run, not the whole record.
+  const entries = (options.run === undefined ? graph.ofKind("receipt") : graph.inRun(options.run))
     .filter(
       (entry) =>
         entry.revision.kind === "receipt" && (options.run === undefined || runOf(entry.revision) === options.run),

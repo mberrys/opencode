@@ -66,8 +66,11 @@ export function stored(reader: Pick<Store.Reader, "graph">, digest: string) {
   const graph = reader.graph()
   const state = seen.get(reader) ?? { seq: 0, digests: new Set<string>() }
   if (graph.lastSeq > state.seq) {
-    for (const entry of graph.entries) {
-      if (entry.seq <= state.seq) continue
+    // Only the artifacts committed since the last look, read from the end of the list.
+    const artifacts = graph.ofKind("artifact")
+    let from = artifacts.length
+    while (from > 0 && artifacts[from - 1].seq > state.seq) from -= 1
+    for (const entry of artifacts.slice(from)) {
       const revision = entry.revision
       if (revision.kind === "artifact" && revision.body.transformation === SKILL)
         state.digests.add(revision.body.output.digest)

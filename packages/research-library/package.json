@@ -18,7 +18,8 @@
     "@opencode/research-record": "workspace:*",
     "@opencode/research-store": "workspace:*",
     "effect": "catalog:",
-    "pdfjs-dist": "6.4.299"
+    "pdfjs-dist": "6.4.299",
+    "playwright-core": "1.60.0"
   },
   "devDependencies": {
     "@tsconfig/bun": "catalog:",

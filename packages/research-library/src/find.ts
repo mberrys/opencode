@@ -119,23 +119,25 @@ export function grep(
   },
 ): Grep {
   const expression = new RegExp(input.pattern, input.ignoreCase === false ? "" : "i")
-  const sentences = texts(reader, input.source).flatMap((located) =>
-    located.tree.nodes.flatMap((node) => (node.kind === "sentence" ? [{ located, node }] : [])),
-  )
-  const hits = sentences.flatMap((item) =>
-    expression.test(item.node.text)
-      ? [
-          {
-            ...view(item.located, item.node),
-            source: ResearchRecord.refOf(item.located.entry.source),
-            short: item.located.entry.short,
-            title: item.located.entry.title,
-          },
-        ]
-      : [],
-  )
   const limit = Math.min(input.limit ?? 20, 200)
-  return { hits: hits.slice(0, limit), truncated: hits.length > limit, searched: sentences.length }
+  const hits: Hit[] = []
+  let matched = 0
+  let searched = 0
+  for (const located of texts(reader, input.source)) {
+    const { sentences } = indexOf(located.tree)
+    searched += sentences.length
+    for (const node of sentences) {
+      if (!expression.test(node.text)) continue
+      if (matched++ >= limit) continue
+      hits.push({
+        ...view(located, node),
+        source: ResearchRecord.refOf(located.entry.source),
+        short: located.entry.short,
+        title: located.entry.title,
+      })
+    }
+  }
+  return { hits, truncated: matched > limit, searched }
 }
 
 export interface Ranked {
@@ -165,36 +167,60 @@ export function search(
   const terms = [...new Set(input.query.toLowerCase().match(/[a-z0-9][a-z0-9'-]{2,}/g) ?? [])]
   if (terms.length === 0) return { hits: [], truncated: false, searched: 0 }
   const paragraphs = texts(reader, input.source).flatMap((located) =>
-    located.tree.nodes
-      .filter((node) => node.kind === "paragraph" || node.kind === "list-item" || node.kind === "quote")
-      .map((node) => ({ located, node, lowered: node.text.toLowerCase() })),
+    indexOf(located.tree).paragraphs.map((paragraph) => ({ located, ...paragraph })),
   )
-  const frequency = new Map(
-    terms.map((term) => [term, paragraphs.filter((paragraph) => paragraph.lowered.includes(term)).length]),
+  // One pass counts every term in every paragraph; the weights need the counts of the whole library first.
+  const counts = paragraphs.map((paragraph) => terms.map((term) => occurrences(paragraph.lowered, term)))
+  const weights = terms.map((_, index) =>
+    Math.log(
+      1 +
+        paragraphs.length /
+          Math.max(
+            counts.reduce((total, row) => total + (row[index] > 0 ? 1 : 0), 0),
+            1,
+          ),
+    ),
   )
-  const scored = paragraphs.flatMap((paragraph) => {
-    const score = terms.reduce((total, term) => {
-      const count = paragraph.lowered.split(term).length - 1
-      if (count === 0) return total
-      return total + count * Math.log(1 + paragraphs.length / Math.max(frequency.get(term) ?? 0, 1))
-    }, 0)
+  const scored = paragraphs.flatMap((paragraph, row) => {
+    const score = terms.reduce((total, _, index) => total + counts[row][index] * weights[index], 0)
     if (score <= 0) return []
-    const entry = paragraph.located.entry
     return [
       {
-        address: Workspace.addressOf(entry, paragraph.node),
-        text: paragraph.node.text,
-        source: ResearchRecord.refOf(entry.source),
-        short: entry.short,
-        title: entry.title,
+        paragraph,
         score: Number(score.toFixed(6)),
-        ...pageOf(paragraph.located, paragraph.node),
+        address: Workspace.addressOf(paragraph.located.entry, paragraph.node),
       },
     ]
   })
   const ranked = scored.toSorted((a, b) => b.score - a.score || a.address.localeCompare(b.address))
   const limit = Math.min(input.limit ?? 10, 100)
-  return { hits: ranked.slice(0, limit), truncated: ranked.length > limit, searched: paragraphs.length }
+  // Only the hits returned are written out: a title is read from the record, which costs too much for every match.
+  const hits = ranked.slice(0, limit).map(({ paragraph, score, address }) => {
+    const entry = paragraph.located.entry
+    return {
+      address,
+      text: paragraph.node.text,
+      source: ResearchRecord.refOf(entry.source),
+      short: entry.short,
+      title: entry.title,
+      score,
+      ...pageOf(paragraph.located, paragraph.node),
+    }
+  })
+  return { hits, truncated: ranked.length > limit, searched: paragraphs.length }
+}
+
+/**
+ * Decodes every work's text and readies it for grep and search, a work at a time, yielding between works so a server
+ * stays responsive. Run when a record is opened, it makes the first search or grep as fast as later ones.
+ */
+export async function warm(reader: Store.Reader) {
+  const graph = reader.graph()
+  for (const entry of Workspace.entries(graph)) {
+    const located = Workspace.locate(reader, graph, entry)
+    if (located !== undefined) indexOf(located.tree)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
 }
 
 export interface Cites {
@@ -215,6 +241,34 @@ export function cites(reader: Store.Reader, source: string | Ref.Exact): Cites {
     entries: references.map((node) => ({ address: Workspace.addressOf(located.entry, node), text: node.text })),
     note: references.length === 0 ? "no reference list was found in this text" : "",
   }
+}
+
+interface Index {
+  readonly sentences: readonly Tree.Node[]
+  readonly paragraphs: readonly { readonly node: Tree.Node; readonly lowered: string }[]
+}
+
+// What grep and search scan in a tree, kept as long as the tree is: decoded trees are cached by digest.
+const indexes = new WeakMap<Tree.Structure, Index>()
+
+function indexOf(tree: Tree.Structure): Index {
+  const cached = indexes.get(tree)
+  if (cached !== undefined) return cached
+  const index: Index = {
+    sentences: tree.nodes.filter((node) => node.kind === "sentence"),
+    paragraphs: tree.nodes
+      .filter((node) => node.kind === "paragraph" || node.kind === "list-item" || node.kind === "quote")
+      .map((node) => ({ node, lowered: node.text.toLowerCase() })),
+  }
+  indexes.set(tree, index)
+  return index
+}
+
+/** Non-overlapping occurrences of a term, as `split(term).length - 1` counts them. */
+function occurrences(text: string, term: string) {
+  let count = 0
+  for (let at = text.indexOf(term); at !== -1; at = text.indexOf(term, at + term.length)) count++
+  return count
 }
 
 function texts(reader: Store.Reader, source: string | Ref.Exact | undefined) {

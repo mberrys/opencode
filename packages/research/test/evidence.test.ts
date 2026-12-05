@@ -11,6 +11,7 @@ import path from "node:path"
 import { Agents } from "../src/agents.js"
 import { Evidence } from "../src/evidence.js"
 import { Tools } from "../src/tools.js"
+import { sources } from "../src/skills.js"
 import { PAPER as PDF_PAPER } from "../../research-library/test/fixture/pdf.js"
 
 // Every admission and commit flushes to disk, which is slow on Windows.
@@ -40,6 +41,16 @@ const call = (session = "session-reader", run = "none"): Evidence.Call => ({
   key: `call-${(calls += 1)}`,
   context: { run, session, message: "message-1", call: `call-${calls}`, initiator: { voice: "agent", id: "reader" } },
 })
+
+/** A call from the critic, in `run`: its receipts pin the critic's skills. */
+const critic = (run: string): Evidence.Call => {
+  const base = call("session-critic", run)
+  return {
+    ...base,
+    skills: sources("critic"),
+    context: { ...base.context, initiator: { voice: "agent", id: "critic" } },
+  }
+}
 
 /** A project whose library holds one paper, and the paper's short address. */
 async function project() {
@@ -178,8 +189,149 @@ describe("a run", () => {
       searched: [search.objectId],
       close: "add Goldin and Katz (2008)",
     })
+    // The answer still owes a critic's pass.
+    expect(Evidence.status(lib.store.graph(), started.run).open).toEqual([
+      expect.objectContaining({ subquestion: "unions", detail: expect.stringContaining("no critic's pass") }),
+    ])
+    const claimed = Evidence.claims(lib.store, lib.store.graph(), started.run)[0]!
+    Evidence.stands(lib.store, critic(started.run), {
+      claim: claimed.claim,
+      searched: [search.objectId],
+      reason: "No replication of the decomposition disputes it.",
+    })
     expect(Evidence.status(lib.store.graph(), started.run)).toMatchObject({ claims: 1, gaps: 1, open: [] })
     expect(lib.store.verify().ok).toBe(true)
+  })
+
+  test("the critic passes over each claim: a detractor attached to it, or a record that none was found", async () => {
+    const lib = await project()
+    const started = Evidence.protocol(lib.store, call("session-lead"), {
+      ...plan,
+      subquestions: [plan.subquestions[0]],
+    })
+    const reader = () => call("session-reader", started.run)
+    const unchecked = () =>
+      Evidence.status(lib.store.graph(), started.run).open.map((item) => item.detail.match(/claim-[0-9a-f]+/)?.[0])
+    const first = Evidence.quote(lib.store, reader(), { address: `${lib.short}:1/p1/s1` })
+    const fifth = Evidence.claim(lib.store, reader(), {
+      text: "Union decline explains about a fifth of the rise.",
+      evidence: [{ fragment: first.fragment, role: "supports" }],
+      subquestion: "unions",
+    })
+    const second = Evidence.quote(lib.store, reader(), { address: `${lib.short}:1/p3/s1` })
+    const density = Evidence.claim(lib.store, reader(), {
+      text: "Union density fell by two thirds.",
+      evidence: [{ fragment: second.fragment, role: "supports" }],
+      subquestion: "unions",
+    })
+    expect(unchecked()).toEqual([fifth.claim, density.claim])
+
+    // The pro reader's own objection, and one from an agent named critic that is not given the critic's skill, are
+    // not the critic's pass.
+    const counter = Evidence.quote(lib.store, reader(), { address: `${lib.short}:1/p2/s1` })
+    Evidence.dispute(lib.store, reader(), {
+      claim: fifth.claim,
+      fragment: counter.fragment,
+      role: "challenges",
+      note: "it says unions mattered little",
+    })
+    const impostor = () => ({ ...critic(started.run), skills: [] })
+    const theirs = Evidence.quote(lib.store, impostor(), { address: `${lib.short}:1/p2/s1` })
+    Evidence.dispute(lib.store, impostor(), {
+      claim: fifth.claim,
+      fragment: theirs.fragment,
+      role: "challenges",
+      note: "it says unions mattered little",
+    })
+    expect(unchecked()).toEqual([fifth.claim, density.claim])
+
+    const objection = Evidence.quote(lib.store, critic(started.run), { address: `${lib.short}:1/p2/s1`, sentences: 2 })
+    expect(() =>
+      Evidence.dispute(lib.store, critic(started.run), {
+        claim: fifth.claim,
+        fragment: objection.fragment,
+        role: "challenges",
+        note: " ",
+      }),
+    ).toThrow("what the quote disputes")
+    Evidence.dispute(lib.store, critic(started.run), {
+      claim: fifth.claim,
+      fragment: objection.fragment,
+      role: "challenges",
+      note: "critics point to trade rather than to union decline",
+    })
+    expect(unchecked()).toEqual([density.claim])
+    const search = Receipt.commit(
+      lib.store,
+      critic(started.run),
+      Receipt.now(critic(started.run)),
+      {
+        tool: "library.search",
+        version: "1",
+        replay: "stored",
+        input: { query: "union density decline dispute" },
+        output: { hits: [] },
+        schema: { input: "library.search-input@1", output: "library.search-output@1" },
+      },
+      [],
+    )
+    expect(() =>
+      Evidence.stands(lib.store, critic(started.run), { claim: density.claim, searched: [], reason: "none" }),
+    ).toThrow("which searches")
+    Evidence.stands(lib.store, critic(started.run), {
+      claim: density.claim,
+      searched: [search.receipt.objectId],
+      reason: "No source disputes the density figures.",
+    })
+    expect(unchecked()).toEqual([])
+
+    // A claim a reader adds later is owed its own pass.
+    const late = Evidence.claim(lib.store, reader(), {
+      text: "Union decline explains about a fifth of the rise in inequality.",
+      evidence: [{ fragment: first.fragment, role: "supports" }],
+      subquestion: "unions",
+    })
+    expect(unchecked()).toEqual([late.claim])
+
+    // The record gives the critic and the writer each claim's words, quotes and addresses, and its pass.
+    const listed = Evidence.claims(lib.store, lib.store.graph(), started.run, { claim: fifth.claim })
+    expect(listed).toEqual([
+      expect.objectContaining({
+        text: "Union decline explains about a fifth of the rise.",
+        tier: "quoted",
+        critic: "disputed",
+        evidence: expect.arrayContaining([
+          expect.objectContaining({ role: "supports", address: `${lib.short}:1/p1/s1` }),
+          expect.objectContaining({
+            role: "challenges",
+            by: "critic",
+            note: "critics point to trade rather than to union decline",
+            address: `${lib.short}:1/p2/s1`,
+          }),
+        ]),
+      }),
+    ])
+
+    // The answer prints the detractor beside the claim it disputes, and says where none was found.
+    const answered = Evidence.answer(lib.store, call("session-writer", started.run), {
+      sentences: [
+        { text: "Union decline explains about a fifth of the rise.", claim: fifth.claim },
+        { text: "Density fell by two thirds.", claim: density.claim },
+      ],
+    })
+    expect(answered.markdown).toContain("detractor (challenges): critics point to trade rather than to union decline")
+    expect(answered.markdown).toContain("_The critic's search found no published detractor._")
+    expect(lib.store.verify().ok).toBe(true)
+  })
+
+  test("once the budget is spent, what the run still owes is disclosed as unfinished, not owed", async () => {
+    const lib = await project()
+    const started = Evidence.protocol(lib.store, call("session-lead"), plan)
+    const at = Date.parse(lib.store.graph().ofKind("receipt").at(-1)!.revision.body.at.started)
+    expect(Evidence.status(lib.store.graph(), started.run, new Date(at)).open).toHaveLength(2)
+    const late = Evidence.status(lib.store.graph(), started.run, new Date(at + 11 * 60_000))
+    expect(late).toMatchObject({ open: [], budget: { over: true } })
+    expect(late.unfinished.map((item) => item.subquestion)).toEqual(["unions", "education"])
   })
 
   test("the answer is an artifact over its claims, rendered with tiers, quotes and numbered sources", async () => {
@@ -409,5 +561,45 @@ describe("the research agents' permissions", () => {
       { action: "read", resource: "*.env.*", effect: "ask" },
       { action: "read", resource: "*.env.example", effect: "allow" },
     ])
+  })
+
+  test("run on the Anthropic API by default: Sonnet 5.5 leads, Haiku 5.5 reads, criticizes and writes", () => {
+    const agents = new Map<string, { model?: unknown; permissions: unknown[] }>()
+    const editor = {
+      get: (id: string) => agents.get(id),
+      update: (id: string, edit: (agent: { model?: unknown; permissions: unknown[] }) => void) => {
+        const agent = agents.get(id) ?? { permissions: [] }
+        edit(agent)
+        agents.set(id, agent)
+      },
+    }
+    Agents.install(editor as never, "/work/project")
+    expect(agents.has("orchestrator")).toBe(false)
+    expect(agents.get("critic")?.model).toEqual({ id: "claude-haiku-5-5", providerID: "anthropic" })
+    expect(agents.get("research")?.model).toEqual({ id: "claude-sonnet-5-5", providerID: "anthropic" })
+    expect(agents.get("reader")?.model).toEqual({ id: "claude-haiku-5-5", providerID: "anthropic" })
+    expect(agents.get("writer")?.model).toEqual({ id: "claude-haiku-5-5", providerID: "anthropic" })
+  })
+
+  test("make the orchestrator the lead researcher, and let readers and critics message it", () => {
+    type Agent = { system?: string; permissions: { action: string; effect: string }[] }
+    const agents = new Map<string, Agent>([["orchestrator", { permissions: [] }]])
+    const editor = {
+      get: (id: string) => agents.get(id),
+      update: (id: string, edit: (agent: Agent) => void) => {
+        const agent = agents.get(id) ?? { permissions: [] }
+        edit(agent)
+        agents.set(id, agent)
+      },
+    }
+    Agents.install(editor as never, "/work/project")
+    const lead = agents.get("orchestrator")!
+    expect(lead.system).toStartWith(Agents.LEAD)
+    expect(lead.system).toContain(agents.get("research")!.system!)
+    for (const action of ["library", "evidence", "research"])
+      expect(lead.permissions).toContainEqual({ action, resource: "*", effect: "allow" })
+    for (const id of ["reader", "critic"])
+      expect(agents.get(id)!.permissions.at(-1)).toEqual({ action: "message_parent", resource: "*", effect: "allow" })
+    expect(agents.get("writer")!.permissions).not.toContainEqual(expect.objectContaining({ action: "message_parent" }))
   })
 })

@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { ResearchRecord } from "@opencode/research-record"
-import { Store } from "@opencode/research-store"
+import { Database } from "bun:sqlite"
+import { Canonical, ResearchRecord } from "@opencode/research-record"
+import { Layout, Store } from "@opencode/research-store"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { OPENCODE_VERSION } from "../src/version"
 import { isolatedEnv } from "./fixture/environment"
 
 const made: string[] = []
@@ -15,10 +17,10 @@ function directory() {
   return created
 }
 
-async function cli(root: string, args: string[]) {
+async function cli(root: string, args: string[], env: Record<string, string> = {}) {
   const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "../src/index.ts"), ...args], {
     cwd: path.join(import.meta.dir, ".."),
-    env: isolatedEnv(root),
+    env: isolatedEnv(root, env),
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -65,9 +67,129 @@ describe("opencode research", () => {
 
     const missing = path.join(root, "typo")
     const refused = await cli(root, ["research", "verify", "--directory", missing])
-    expect(refused.exitCode).not.toBe(0)
+    expect(refused.exitCode).toBe(1)
     expect(refused.stderr + refused.stdout).toContain("no research record")
     expect(fs.existsSync(path.join(missing, ".research"))).toBe(false)
     // Three CLI boots, each about 8s of start-up on Windows, so this needs more than the package's 30s.
   }, 90_000)
+
+  // The exit codes are documented in packages/research/CLI.md: 0 done, 1 could not, 2 the record failed a check.
+  test("exit 2 when the record fails verify, export or replay, and 1 for an unknown id or away from a terminal", async () => {
+    const root = directory()
+    const project = path.join(root, "project")
+    const store = Store.open(project, { projectId: "project-1" })
+    store.commit({ revisions: [claim()] })
+    ;["{}", "[]"].forEach((text) => store.admit(new TextEncoder().encode(text)))
+    store.commit({ revisions: [receipt()] })
+    store.close()
+
+    const shown = await cli(root, ["research", "show", "claim-1", "--directory", project])
+    expect({ exitCode: shown.exitCode, kind: JSON.parse(shown.stdout).kind }).toEqual({ exitCode: 0, kind: "claim" })
+    const unknown = await cli(root, ["research", "show", "claim-404", "--directory", project])
+    expect(unknown.exitCode).toBe(1)
+    expect(unknown.stderr + unknown.stdout).toContain("no object has the id claim-404")
+
+    // The receipt's step reruns a tool the command line cannot run, so it is unverifiable, never a pass.
+    const replayed = await cli(root, ["research", "replay", "--directory", project])
+    expect({ exitCode: replayed.exitCode, last: replayed.stdout.trim().split("\n").at(-1) }).toEqual({
+      exitCode: 2,
+      last: "1 steps, 0 mismatches, 1 unverifiable",
+    })
+
+    // A ruling counts only when confirmed at a terminal, and a spawned CLI has none.
+    const adopted = await cli(root, ["research", "adopt", "claim-1", "--directory", project])
+    expect(adopted.exitCode).toBe(1)
+
+    const db = new Database(Layout.of(project).database)
+    db.run(`UPDATE commits SET request = '${Canonical.digest(["forged"])}' WHERE seq = 1`)
+    db.close()
+    const verified = await cli(root, ["research", "verify", "--directory", project])
+    expect({ exitCode: verified.exitCode, last: verified.stdout.trim().split("\n").at(-1) }).toEqual({
+      exitCode: 2,
+      last: `${verified.stdout.trim().split("\n").length - 2} problems`,
+    })
+    const exported = await cli(root, ["research", "export", path.join(root, "bundle"), "--directory", project])
+    expect(exported.exitCode).toBe(2)
+    expect(fs.existsSync(path.join(root, "bundle", "verify.mjs"))).toBe(true)
+  }, 120_000)
+
+  test("run exits 1 when the server's research flag is off, before it makes a session", async () => {
+    const root = directory()
+    // A server without the research plugin lists no research agent.
+    const prompted: string[] = []
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url)
+        if (url.pathname === "/api/info")
+          return Response.json({ version: OPENCODE_VERSION, pid: process.pid, urls: [], paths: { tmp: os.tmpdir() } })
+        if (url.pathname === "/api/plugin") return Response.json({ data: [{ id: "opencode.skill" }] })
+        if (url.pathname === "/api/agent") return Response.json({ data: [{ id: "build" }, { id: "plan" }] })
+        prompted.push(url.pathname)
+        return new Response("not found", { status: 404 })
+      },
+    })
+    try {
+      const registration = path.join(root, "state", "opencode", "service-local.json")
+      fs.mkdirSync(path.dirname(registration), { recursive: true })
+      fs.writeFileSync(
+        registration,
+        JSON.stringify({ version: OPENCODE_VERSION, url: server.url.toString(), pid: process.pid, password: "secret" }),
+      )
+      const off = await cli(root, ["research", "run", "why did union density fall?"])
+      expect(off.exitCode).toBe(1)
+      expect(off.stderr + off.stdout).toContain("the server has no research agent")
+      // It stops before a session is made or prompted.
+      expect(prompted).toEqual([])
+    } finally {
+      server.stop(true)
+    }
+  }, 90_000)
 })
+
+function claim() {
+  return ResearchRecord.create({
+    projectId: "project-1",
+    kind: "claim",
+    schema: "claim@1",
+    objectId: "claim-1",
+    parent: "none",
+    author: { voice: "researcher", id: "me" },
+    context: "none",
+    body: { text: "Union density fell.", scope: "", addresses: "none" },
+  })
+}
+
+function receipt() {
+  const blob = (text: string) => ({ digest: Canonical.blobDigest(new TextEncoder().encode(text)), schema: "none" })
+  return ResearchRecord.create({
+    projectId: "project-1",
+    kind: "receipt",
+    schema: "receipt@1",
+    objectId: "receipt-1",
+    parent: "none",
+    author: { voice: "program", id: "research@2.3.0" },
+    context: {
+      run: "run-1",
+      session: "session-1",
+      message: "message-1",
+      call: "call-1",
+      initiator: { voice: "agent", id: "reader" },
+    },
+    body: {
+      at: { started: "2026-11-15T10:00:00Z", ended: "2026-11-15T10:00:01Z" },
+      step: {
+        kind: "tool",
+        tool: "library.find",
+        version: "1",
+        replay: "rerun",
+        input: blob("{}"),
+        output: blob("[]"),
+      },
+      written: [],
+      skills: [],
+      lenses: [],
+      outcome: { status: "ok" },
+    },
+  })
+}

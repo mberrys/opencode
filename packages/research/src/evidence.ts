@@ -1,9 +1,10 @@
 export * as Evidence from "./evidence.js"
 
 import { Canonical, Fragment, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
-import { Compute, Receipt, Tree, Workspace } from "@opencode/research-library"
+import { Compute, Receipt, Skill, Tree, Workspace } from "@opencode/research-library"
 import { Replay, type Store } from "@opencode/research-store"
 import { randomBytes } from "node:crypto"
+import { sources } from "./skills.js"
 
 /** One tool call: who acts, in which context, and the call's idempotency key. */
 export type Call = Receipt.Actor
@@ -176,25 +177,7 @@ export function claim(
     }
     if (item.computation !== undefined)
       throw new Error("each piece of evidence names exactly one fragment or one computation")
-    const fragment = head(graph, item.fragment, "fragment")
-    if (agent && !cutIn(graph, call.context.session, ResearchRecord.refOf(fragment)))
-      throw new Error(
-        `${fragment.objectId} was never shown to this session. Cut it with evidence_quote first, then claim.`,
-      )
-    return {
-      role: item.role,
-      basis: {
-        kind: "quote" as const,
-        cited: [
-          {
-            fragment: ResearchRecord.refOf(fragment),
-            read: [{ start: 0, end: new TextEncoder().encode(fragment.body.selector.quote).length }],
-            insertions: [],
-            secondary: "no" as const,
-          },
-        ],
-      },
-    }
+    return { role: item.role, basis: quoted(graph, call, item.fragment, "claim") }
   })
   const protocol = input.subquestion === undefined ? undefined : protocolOf(graph, call.context.run)
   if (input.subquestion !== undefined && protocol === undefined)
@@ -219,6 +202,95 @@ export function claim(
   )
   const result = { claim: claimed.objectId, evidence: links.map((link) => link.objectId) }
   const written = Receipt.commit(store, call, started, stored("evidence.claim", input, result), [claimed, ...links])
+  return { ...result, receipt: written.receipt.objectId }
+}
+
+/** A quote basis citing one fragment whole, refused unless an agent's own session cut it. */
+function quoted(graph: Graph.Graph, call: Call, objectId: string, then: string) {
+  const fragment = head(graph, objectId, "fragment")
+  if (call.context.initiator.voice === "agent" && !cutIn(graph, call.context.session, ResearchRecord.refOf(fragment)))
+    throw new Error(
+      `${fragment.objectId} was never shown to this session. Cut it with evidence_quote first, then ${then}.`,
+    )
+  return {
+    kind: "quote" as const,
+    cited: [
+      {
+        fragment: ResearchRecord.refOf(fragment),
+        read: [{ start: 0, end: new TextEncoder().encode(fragment.body.selector.quote).length }],
+        insertions: [],
+        secondary: "no" as const,
+      },
+    ],
+  }
+}
+
+/** A claim of this run that the caller named by id. */
+function claimInRun(graph: Graph.Graph, call: Call, objectId: string) {
+  const target = head(graph, objectId, "claim")
+  if (target.context === "none" || target.context.run !== call.context.run)
+    throw new Error(`claim ${objectId} is not a claim of this run`)
+  return target
+}
+
+/**
+ * Attaches a detractor to the claim it disputes: evidence on that claim, with the role `challenges` or `qualifies`,
+ * citing a fragment this session cut, and a note saying what it disputes. The answer shows it beside the claim, and
+ * it never counts towards the claim's tier.
+ */
+export function dispute(
+  store: Store.Store,
+  call: Call,
+  input: {
+    readonly claim: string
+    readonly fragment: string
+    readonly role: "challenges" | "qualifies"
+    readonly note: string
+  },
+) {
+  const started = Receipt.now(call)
+  const note = input.note.trim()
+  if (note === "") throw new Error("say in the note what the quote disputes in the claim")
+  const graph = store.graph()
+  const target = claimInRun(graph, call, input.claim)
+  const link = authored(store, call, "evidence", Receipt.objectId("evidence"), {
+    claim: ResearchRecord.refOf(target),
+    role: input.role,
+    basis: quoted(graph, call, input.fragment, "dispute"),
+    note,
+  })
+  const result = { evidence: link.objectId }
+  const written = Receipt.commit(store, call, started, stored("evidence.dispute", input, result), [link])
+  return { ...result, receipt: written.receipt.objectId }
+}
+
+/**
+ * Records that a search for detractors of a claim found none: a `support` judgment on each piece of the claim's
+ * supporting evidence, whose reason names the searches by their receipts. Like a gap, it rests on searches.
+ */
+export function stands(
+  store: Store.Store,
+  call: Call,
+  input: { readonly claim: string; readonly searched: readonly string[]; readonly reason: string },
+) {
+  const started = Receipt.now(call)
+  const graph = store.graph()
+  const target = claimInRun(graph, call, input.claim)
+  if (input.searched.length === 0) throw new Error("say which searches found no detractor, by their receipts")
+  const searched = input.searched.map((objectId) => head(graph, objectId, "receipt").objectId)
+  const supporting = evidenceOf(graph, ResearchRecord.refOf(target)).filter((link) => link.body.role === "supports")
+  if (supporting.length === 0) throw new Error(`claim ${input.claim} has no supporting evidence to stand on`)
+  const reason = `${input.reason.trim() || "No published detractor was found."} Searched: ${searched.join(", ")}.`
+  const judgments = supporting.map((link) =>
+    authored(store, call, "judgment", Receipt.objectId("judgment"), {
+      type: "support",
+      reason,
+      evidence: ResearchRecord.refOf(link),
+      opinion: "supports",
+    }),
+  )
+  const result = { judgments: judgments.map((item) => item.objectId) }
+  const written = Receipt.commit(store, call, started, stored("evidence.stands", input, result), judgments)
   return { ...result, receipt: written.receipt.objectId }
 }
 
@@ -258,11 +330,41 @@ export function gap(
   return { ...result, receipt: written.receipt.objectId }
 }
 
-/** One setting sets every budget, and it is written into the protocol so two runs can be compared. */
+/**
+ * One setting sets every budget, and it is written into the protocol so two runs can be compared. The deep setting is
+ * the run the layer gates were sized for (board #21, #27): 8 sub-questions with 12 sources each, read in full text, in
+ * up to 3 loop passes, inside 60 minutes, 500 model calls and 25 million input tokens.
+ */
 export function budgets(effort: Effort) {
-  if (effort === "fast") return { subquestions: 2, sourcesPerSubquestion: 3, readFullText: false, gapRounds: 1 }
-  if (effort === "deep") return { subquestions: 8, sourcesPerSubquestion: 20, readFullText: true, gapRounds: 4 }
-  return { subquestions: 4, sourcesPerSubquestion: 8, readFullText: true, gapRounds: 2 }
+  if (effort === "fast")
+    return {
+      subquestions: 2,
+      sourcesPerSubquestion: 3,
+      readFullText: false,
+      gapRounds: 1,
+      minutes: 10,
+      modelCalls: 60,
+      inputTokens: 2_000_000,
+    }
+  if (effort === "deep")
+    return {
+      subquestions: 8,
+      sourcesPerSubquestion: 12,
+      readFullText: true,
+      gapRounds: 3,
+      minutes: 60,
+      modelCalls: 500,
+      inputTokens: 25_000_000,
+    }
+  return {
+    subquestions: 4,
+    sourcesPerSubquestion: 8,
+    readFullText: true,
+    gapRounds: 2,
+    minutes: 30,
+    modelCalls: 200,
+    inputTokens: 10_000_000,
+  }
 }
 
 /** Starts a run: the protocol is written under a new run id, which every later call in the run carries. */
@@ -302,14 +404,68 @@ export interface Open {
   readonly close: string
 }
 
-/** What a run still owes: sub-questions with neither a claim nor a gap, and claims with no evidence. */
-export function status(graph: Graph.Graph, run: string) {
+/** The anti reader's agent id. */
+export const CRITIC = "critic"
+
+/** The call id prefix of a captured model call: `model:<process>#<n>`, numbered per run in each process. */
+export const MODEL_CALL = "model:"
+
+/** The skill every critic receipt pins. A revision is the critic's only when the receipt that wrote it pins it. */
+const DETRACTORS = (() => {
+  const source = sources(CRITIC).find((item) => item.name === "find-detractors")
+  if (source === undefined) throw new Error("the critic is not given the find-detractors skill")
+  return Skill.prepare(source).pin
+})()
+
+/** True when the critic wrote `revision`: its initiator is the critic, and its receipt pins the critic's skill. */
+export function byCritic(graph: Graph.Graph, revision: ResearchRecord.Revision) {
+  if (revision.context === "none" || revision.context.initiator.id !== CRITIC) return false
+  return graph
+    .writers(ResearchRecord.refOf(revision))
+    .some(
+      (entry) =>
+        entry.revision.kind === "receipt" &&
+        entry.revision.body.skills.some((pin) => pin.name === DETRACTORS.name && pin.digest === DETRACTORS.digest),
+    )
+}
+
+/**
+ * The critic's pass over one claim: `disputed` when it attached a detractor to the claim, `stands` when it recorded
+ * that its searches found none, else `none`.
+ */
+export function criticOf(graph: Graph.Graph, claim: ResearchRecord.Revision<"claim">) {
+  const links = evidenceOf(graph, ResearchRecord.refOf(claim))
+  if (links.some((link) => link.body.role !== "supports" && byCritic(graph, link))) return "disputed" as const
+  const judged = links.some((link) =>
+    graph
+      .referrers(link.objectId)
+      .some(
+        (entry) =>
+          graph.isHead(entry) &&
+          entry.revision.kind === "judgment" &&
+          entry.revision.body.type === "support" &&
+          byCritic(graph, entry.revision),
+      ),
+  )
+  return judged ? ("stands" as const) : ("none" as const)
+}
+
+/**
+ * What a run still owes: sub-questions with neither a claim nor a gap, claims the critic has not passed over, and
+ * claims with no evidence. Once the budget is spent, what is left is not owed but disclosed: it moves to `unfinished`,
+ * which the answer shows under its own heading, so the run can finish without a search it can no longer afford.
+ */
+export function status(graph: Graph.Graph, run: string, now = new Date()) {
   const protocol = protocolOf(graph, run)
-  const heads = graph.heads(graph.lastSeq).map((entry) => entry.revision)
-  const inRun = heads.filter((revision) => revision.context !== "none" && revision.context.run === run)
+  const inRun = graph
+    .inRun(run)
+    .filter((entry) => graph.isHead(entry))
+    .map((entry) => entry.revision)
   const claims = inRun.flatMap((revision) => (revision.kind === "claim" ? [revision] : []))
+  // A claim the critic wrote is an objection, not an answer, and is not itself owed a critic's pass.
+  const answers = claims.filter((item) => !byCritic(graph, item))
   const answered = new Set(
-    claims.flatMap((item) => (item.body.addresses === "none" ? [] : [item.body.addresses.subquestion])),
+    answers.flatMap((item) => (item.body.addresses === "none" ? [] : [item.body.addresses.subquestion])),
   )
   const gaps = new Set(
     inRun.flatMap((revision) =>
@@ -317,32 +473,191 @@ export function status(graph: Graph.Graph, run: string) {
     ),
   )
   const evidenced = new Set(
-    heads.flatMap((revision) => (revision.kind === "evidence" ? [revision.body.claim.objectId] : [])),
+    claims.flatMap((item) => (evidenceOf(graph, ResearchRecord.refOf(item)).length > 0 ? [item.objectId] : [])),
   )
-  const open: Open[] = [
-    ...(protocol?.body.subquestions ?? []).flatMap((item) =>
-      answered.has(item.id) || gaps.has(item.id)
-        ? []
-        : [
-            {
-              subquestion: item.id,
-              detail: `${item.text} has no quoted claim and no recorded gap`,
-              close: "search for it again, or record a gap that names the searches",
-            },
-          ],
-    ),
-    ...claims.flatMap((item) =>
-      evidenced.has(item.objectId)
-        ? []
-        : [{ detail: `the claim "${item.body.text}" has no evidence`, close: "cite a fragment, or drop the claim" }],
-    ),
-  ]
+  const budget = spent(graph, run, protocol, now)
+  const unanswered = (protocol?.body.subquestions ?? []).flatMap((item) =>
+    answered.has(item.id) || gaps.has(item.id)
+      ? []
+      : [
+          {
+            subquestion: item.id,
+            detail: `${item.text} has no quoted claim and no recorded gap`,
+            close: "search for it again, or record a gap that names the searches",
+          },
+        ],
+  )
+  const subquestionOf = (item: ResearchRecord.Revision<"claim">) =>
+    item.body.addresses === "none" ? undefined : item.body.addresses.subquestion
+  const unchecked = answers
+    .filter((item) => evidenced.has(item.objectId) && criticOf(graph, item) === "none")
+    .map((item) => ({
+      ...(subquestionOf(item) === undefined ? {} : { subquestion: subquestionOf(item) }),
+      detail: `claim ${item.objectId} ("${item.body.text}") has no critic's pass`,
+      close:
+        "send the critic with the claim's id; it attaches each detractor to the claim, or records that its searches found none",
+    }))
+  const bare = claims.flatMap((item) =>
+    evidenced.has(item.objectId)
+      ? []
+      : [{ detail: `the claim "${item.body.text}" has no evidence`, close: "cite a fragment, or drop the claim" }],
+  )
+  const owed = [...unanswered, ...unchecked]
   return {
     protocol: protocol?.objectId,
     question: protocol?.body.question,
-    claims: claims.length,
+    claims: answers.length,
     gaps: gaps.size,
-    open,
+    open: budget.over ? bare : [...owed, ...bare],
+    unfinished: budget.over ? owed : [],
+    budget,
+  }
+}
+
+export type Budget = ReturnType<typeof spent>
+
+/** What the run has spent against its budget, without the rest of its status. */
+export function budget(graph: Graph.Graph, run: string, now = new Date()) {
+  return spent(graph, run, protocolOf(graph, run), now)
+}
+
+/**
+ * What the run has spent against its protocol's limits: minutes since its first step, the protocol or a model call
+ * made while scoping it, and the model calls captured on the record. `missing` counts calls captured but never
+ * committed, found as holes in their numbers. Over any limit, the run sends no more readers or critics and composes
+ * the answer from what it has.
+ */
+function spent(graph: Graph.Graph, run: string, protocol: ReturnType<typeof protocolOf>, now: Date) {
+  const limits = protocol?.body.budgets ?? {}
+  const number = (key: string) => (typeof limits[key] === "number" ? (limits[key] as number) : undefined)
+  const receipts = graph.inRun(run).flatMap((entry) => (entry.revision.kind === "receipt" ? [entry.revision] : []))
+  const opened = receipts.find(
+    (receipt) => receipt.body.step.kind === "tool" && receipt.body.step.tool === "research.protocol",
+  )
+  const models = receipts.filter((receipt) => receipt.body.step.kind === "model")
+  const first = [opened, ...models].flatMap((receipt) =>
+    receipt === undefined ? [] : [Date.parse(receipt.body.at.started)],
+  )
+  const minutes = opened === undefined ? 0 : Math.floor((now.getTime() - Math.min(...first)) / 60_000)
+  const limit = { minutes: number("minutes"), modelCalls: number("modelCalls") }
+  return {
+    minutes: { used: minutes, ...(limit.minutes === undefined ? {} : { limit: limit.minutes }) },
+    modelCalls: {
+      used: models.length,
+      ...(limit.modelCalls === undefined ? {} : { limit: limit.modelCalls }),
+      missing: holes(models),
+    },
+    over:
+      (limit.minutes !== undefined && minutes >= limit.minutes) ||
+      (limit.modelCalls !== undefined && models.length >= limit.modelCalls),
+  }
+}
+
+/** Model calls numbered by a process but absent from the record: for each process, its highest number less its count. */
+function holes(models: readonly ResearchRecord.Revision<"receipt">[]) {
+  const numbers = Map.groupBy(
+    models.flatMap((receipt) => {
+      const call = receipt.context === "none" ? "" : receipt.context.call
+      const match = call.startsWith(MODEL_CALL) ? /^(.*)#(\d+)$/.exec(call.slice(MODEL_CALL.length)) : null
+      return match === null ? [] : [{ process: match[1], n: Number(match[2]) }]
+    }),
+    (item) => item.process,
+  )
+  return [...numbers.values()].reduce(
+    (sum, items) => sum + Math.max(...items.map((item) => item.n)) - new Set(items.map((item) => item.n)).size,
+    0,
+  )
+}
+
+/** A claim of the run as an agent reads it: its words, its tier, and each quote with the address it was cut from. */
+export interface Listed {
+  readonly claim: string
+  readonly text: string
+  readonly subquestion?: string
+  readonly by: string
+  readonly tier: string
+  readonly critic: "disputed" | "stands" | "none"
+  readonly evidence: readonly {
+    readonly evidence: string
+    readonly role: string
+    readonly by: string
+    readonly note: string
+    readonly fragment?: string
+    readonly quote?: string
+    readonly address?: string
+    readonly title?: string
+    readonly page?: number
+    readonly computation?: string
+  }[]
+}
+
+/**
+ * The run's claims, or one sub-question's or one claim's, read from the record: what a critic or writer is given as
+ * ids becomes text here, so no agent needs another's prose to know what a claim says or where its quote came from.
+ */
+export function claims(
+  store: Store.Reader,
+  graph: Graph.Graph,
+  run: string,
+  filter: { readonly subquestion?: string; readonly claim?: string } = {},
+): Listed[] {
+  const known = facts(store, graph)
+  return graph
+    .inRun(run)
+    .filter((entry) => graph.isHead(entry) && entry.revision.kind === "claim")
+    .map((entry) => entry.revision as ResearchRecord.Revision<"claim">)
+    .filter((item) => filter.claim === undefined || item.objectId === filter.claim)
+    .filter(
+      (item) =>
+        filter.subquestion === undefined ||
+        (item.body.addresses !== "none" && item.body.addresses.subquestion === filter.subquestion),
+    )
+    .map((item) => {
+      const ref = ResearchRecord.refOf(item)
+      return {
+        claim: item.objectId,
+        text: item.body.text,
+        ...(item.body.addresses === "none" ? {} : { subquestion: item.body.addresses.subquestion }),
+        by: item.author.id,
+        tier: Tier.derive({ graph, claim: ref, asOfSeq: graph.lastSeq, facts: known }).tier,
+        critic: criticOf(graph, item),
+        evidence: evidenceOf(graph, ref).flatMap((link): Listed["evidence"][number][] => {
+          const shared = {
+            evidence: link.objectId,
+            role: link.body.role,
+            by: link.author.id,
+            note: link.body.note,
+          }
+          if (link.body.basis.kind === "computation")
+            return [{ ...shared, computation: link.body.basis.output.objectId }]
+          return link.body.basis.cited.map((cite) => {
+            const fragment = graph.get(cite.fragment, "fragment")
+            return {
+              ...shared,
+              fragment: fragment.objectId,
+              quote: fragment.body.selector.quote,
+              ...placeOf(store, graph, fragment),
+            }
+          })
+        }),
+      }
+    })
+}
+
+/** Where a fragment was cut: its work's title, the address of its first sentence, and its page. */
+function placeOf(store: Store.Reader, graph: Graph.Graph, fragment: ResearchRecord.Revision<"fragment">) {
+  const entry = Workspace.find(graph, ResearchRecord.refOf(sourceOf(graph, fragment)))
+  const page = fragment.body.page === "none" ? {} : { page: fragment.body.page.number }
+  if (entry === undefined) return page
+  const located = Workspace.locate(store, graph, entry)
+  const node =
+    located?.representation.objectId === fragment.body.representation.objectId
+      ? located.tree.nodes.find((item) => item.kind === "sentence" && item.start === fragment.body.selector.start)
+      : undefined
+  return {
+    title: entry.title,
+    address: node === undefined ? entry.short : Workspace.addressOf(entry, node),
+    ...page,
   }
 }
 
@@ -436,7 +751,13 @@ function render(
       link.body.basis.kind === "quote"
         ? link.body.basis.cited.map((cite) => {
             const fragment = graph.get(cite.fragment, "fragment")
-            return { role: link.body.role, fragment, number: numberOf(sourceOf(graph, fragment)) }
+            return {
+              role: link.body.role,
+              detractor: link.body.role !== "supports" && byCritic(graph, link),
+              note: link.body.note,
+              fragment,
+              number: numberOf(sourceOf(graph, fragment)),
+            }
           })
         : [],
     )
@@ -445,7 +766,7 @@ function render(
         ? [{ role: link.body.role, run: link.body.basis.run, output: graph.get(link.body.basis.output, "artifact") }]
         : [],
     )
-    return { item, derived, cited, computed }
+    return { item, derived, cited, computed, critic: criticOf(graph, item) }
   })
   const marker = (line: (typeof lines)[number]) => {
     if (line === undefined) return " _(unsupported)_"
@@ -464,9 +785,10 @@ function render(
           ...line.cited.flatMap((cite) => [
             `> ${cite.fragment.body.selector.quote}`,
             "",
-            `— [${cite.number}]${cite.fragment.body.page === "none" ? "" : ` p. ${cite.fragment.body.page.number},`} ${cite.role}${known.verified(ResearchRecord.refOf(cite.fragment)) ? "" : ", **the quote no longer matches its stored text**"}`,
+            `— [${cite.number}]${cite.fragment.body.page === "none" ? "" : ` p. ${cite.fragment.body.page.number},`} ${cite.detractor ? `detractor (${cite.role}): ${cite.note}` : cite.role}${known.verified(ResearchRecord.refOf(cite.fragment)) ? "" : ", **the quote no longer matches its stored text**"}`,
             "",
           ]),
+          ...(line.critic === "stands" ? ["_The critic's search found no published detractor._", ""] : []),
           ...line.computed.flatMap((computation) => [
             `> ${computationOf(store, graph, computation.run)}`,
             "",
@@ -476,10 +798,12 @@ function render(
         ],
   )
   const references = [...numbers].map(([objectId, number]) => {
-    const source = graph.heads(graph.lastSeq).find((entry) => entry.revision.objectId === objectId)!.revision
+    const source = graph.latest(objectId)!.revision
     return `${number}. ${citationOf(graph, ResearchRecord.refOf(source as ResearchRecord.Revision<"source">))}`
   })
-  const open = status(graph, run).open.map((item) => `- ${item.detail}. To close: ${item.close}.`)
+  const owed = status(graph, run)
+  const open = owed.open.map((item) => `- ${item.detail}. To close: ${item.close}.`)
+  const unfinished = owed.unfinished.map((item) => `- ${item.detail}.`)
   return [
     "# Answer",
     "",
@@ -492,6 +816,7 @@ function render(
     "",
     ...references,
     ...(open.length === 0 ? [] : ["", "## Open", "", ...open]),
+    ...(unfinished.length === 0 ? [] : ["", "## Not finished: the run's budget was spent", "", ...unfinished]),
     "",
   ].join("\n")
 }
@@ -518,7 +843,7 @@ function authored<K extends ResearchRecord.Kind>(
 
 /** The newest revision of an object the caller named by id, refused unless it is of the expected kind. */
 function head<K extends ResearchRecord.Kind>(graph: Graph.Graph, objectId: string, kind: K) {
-  const found = graph.heads(graph.lastSeq).find((entry) => entry.revision.objectId === objectId)
+  const found = graph.latest(objectId)
   if (found === undefined || found.revision.kind !== kind) throw new Error(`no ${kind} has the id ${objectId}`)
   return found.revision as ResearchRecord.Revision<K>
 }
@@ -526,26 +851,25 @@ function head<K extends ResearchRecord.Kind>(graph: Graph.Graph, objectId: strin
 /** The run's protocol: the newest protocol revision written under that run. */
 function protocolOf(graph: Graph.Graph, run: string) {
   return graph
-    .heads(graph.lastSeq)
+    .inRun(run)
+    .filter((entry) => graph.isHead(entry))
     .map((entry) => entry.revision)
-    .findLast(
-      (revision): revision is ResearchRecord.Revision<"protocol"> =>
-        revision.kind === "protocol" && revision.context !== "none" && revision.context.run === run,
-    )
+    .findLast((revision): revision is ResearchRecord.Revision<"protocol"> => revision.kind === "protocol")
 }
 
 /** True when the session cut this fragment itself with `evidence.quote`, at or before `asOfSeq`. */
 function cutIn(graph: Graph.Graph, session: string, fragment: Ref.Exact, asOfSeq = graph.lastSeq) {
-  return graph.entries.some(
-    (entry) =>
-      entry.seq <= asOfSeq &&
-      entry.revision.kind === "receipt" &&
-      entry.revision.context !== "none" &&
-      entry.revision.context.session === session &&
-      entry.revision.body.step.kind === "tool" &&
-      entry.revision.body.step.tool === "evidence.quote" &&
-      entry.revision.body.written.some((written) => Ref.equals(written, fragment)),
-  )
+  return graph
+    .writers(fragment)
+    .some(
+      (entry) =>
+        entry.seq <= asOfSeq &&
+        entry.revision.kind === "receipt" &&
+        entry.revision.context !== "none" &&
+        entry.revision.context.session === session &&
+        entry.revision.body.step.kind === "tool" &&
+        entry.revision.body.step.tool === "evidence.quote",
+    )
 }
 
 /** The numbers a quote states, such as 35 in "35%" and 1234.5 in "1,234.5". */
@@ -555,13 +879,12 @@ function numbersIn(quote: string) {
 
 /** The script receipt that wrote a computation's artifact, or `undefined` when no script wrote it. */
 function computedIn(graph: Graph.Graph, artifact: Ref.Exact) {
-  return graph.entries
+  return graph
+    .writers(artifact)
     .map((entry) => entry.revision)
     .find(
       (revision): revision is ResearchRecord.Revision<"receipt"> =>
-        revision.kind === "receipt" &&
-        revision.body.step.kind === "script" &&
-        revision.body.written.some((written) => Ref.equals(written, artifact)),
+        revision.kind === "receipt" && revision.body.step.kind === "script",
     )
 }
 
@@ -584,9 +907,11 @@ function computationOf(store: Store.Reader, graph: Graph.Graph, run: Ref.Exact) 
 
 function evidenceOf(graph: Graph.Graph, claim: Ref.Exact) {
   return graph
-    .heads(graph.lastSeq)
+    .referrers(claim.objectId)
     .flatMap((entry) =>
-      entry.revision.kind === "evidence" && Ref.equals(entry.revision.body.claim, claim) ? [entry.revision] : [],
+      entry.revision.kind === "evidence" && Ref.equals(entry.revision.body.claim, claim) && graph.isHead(entry)
+        ? [entry.revision]
+        : [],
     )
 }
 

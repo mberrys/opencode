@@ -76,6 +76,10 @@
       "node": "./src/database/v1-migration.noop.ts",
       "workerd": "./src/database/v1-migration.noop.ts",
       "default": "./src/database/v1-migration.noop.ts"
+    },
+    "#research": {
+      "workerd": "./src/plugin/research.workerd.ts",
+      "default": "./src/plugin/research.ts"
     }
   },
   "devDependencies": {
@@ -90,6 +94,7 @@
     "@number0/iroh-win32-arm64-msvc": "1.2.0",
     "@number0/iroh-win32-x64-msvc": "1.2.0",
     "@opencode/http-recorder": "workspace:*",
+    "@opencode/research": "workspace:*",
     "@parcel/watcher-darwin-arm64": "2.5.1",
     "@parcel/watcher-darwin-x64": "2.5.1",
     "@parcel/watcher-linux-arm64-glibc": "2.5.1",
@@ -122,7 +127,6 @@
     "@opencode/codemode": "workspace:*",
     "@opencode/plugin": "workspace:*",
     "@opencode/plugin-browser": "workspace:*",
-    "@opencode/research": "workspace:*",
     "@opencode/schema": "workspace:*",
     "@opencode/util": "workspace:*",
     "@parcel/watcher": "2.5.1",

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test"
-import { Canonical, Fragment, Ref, ResearchRecord, Tier } from "@opencode/research-record"
+import { Canonical, Fragment, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
 import { Store } from "@opencode/research-store"
 import fs from "node:fs"
 import os from "node:os"
@@ -8,6 +8,8 @@ import { Add } from "../src/add.js"
 import { Fetch } from "../src/fetch.js"
 import { Find } from "../src/find.js"
 import { Pdf } from "../src/pdf.js"
+import { Polite } from "../src/polite.js"
+import { Receipt } from "../src/receipt.js"
 import { Workspace } from "../src/workspace.js"
 import { PAPER as PDF_PAPER } from "./fixture/pdf.js"
 
@@ -100,6 +102,9 @@ const agent = (overrides: Partial<Add.Options> = {}): Add.Options => ({
     initiator: { voice: "agent", id: "reader" },
   },
   crossref: `${origin}/works/`,
+  openalex: `${origin}/openalex/`,
+  polite: Polite.none,
+  render: false,
   allow: (url) => {
     asked.push(url.href)
     return url.origin === origin
@@ -321,7 +326,7 @@ describe("adding a web page", () => {
     const lib = library()
     asked.splice(0)
     const added = await Add.add(lib.store, { url: `${origin}/moved` }, agent())
-    expect(asked).toEqual([`${origin}/moved`, `${origin}/paper`])
+    expect(asked.slice(0, 2)).toEqual([`${origin}/moved`, `${origin}/paper`])
     expect(lib.store.graph().get(added.copy!, "copy").body.retrieved.from).toBe(`${origin}/paper`)
   })
 
@@ -398,5 +403,56 @@ describe("short addresses", () => {
       sentence: 2,
     })
     expect(ResearchRecord.refOf(Workspace.find(lib.store.graph(), before)!.source)).toEqual(first.source)
+  })
+})
+
+describe("the library's entries", () => {
+  test("are kept across commits that leave the library alone, and worked out again when a work is added", async () => {
+    const lib = library()
+    await Add.add(lib.store, { file: file(lib.directory, "a.md", PAPER) }, agent())
+    const first = Workspace.entries(lib.store.graph())
+    const tool = {
+      tool: "library.search",
+      version: "1",
+      replay: "stored" as const,
+      input: { query: "union" },
+      output: { hits: [] },
+      schema: { input: "library.search-input@1", output: "library.search-output@1" },
+    }
+    Receipt.commit(lib.store, agent(), Receipt.now(agent()), tool, [])
+    const after = lib.store.graph()
+    expect(Workspace.entries(after)).toBe(first)
+    await Add.add(lib.store, { file: file(lib.directory, "b.txt", "Another work entirely.") }, agent())
+    const grown = lib.store.graph()
+    const entries = Workspace.entries(grown)
+    expect(entries).not.toBe(first)
+    // The same entries a graph built from scratch gives.
+    const fresh = Workspace.entries(Graph.make(grown.projectId, grown.entries))
+    const view = (list: readonly Workspace.Entry[]) =>
+      list.map((entry) => ({ short: entry.short, title: entry.title, source: entry.source.revisionId }))
+    expect(view(entries)).toEqual(view(fresh))
+    expect(entries).toHaveLength(2)
+  })
+})
+
+describe("searching a warmed library", () => {
+  test("finds a work added after the warm-up, ranks as a cold search does, and counts every grep match", async () => {
+    const lib = library()
+    await Add.add(lib.store, { file: file(lib.directory, "a.md", PAPER) }, agent())
+    Workspace.clearCache()
+    const cold = Find.search(lib.store, { query: "union wage inequality" })
+    await Find.warm(lib.store)
+    expect(Find.search(lib.store, { query: "union wage inequality" })).toEqual(cold)
+
+    await Add.add(
+      lib.store,
+      { file: file(lib.directory, "b.md", "# Later\n\nUnion density fell. Union decline followed.\n") },
+      agent(),
+    )
+    const shorts = Find.search(lib.store, { query: "union" }).hits.map((hit) => hit.short)
+    expect(new Set(shorts).size).toBe(2)
+    const grep = Find.grep(lib.store, { pattern: "union", limit: 1 })
+    expect({ hits: grep.hits.length, truncated: grep.truncated }).toEqual({ hits: 1, truncated: true })
+    expect(Find.grep(lib.store, { pattern: "union", limit: 200 }).hits.length).toBe(4)
   })
 })

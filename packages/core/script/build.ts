@@ -24,6 +24,7 @@ const result = await Bun.build({
     "#sqlite",
     "#pty",
     "#claude-agent-sdk",
+    "#research",
     "#persistent-pty-binary",
     "#fff",
     "#photon-wasm",
