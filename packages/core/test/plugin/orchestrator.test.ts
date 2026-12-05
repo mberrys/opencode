@@ -224,6 +224,8 @@ describe("OrchestratorPlugin", () => {
       const plain = request(parentID, OrchestratorPlugin.ID, base)
       yield* Effect.forEach(hooks, (hook) => hook(plain))
       expect(plain.system[0]!.text).toBe(head)
+      // Code Mode's catalog never lists subagent; the model must still know it can call it (live test A3).
+      expect(OrchestratorPlugin.PROMPT).toContain("never from inside an execute script")
       // A request whose system is reused must not get the prompt twice.
       yield* Effect.forEach(hooks, (hook) => hook(plain))
       expect(plain.system[0]!.text).toBe(head)
