@@ -11,6 +11,8 @@ import { MODEL_CALL } from "./evidence.js"
 const LEAD = "research"
 const EARLY_PER_SESSION = 8
 const EARLY_SESSIONS = 8
+/** The frame types that end a Responses call on its socket: `response.completed`, or how it failed. */
+const SOCKET_END = /"type"\s*:\s*"(response\.completed|response\.failed|response\.incomplete|error)"/
 
 interface Kept {
   readonly run: string
@@ -36,7 +38,9 @@ interface Done {
  *
  * It is a plugin of its own because hooks run in registration order, and only a hook registered after every plugin that
  * rewrites requests sees the body that was sent (check C1). Core registers it last, behind the `research` flag. Calls
- * from sessions outside a research run, and in projects without a record, are not kept. The lead's calls before it
+ * from sessions outside a research run, and in projects without a record, are not kept. A call over a provider's
+ * WebSocket is kept the same way, as the frames sent and the frames received. A plugin's own `experimental.generate`
+ * call belongs to no session, so it belongs to no run and is not kept. The lead's calls before it
  * writes the protocol are held in memory, a few per session, and kept once the session has a run.
  */
 export const Capture = Plugin.define({
@@ -132,6 +136,54 @@ export const Capture = Plugin.define({
         const body = new Uint8Array(yield* Effect.promise(() => event.request.clone().arrayBuffer()))
         pending.set(event.request, { run, started, body })
       }).pipe(Effect.catchCause((cause) => Effect.logWarning("research capture could not read a request", { cause }))),
+    )
+
+    // A WebSocket model call (the OpenAI Responses socket, used by providers that offer it) is the frames sent for one
+    // request and the frames received until the response ends. Each session has one socket and one call at a time.
+    const sockets = new Map<Session.ID, Kept & { sent: string[]; received: string[] }>()
+    const encode = (frames: readonly string[]) => new TextEncoder().encode(frames.join("\n"))
+
+    yield* ctx.session.hook("experimental.ws.send", (event) =>
+      Effect.gen(function* () {
+        const open = sockets.get(event.sessionID)
+        if (open !== undefined && open.received.length === 0) return void open.sent.push(event.frame)
+        const run = yield* runOf(event.sessionID)
+        if (run === "none" && event.agent !== LEAD) return
+        sockets.set(event.sessionID, {
+          run,
+          started: new Date().toISOString(),
+          body: new Uint8Array(),
+          sent: [event.frame],
+          received: [],
+        })
+      }).pipe(Effect.catchCause((cause) => Effect.logWarning("research capture could not read a frame", { cause }))),
+    )
+
+    yield* ctx.session.hook("experimental.ws.receive", (event) =>
+      Effect.gen(function* () {
+        const open = sockets.get(event.sessionID)
+        if (open === undefined) return
+        open.received.push(event.frame)
+        const ended = SOCKET_END.exec(event.frame)
+        if (ended === null) return
+        sockets.delete(event.sessionID)
+        const run = open.run === "none" ? yield* runOf(event.sessionID) : open.run
+        finish(
+          {
+            session: event.sessionID,
+            agent: event.agent,
+            provider: String(event.model.providerID),
+            model: String(event.model.id),
+            started: open.started,
+            body: encode(open.sent),
+            response: {
+              body: encode(open.received),
+              ...(ended[1] === "response.completed" ? {} : { error: `ws-${ended[1]}` }),
+            },
+          },
+          run,
+        )
+      }).pipe(Effect.catchCause((cause) => Effect.logWarning("research capture could not keep a frame", { cause }))),
     )
 
     yield* ctx.session.hook("http.response", (event) =>

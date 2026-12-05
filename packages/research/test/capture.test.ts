@@ -181,7 +181,17 @@ describe("model-call capture", () => {
       // The model call reads the response the hook handed on.
       return await after.response.text()
     }
-    return { send, close: () => Effect.runPromise(Scope.close(scope, Exit.void)) }
+    const socket = async (
+      sessionID: string,
+      sent: readonly string[],
+      received: readonly string[],
+      agent = "reader",
+    ) => {
+      const base = { sessionID, agent, model: { id: "fake-1", providerID: "fake" }, kind: "primary" }
+      for (const frame of sent) await Effect.runPromise(hooks["experimental.ws.send"]!({ ...base, frame }))
+      for (const frame of received) await Effect.runPromise(hooks["experimental.ws.receive"]!({ ...base, frame }))
+    }
+    return { send, socket, close: () => Effect.runPromise(Scope.close(scope, Exit.void)) }
   }
 
   const settle = () => new Promise((resolve) => setTimeout(resolve, 50))
@@ -249,6 +259,46 @@ describe("model-call capture", () => {
     expect(calls).toHaveLength(2)
     expect(calls.map((id) => id.replace(/^model:[0-9a-f]+#/, ""))).toEqual(["1", "2"])
     expect(Evidence.status(store.graph(), started.run).budget.modelCalls).toEqual({ used: 2, limit: 60, missing: 0 })
+    await host.close()
+  })
+
+  test("keeps a call made over a provider's WebSocket: the frames sent, and those received until it ends", async () => {
+    const dir = directory()
+    const store = Store.open(dir, { projectId: "project-1" })
+    opened.push(store)
+    const started = Evidence.protocol(store, call("session-lead"), plan("deep"))
+    const host = await plugin(dir, { "session-reader": "session-lead" })
+    await host.socket(
+      "session-reader",
+      ['{"type":"response.create","n":1}'],
+      ['{"type":"response.output_text.delta","delta":"hi"}', '{"type":"response.completed"}'],
+    )
+    await host.socket("session-reader", ['{"type":"response.create","n":2}'], ['{"type":"response.failed"}'])
+    const receipts = store
+      .graph()
+      .inRun(started.run)
+      .flatMap((entry) =>
+        entry.revision.kind === "receipt" && entry.revision.body.step.kind === "model" ? [entry.revision] : [],
+      )
+    const read = (digest: string) => new TextDecoder().decode(store.readBlob(digest as never))
+    expect(
+      receipts.map((item) => {
+        const step = item.body.step
+        if (step.kind !== "model" || step.response === "none") throw new Error("expected a stored response")
+        return { request: read(step.request.digest), response: read(step.response.digest), outcome: item.body.outcome }
+      }),
+    ).toEqual([
+      {
+        request: '{"type":"response.create","n":1}',
+        response: '{"type":"response.output_text.delta","delta":"hi"}\n{"type":"response.completed"}',
+        outcome: { status: "ok" },
+      },
+      {
+        request: '{"type":"response.create","n":2}',
+        response: '{"type":"response.failed"}',
+        outcome: { status: "failed", error: "ws-response.failed" },
+      },
+    ])
     await host.close()
   })
 
