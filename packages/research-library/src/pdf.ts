@@ -52,7 +52,9 @@ export async function blocks(bytes: Uint8Array): Promise<Extracted> {
     for (let number = 1; number <= document.numPages; number++) {
       const page = await document.getPage(number)
       const content = await page.getTextContent()
-      const items = respace(content.items as TextItem[], await spacesOf(page, OPS))
+      const raw = content.items as TextItem[]
+      // A page without text (a scan with no OCR layer) skips the operator list, which would decode its images.
+      const items = raw.some((item) => item.str.trim() !== "") ? respace(raw, await spacesOf(page, OPS)) : raw
       const [, y0, , y1] = page.view
       pages.push({ lines: ordered(linesOf(items, number)), height: Math.abs(y1 - y0) || 792 })
       page.cleanup()
@@ -313,17 +315,17 @@ function dropRunning(pages: readonly { lines: Line[]; height: number }[]) {
       if (on >= 2) return true
       // A short article shows each of its alternating heads only twice: the very same words at the very same place
       // on one other page are enough.
-      const twin = heads
-        .get(other)
-        ?.some(
-          (head) =>
-            head.side === mine.side &&
-            head.key === mine.key &&
-            mine.key.length >= 12 &&
-            Math.abs(head.line.box[1] - line.box[1]) <= 1 &&
-            Math.abs(head.line.box[0] - line.box[0]) <= 1 &&
-            Math.abs(head.line.box[2] - line.box[2]) <= 1,
-        )
+      const twin = heads.get(other)?.some(
+        (head) =>
+          head.side === mine.side &&
+          head.key === mine.key &&
+          // The very same words: letters alone would let `Research Question 1` stand for `Research Question 2`.
+          head.line.text.replace(/\s+/g, " ").toLowerCase() === line.text.replace(/\s+/g, " ").toLowerCase() &&
+          mine.key.length >= 12 &&
+          Math.abs(head.line.box[1] - line.box[1]) <= 1 &&
+          Math.abs(head.line.box[0] - line.box[0]) <= 1 &&
+          Math.abs(head.line.box[2] - line.box[2]) <= 1,
+      )
       if (twin) return true
     }
     return false
@@ -432,7 +434,8 @@ function group(lines: readonly Line[]): Block[] {
   const flush = (last = false) => {
     const done = paragraph.take()
     if (done !== undefined) blocks.push({ kind: "paragraph", ...done })
-    if (deferred.length === 0) return
+    // At the end, a note still held open from an earlier flush comes out too.
+    if (deferred.length === 0 && !last) return
     // Hold the notes while the text before them is mid-sentence (a quotation set off on the next page, say).
     if (!last && done !== undefined && !SENTENCE_END.test(done.text)) return
     for (const line of deferred) {
@@ -708,8 +711,12 @@ function builder(words: Vocabulary) {
       }
       if (HYPHEN_END.test(text)) {
         const join = joinAt(text, line.text, words)
-        if (join === "drop") text = text.slice(0, -1)
-        else if (join === "space") text += " "
+        if (join === "drop") {
+          text = text.slice(0, -1)
+          // The dropped hyphen was the last character of the line before; its placement ends one sooner.
+          const end = layout.at(-1)
+          if (end !== undefined && end.end > text.length) layout[layout.length - 1] = { ...end, end: text.length }
+        } else if (join === "space") text += " "
         else if (text.endsWith("\u2010")) text = text.slice(0, -1) + "-"
       } else text += " "
       const start = text.length

@@ -271,4 +271,32 @@ describe("reading order and words across lines", () => {
     ])
     expect(broken.join(" ")).toContain("a computation joins again, while a count of twenty-two keeps its hyphen.")
   })
+
+  test("keeps a note left open at the end of the document", async () => {
+    const texts = await text([
+      [...filler(1), note(100, "1 A note that stops at the foot of its page without an ending")],
+      [{ size: 14, x: 72, y: 720, text: "Methods" }, ...filler(2)],
+    ])
+    expect(texts).toContain("1 A note that stops at the foot of its page without an ending")
+  })
+
+  test("a dropped line-end hyphen leaves the line's placement ending where its text now ends", async () => {
+    const read = await Pdf.blocks(
+      makePdf([[body(700, "The record differs from a compu-"), body(686, "tation of it, which is long.")]]),
+    )
+    const block = read.blocks[0]!
+    expect(block.text).toBe("The record differs from a computation of it, which is long.")
+    const [first, second] = block.layout ?? []
+    expect(first!.end).toBe("The record differs from a compu".length)
+    expect(second!.start).toBe(first!.end)
+  })
+
+  test("keeps top lines on two pages that differ only in a number", async () => {
+    const texts = await text([
+      [{ size: 11, x: 72, y: 740, text: "Research Question 1" }, ...filler(1, 720)],
+      [{ size: 11, x: 72, y: 740, text: "Research Question 2" }, ...filler(2, 720)],
+    ])
+    expect(texts.join("\n")).toContain("Research Question 1")
+    expect(texts.join("\n")).toContain("Research Question 2")
+  })
 })
