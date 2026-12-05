@@ -12,6 +12,11 @@ import { Schema } from "effect"
  */
 
 export const DEFAULT_LIMITS = { rounds: 20, minutes: 120, usd: 5 } as const
+/**
+ * Quick loops (`/goal`, `/loop watch`): the off-ramp for simple asks such as monitoring a job. No contract, baseline,
+ * critic or tree, and no git needed; a reviewer judges each turn. Rounds count reviewer rounds here.
+ */
+export const QUICK_LIMITS = { rounds: 50, minutes: 240, usd: 1 } as const
 /** OpenResearch stops after about three consecutive failed or regressed runs. */
 export const MAX_FAILURES = 3
 /** Two unanswered runs on one node means the loop asks the user (OpenResearch repair.md). */
@@ -19,6 +24,8 @@ export const MAX_REPAIRS = 2
 /** Continuations without any change to the loop before it pauses. */
 export const MAX_STALLS = 3
 export const MAX_REPLICATES = 5
+/** Objective loops: the backstop on reviewer rounds, as upstream /goal's MAX_ROUNDS. */
+export const MAX_JUDGED = 50
 /** The API's minimum task budget. */
 export const MIN_TASK_BUDGET = 20_000
 export const MAX_TASK_BUDGET = 1_000_000
@@ -150,6 +157,17 @@ export const State = Schema.Struct({
   nodes: Schema.Array(Node),
   report: Schema.optionalKey(Schema.String),
   proposals: Schema.Array(Proposal),
+  /**
+   * `metric` (the default) runs the experiment tree; `objective` has no number to move and runs until a reviewer finds
+   * the goal met from evidence, as upstream's `/goal` did before loop mode superseded it (Michael, 2026-12-05).
+   */
+  kind: Schema.optionalKey(Schema.Literals(["metric", "objective"])),
+  /** Objective loops: continuations sent since the loop started or was last resumed. */
+  judged: Schema.optionalKey(Schema.Finite),
+  /** Objective loops: the reviewer's last reason, to tell a stall from progress. */
+  verdict: Schema.optionalKey(Schema.String),
+  /** Quick loops run on the session's own agent, at low effort, with no report file. Always objective. */
+  quick: Schema.optionalKey(Schema.Boolean),
 })
 export type State = typeof State.Type
 
@@ -330,9 +348,18 @@ export function addBeta(header: string | null, beta: string) {
 }
 
 /** What the loop needs next, told to the lead in every continuation. */
+/** Reviewer rounds an objective loop may use: its round budget, which the user can raise. */
+export function judgeLimit(loop: State) {
+  return loop.limits.rounds
+}
+
 export function nextStep(loop: State) {
+  if (loop.quick)
+    return "Take the next concrete step. To watch something, start one background shell that sleeps and then checks it (for example `sleep 300 && <check>`) and end the turn; it wakes you with the result. End each turn with the evidence. If the ask turns out to need experiments on a number, say so: the user can start a full loop with /loop."
+  if (loop.kind === "objective")
+    return "Take the next concrete step toward the goal. Before you end the turn, verify the result and show the evidence: command output, test results or the relevant file contents. A reviewer checks the goal against that evidence."
   if (loop.contract === undefined)
-    return "Fix the check contract with loop_contract: the run command, the metric it prints, its direction, the smallest gain that counts, and the replicates per node."
+    return "If the goal has a number to move, fix the check contract with loop_contract: the run command, the metric it prints, its direction, the smallest gain that counts, and the replicates per node. If it has none (a feature to ship, a question to answer), call loop_judge instead: the loop then runs until a reviewer finds the goal met from evidence."
   const base = baseline(loop)!
   if (lastAnswered(base) === undefined) return `Run the baseline with loop_run node=${base.id}.`
   const open = loop.nodes.filter((item) => item.parent === loop.focus && item.status === "provisional")
@@ -377,15 +404,46 @@ export function tree(loop: State) {
   return lines.join("\n")
 }
 
+/**
+ * Every run of the loop, or of one node, newest last: the user's view of OpenResearch's `orx runs` and
+ * `orx metrics` (alphaXiv/OpenResearch, MIT), written for this tree.
+ */
+export function runs(loop: State, nodeID?: string) {
+  const metric = loop.contract?.metric ?? "metric"
+  const lines = loop.nodes
+    .filter((item) => nodeID === undefined || item.id === nodeID)
+    .flatMap((item) =>
+      item.runs.map((run) => {
+        const values = run.values.map((value) => format(value)).join(", ")
+        const codes = run.exitCodes.join(", ")
+        const seconds = run.endedAt === undefined ? "?" : ((run.endedAt - run.startedAt) / 1000).toFixed(0)
+        return `- ${item.id} ${run.id}${run.heldout ? " (held-out)" : ""} @${run.commit.slice(0, 8)}: ${metric}=${values || "none"} · exit ${codes || "?"} · ${seconds}s · ${run.answered ? "answered" : "no answer"}${run.error ? ` · ${run.error}` : ""}`
+      }),
+    )
+  return lines.length > 0 ? lines.join("\n") : nodeID ? `No runs of ${nodeID} yet.` : "No runs yet."
+}
+
+/** Why the user may not prune a node, or undefined. Pruning steers; it never undoes a recorded answer's meaning. */
+export function pruneBlocker(loop: State, item: Node | undefined, id: string) {
+  if (item === undefined) return `No node ${id}.`
+  if (item.parent === undefined) return "The baseline cannot be pruned."
+  if (item.status === "promoted" || item.status === "rejected") return `${item.id} is already ${item.status}.`
+  return undefined
+}
+
 export function status(loop: State, spentUsd: number, now: number) {
   const minutes = (now - loop.startedAt) / 60_000
   return [
     `Loop ${loop.status}: ${loop.goal}`,
     loop.reason ? `Reason: ${loop.reason}` : undefined,
-    `Round ${loop.round} of ${loop.limits.rounds} · ${minutes.toFixed(0)} of ${loop.limits.minutes} minutes · $${spentUsd.toFixed(2)} of $${loop.limits.usd.toFixed(2)} · ${loop.failures} consecutive failures of ${MAX_FAILURES}`,
-    loop.contract
-      ? `Contract: \`${loop.contract.command}\` → ${loop.contract.metric} (${loop.contract.direction}), win > ${format(Math.max(loop.contract.minGain, noise(loop)))}, ${loop.contract.replicates} replicate(s)${loop.contract.heldout ? `, held-out \`${loop.contract.heldout}\`` : ""}`
-      : "Contract: not fixed yet",
+    loop.kind === "objective"
+      ? `${loop.quick ? "Quick" : "Objective"} loop: reviewer round ${loop.judged ?? 0} of ${judgeLimit(loop)} · ${minutes.toFixed(0)} of ${loop.limits.minutes} minutes · $${spentUsd.toFixed(2)} of $${loop.limits.usd.toFixed(2)}`
+      : `Round ${loop.round} of ${loop.limits.rounds} · ${minutes.toFixed(0)} of ${loop.limits.minutes} minutes · $${spentUsd.toFixed(2)} of $${loop.limits.usd.toFixed(2)} · ${loop.failures} consecutive failures of ${MAX_FAILURES}`,
+    loop.kind === "objective"
+      ? "Judged by a reviewer from evidence (no metric)."
+      : loop.contract
+        ? `Contract: \`${loop.contract.command}\` → ${loop.contract.metric} (${loop.contract.direction}), win > ${format(Math.max(loop.contract.minGain, noise(loop)))}, ${loop.contract.replicates} replicate(s)${loop.contract.heldout ? `, held-out \`${loop.contract.heldout}\`` : ""}`
+        : "Contract: not fixed yet",
     loop.nodes.length > 0 ? tree(loop) : undefined,
   ]
     .filter((line) => line !== undefined)

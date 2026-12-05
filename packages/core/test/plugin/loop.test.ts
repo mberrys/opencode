@@ -62,7 +62,26 @@ const install = Effect.fnUntraced(function* (
   const sent: { sessionID: string; text: string }[] = []
   const hooks = new Map<string, (event: never) => Effect.Effect<void>>()
   const switched: string[] = []
+  const changed: unknown[] = []
+  const verdicts: string[] = []
+  const rpc: { get?: (input: { sessionID: string }) => Effect.Effect<unknown> } = {}
   const context = host({
+    rpc: Object.assign(
+      () => {
+        throw new Error("unused rpc.client")
+      },
+      {
+        // SAFETY: loop serves goal's one RPC; these tests read its `get` handler and `changed` events.
+        register: ((_definition: unknown, handlers: typeof rpc) =>
+          Effect.sync(() => {
+            rpc.get = handlers.get
+            return {
+              dispose: Effect.void,
+              events: { emit: (_name: string, data: unknown) => Effect.sync(() => void changed.push(data)) },
+            }
+          })) as never,
+      },
+    ),
     agent: agentHost(agent),
     location: new Location.Info({
       directory: AbsolutePath.make(dir),
@@ -110,6 +129,8 @@ const install = Effect.fnUntraced(function* (
       synthetic: (input) => Effect.sync(() => void sent.push(input as never)) as never,
       switchAgent: (input) => Effect.sync(() => void switched.push(input.agent)) as never,
       interrupt: () => Effect.void as never,
+      generate: () => Effect.sync(() => ({ text: verdicts.shift() ?? "" })) as never,
+      context: () => Effect.succeed([{ type: "assistant", content: [{ type: "tool" }] }]) as never,
       hook: ((name: string, callback: never) =>
         Effect.sync(() => {
           hooks.set(name, callback)
@@ -130,11 +151,11 @@ const install = Effect.fnUntraced(function* (
         context: unknown,
       ) => Effect.Effect<{ content: string }, { message: string }>
     )(input, { ...as, messageID: "msg_1", id: "call_1", progress: () => Effect.void })
-  const command = (text: string) =>
-    commands.get("loop")!.execute({ sessionID: lead, prompt: { text }, delivery: "queue" })
+  const command = (text: string, name = "loop") =>
+    commands.get(name)!.execute({ sessionID: lead, prompt: { text }, delivery: "queue" })
   const state = () =>
     LoopModel.decode(store.get(`loop:${lead}`)).pipe((option) => (option._tag === "Some" ? option.value : undefined))
-  return { agent, tools, call, command, state, sent, hooks, switched, store }
+  return { agent, tools, call, command, state, sent, hooks, switched, store, changed, verdicts, rpc }
 })
 
 const fails = <A, E extends { message: string }>(effect: Effect.Effect<A, E>) =>
@@ -214,6 +235,20 @@ describe("LoopPlugin", () => {
         notes: "Larger values score higher.",
       })
       expect(loop.state()).toMatchObject({ focus: "n1", round: 2, failures: 0 })
+
+      // OpenResearch-style views and steering: tree, runs, logs, prune.
+      yield* loop.command("tree")
+      expect(loop.sent.at(-1)?.text).toContain("- n1 Value 3 [promoted] score=3 (gain 2) ← focus")
+      yield* loop.command("runs n1")
+      expect(loop.sent.at(-1)?.text).toMatch(/^- n1 r\S* @\w{8}: score=3, 3 · exit 0, 0 · \d+s · answered$/)
+      yield* loop.command("logs n1")
+      expect(loop.sent.at(-1)?.text).toContain("config: value=3")
+      yield* loop.call("loop_node", { parent: "n1", title: "Value 9", hypothesis: "Even bigger." })
+      expect(yield* fails(loop.command("prune n0") as never)).toContain("baseline")
+      yield* loop.command("prune n2 too risky")
+      expect(loop.state()!.nodes[2]).toMatchObject({ status: "rejected", notes: "Pruned by the user: too risky" })
+      expect(loop.state()!.failures).toBe(0)
+      expect(loop.sent.at(-1)?.text).toContain("The user pruned n2")
 
       // Lessons: guarded, reviewed, and adopted only by the user.
       const skill =
@@ -302,7 +337,7 @@ describe("LoopPlugin", () => {
         yield* fire([{ kind: "subagent", sessionID: lead, childSessionID: critic, agent: "general", description: "x" }])
         expect(loop.sent.at(-1)?.text).not.toContain("<loop-state>")
         yield* fire()
-        expect(loop.sent.at(-1)?.text).toContain("Next step: Fix the check contract")
+        expect(loop.sent.at(-1)?.text).toContain("fix the check contract with loop_contract")
         yield* fire()
         yield* fire()
         expect(loop.state()?.status).toBe("setup")
@@ -363,6 +398,81 @@ describe("LoopPlugin", () => {
       const criticEvent = { agent: "loop-critic", sessionID: critic, tools: { ...tools }, system: [], messages: [] }
       yield* loop.hooks.get("context")!(criticEvent as never)
       expect(Object.keys(criticEvent.tools).sort()).toEqual(["loop_review", "loop_status", "read"])
+    }),
+  )
+
+  it.live("runs /goal as a quick loop: no git, no agent switch, judged until done, shown on the goal pill", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped()).path
+      const loop = yield* install(dir)
+      yield* loop.command("ship the docs", "goal")
+      expect(loop.state()).toMatchObject({ status: "active", kind: "objective", quick: true, repo: "", judged: 0 })
+      expect(loop.state()?.limits).toEqual(LoopModel.QUICK_LIMITS)
+      expect(loop.switched).toEqual([])
+      expect(loop.sent.at(-1)?.text).toContain("quick loop")
+      expect(yield* loop.rpc.get!({ sessionID: lead })).toMatchObject({ objective: "ship the docs", status: "active" })
+
+      const idle = loop.hooks.get("experimental.idle")!
+      const fire = (background: unknown[] = []) => idle({ sessionID: lead, background } as never)
+      loop.verdicts.push('{"verdict":"continue","reason":"docs half written","next_step":"write the rest"}')
+      yield* fire()
+      expect(loop.state()).toMatchObject({ judged: 1, stalls: 0, verdict: "docs half written" })
+      expect(loop.sent.at(-1)?.text).toContain("Next step: write the rest")
+
+      // Monitoring: the reviewer may wait on the lead's own background shell.
+      loop.verdicts.push('{"verdict":"wait","reason":"sleep 300 && check"}')
+      yield* fire([{ kind: "shell", sessionID: lead, command: "sleep 300 && check" }])
+      expect(loop.state()).toMatchObject({ status: "active", judged: 1 })
+
+      loop.verdicts.push('{"verdict":"done","reason":"docs merged"}')
+      yield* fire()
+      expect(loop.state()).toMatchObject({ status: "complete" })
+      expect(loop.state()?.report).toBeUndefined()
+      expect(loop.sent.at(-1)?.text).toBe("Goal met: docs merged")
+      expect(loop.changed.at(-1)).toMatchObject({ sessionID: lead, goal: { status: "complete" } })
+    }),
+  )
+
+  it.live("starts /loop watch as a quick loop at low effort, and pauses on a repeated reason", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped()).path
+      const loop = yield* install(dir)
+      expect(yield* fails(loop.command("raise the score") as never)).toContain("needs a git repository")
+      yield* loop.command("watch the nightly build")
+      expect(loop.state()).toMatchObject({ goal: "Watch: the nightly build", quick: true })
+      expect(loop.sent.at(-1)?.text).toContain("sleep 300")
+
+      const request = (sessionID: Session.ID) => ({
+        sessionID,
+        agent: "build",
+        model: { id: "claude-sonnet-5-5", providerID: "anthropic" },
+        kind: "chat",
+        request: new Request("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: 64000, messages: [] }),
+        }),
+      })
+      const own = request(lead)
+      yield* loop.hooks.get("http.request")!(own as never)
+      expect(((yield* Effect.promise(() => own.request.json())) as { output_config: unknown }).output_config).toEqual({
+        effort: "medium",
+        task_budget: { type: "tokens", total: 100_000 },
+      })
+      const worker = request(critic)
+      yield* loop.hooks.get("http.request")!(worker as never)
+      expect(
+        ((yield* Effect.promise(() => worker.request.json())) as { output_config: { effort: string } }).output_config
+          .effort,
+      ).toBe("low")
+
+      const idle = loop.hooks.get("experimental.idle")!
+      for (let turn = 0; turn < 4; turn++) {
+        loop.verdicts.push('{"verdict":"continue","reason":"build still running"}')
+        yield* idle({ sessionID: lead, background: [] } as never)
+      }
+      expect(loop.state()).toMatchObject({ status: "paused" })
+      expect(loop.state()?.reason).toContain("Not making progress")
     }),
   )
 })

@@ -115,7 +115,6 @@ import { LoopPlugin } from "./loop.js"
 import { ForkNoticePlugin } from "./fork-notice.js"
 import { HomeMemoryPlugin } from "./home-memory.js"
 import { PlanPlugin } from "./plan.js"
-import { GoalPlugin } from "./goal.js"
 import { DeliveryPlugin } from "./delivery.js"
 import { ModelsDevPlugin } from "./models-dev.js"
 import { McpCodeModeDefaultsPlugin } from "./mcp-codemode-defaults.js"
@@ -324,7 +323,8 @@ const pre = [
   HomeMemoryPlugin.Plugin,
   PlanPlugin.Plugin,
   CommandPlugin.Plugin,
-  GoalPlugin.Plugin,
+  // Fork-only: upstream GoalPlugin (goal.ts, kept unedited) is not registered. Loop mode supersedes it: /goal starts
+  // a quick loop, and loop serves the Goal RPC that the goal pill reads.
   Delivery,
   SkillPlugin.Plugin,
   VcsHgPlugin.Plugin,
