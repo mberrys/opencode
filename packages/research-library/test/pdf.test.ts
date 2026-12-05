@@ -172,6 +172,24 @@ describe("reading order and words across lines", () => {
     expect(all).toContain("Page 7 has a line of body text numbered 1")
   })
 
+  test("finds running heads and page numbers on a page whose media box does not start at y = 0", async () => {
+    // The paper above, drawn 500 points higher on pages whose bottom edge is at y = 500.
+    const lift = (lines: readonly Drawn[]) => lines.map((line) => ({ ...line, y: line.y + 500 }))
+    const head = (page: number): Drawn[] => [
+      { size: 9, x: 72, y: 760, text: "Western and Rosenfeld, Unions and inequality" },
+      { size: 9, x: 300, y: 40, text: String(page) },
+    ]
+    const page = (number: number, text: string): Drawn[] => [...head(number), { size: 11, x: 72, y: 700, text }]
+    const read = await Pdf.blocks(
+      makePdf(
+        [page(1, "First page text."), page(2, "Second page text."), page(3, "Third page text.")].map(lift),
+        [0, 500, 612, 1292],
+      ),
+    )
+    expect(read.dropped).toBe(6)
+    expect(read.blocks.map((block) => block.text).join(" ")).toBe("First page text. Second page text. Third page text.")
+  })
+
   test("drops alternating running heads that a short article shows only twice each", async () => {
     const left: Drawn = { size: 9, x: 72, y: 760, text: "Journal of Examples, No 6, pp. 120-125." }
     const right: Drawn = { size: 9, x: 330, y: 760, text: "Author: review of an earlier book" }

@@ -26,6 +26,13 @@ interface Line {
   box: Box
 }
 
+/** A page's lines, and its height and bottom edge in the units of the lines' boxes (the bottom need not be y = 0). */
+interface Page {
+  readonly lines: Line[]
+  readonly height: number
+  readonly bottom: number
+}
+
 interface TextItem {
   readonly str: string
   readonly transform: readonly number[]
@@ -44,11 +51,14 @@ interface TextItem {
  */
 export async function blocks(bytes: Uint8Array): Promise<Extracted> {
   const { getDocument, OPS } = await import("pdfjs-dist/legacy/build/pdf.mjs")
+  // pdf.js runs its worker in-process ("fake worker") by importing `./pdf.worker.mjs` next to itself, which is not
+  // there once the CLI is bundled. Handing it the worker module first works bundled and unbundled alike.
+  globalThis.pdfjsWorker ??= await import("pdfjs-dist/legacy/build/pdf.worker.mjs")
   // pdf.js takes ownership of the buffer it is given, so it reads a copy.
   const task = getDocument({ data: bytes.slice(), disableFontFace: true, useSystemFonts: false, verbosity: 0 })
   try {
     const document = await task.promise
-    const pages: { lines: Line[]; height: number }[] = []
+    const pages: Page[] = []
     for (let number = 1; number <= document.numPages; number++) {
       const page = await document.getPage(number)
       const content = await page.getTextContent()
@@ -56,7 +66,7 @@ export async function blocks(bytes: Uint8Array): Promise<Extracted> {
       // A page without text (a scan with no OCR layer) skips the operator list, which would decode its images.
       const items = raw.some((item) => item.str.trim() !== "") ? respace(raw, await spacesOf(page, OPS)) : raw
       const [, y0, , y1] = page.view
-      pages.push({ lines: ordered(linesOf(items, number)), height: Math.abs(y1 - y0) || 792 })
+      pages.push({ lines: ordered(linesOf(items, number)), height: Math.abs(y1 - y0) || 792, bottom: Math.min(y0, y1) })
       page.cleanup()
     }
     const kept = dropRunning(pages)
@@ -222,12 +232,12 @@ function ordered(lines: Line[]): Line[] {
  * GUESS: a short heading that repeats at the top of a quarter of the pages would be dropped too, as would a table
  * caption that repeats, nearly letter for letter, at the same height on three neighbouring pages.
  */
-function dropRunning(pages: readonly { lines: Line[]; height: number }[]) {
+function dropRunning(pages: readonly Page[]) {
   const edges = new Map<Line, "top" | "bottom">()
   for (const page of pages) {
-    for (const line of page.lines) if (line.box[1] > page.height * 0.88) edges.set(line, "top")
+    for (const line of page.lines) if (line.box[1] - page.bottom > page.height * 0.88) edges.set(line, "top")
     const lowest = page.lines.toSorted((a, b) => a.box[1] - b.box[1]).slice(0, 3)
-    for (const line of lowest) if (line.box[1] < page.height * 0.12) edges.set(line, "bottom")
+    for (const line of lowest) if (line.box[1] - page.bottom < page.height * 0.12) edges.set(line, "bottom")
   }
   const shape = (text: string) => {
     const words = text.toLowerCase().match(/\p{L}{4,}/gu) ?? []
