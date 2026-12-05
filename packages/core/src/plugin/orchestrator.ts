@@ -56,25 +56,34 @@ function parse(values: ReadonlyArray<string>) {
   })
 }
 
-/** The models a task can be stepped up to, cheapest first. */
-export const LADDER = [
-  {
-    ref: "anthropic/claude-haiku-5-5",
-    use: "the default for subagents: searches, reads, small and well-specified changes",
-  },
-  { ref: "anthropic/claude-sonnet-5-5", use: "multi-step changes, debugging, or a task a Haiku subagent did poorly" },
-  { ref: "anthropic/claude-opus-5-5", use: "hard reasoning, design, or a subtle bug that Sonnet did not crack" },
-  {
-    ref: "anthropic/claude-fable-5-2",
-    use: "only the hardest problems, after a lower step fell short; it costs the most",
-  },
-]
+/**
+ * Stepping up to a bigger model goes through an advisor, never a switch (Michael, 2026-12-05): the model doing the work
+ * keeps working and consults a stronger one with Anthropic's advisor tool (beta `advisor-tool-2026-03-01`), which reads
+ * the conversation and returns advice. Default advisor: Opus 5.5; `experimental.advisor_model` swaps it (for example
+ * Fable 5.2) or turns it off with false. The advisor must rank above the executor, so it is offered only then.
+ */
+export const ADVISOR = "anthropic/claude-opus-5-5"
+export const ADVISOR_BETA = "advisor-tool-2026-03-01"
+/** Advisor consultations allowed per model call, to bound what one step can spend on the bigger model. */
+export const ADVISOR_MAX_USES = 3
+/** Anthropic models from least to most capable. The advisor tool accepts an advisor that ranks above the executor. */
+export const RANK = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"]
 
-export const MODEL_DESCRIPTION = [
-  "Leave this unset to run the subagent on its tier's model (Haiku 5.5 by default). Unless the user names a model, step up only when the task needs it:",
-  ...LADDER.map((step) => `- "${step.ref}": ${step.use}`),
-  'The user\'s choice of model always wins. The value is "providerID/modelID".',
-].join("\n")
+/** The advisor tool definition for an executor model, or undefined when no step up is configured or allowed. */
+export function advisorTool(executor: string, configured: string | false | undefined) {
+  if (configured === false) return undefined
+  const [advisor] = parse([configured ?? ADVISOR])
+  if (advisor === undefined || advisor.providerID !== "anthropic") return undefined
+  const from = RANK.indexOf(executor)
+  if (from === -1 || RANK.indexOf(advisor.id) <= from) return undefined
+  return {
+    type: "advisor_20260301",
+    name: "advisor",
+    model: String(advisor.id),
+    max_uses: ADVISOR_MAX_USES,
+    caching: { type: "ephemeral", ttl: "5m" },
+  }
+}
 
 export const PROMPT = `You are the orchestrator of this chat. You hold the conversation with the user, decide what needs doing, and hand deep work to subagents. Your context is the scarce resource: keep file contents, page text and long tool output out of it, and keep references and short findings instead.
 
@@ -87,7 +96,7 @@ Brief each subagent like a capable colleague who has none of your context. Its b
 - the scope: what to touch, what to leave alone, and what you have already ruled out;
 - a budget: roughly how much work the task is worth;
 - what to return: a short report of findings with references (file paths and lines, IDs, URLs), never file contents or logs.
-Each subagent runs on its tier's model (Haiku 5.5 unless the user configured other tiers) unless you step a task up with the subagent tool's model parameter, as its description lays out, as far as Fable 5.2 for the hardest problems. Start low and step up when a task is hard or a lower model's report came back weak, and say in your summary when you did.
+Each subagent runs on its tier's model (Haiku 5.5 unless the user configured other tiers). Do not move work to a bigger model. To step up, consult the advisor: you and your subagents have an advisor tool that asks a stronger model (Opus 5.5 unless configured otherwise) for advice on the conversation so far. Call it before a hard decision, when stuck, or when a subagent's report came back weak, and tell a subagent in its brief when its task warrants a consultation. Say in your summary when advice changed the plan.
 Give each subagent one narrow job. Launch independent subagents in the same turn so they run in parallel. Ask the question you need answered; do not hand over your hypothesis to be confirmed.
 
 Subagents run in the background. Do not sleep, poll or redo their work: start other non-overlapping work, or tell the user in a line what you launched and end your turn. To steer a running subagent, call subagent again with its sessionID: add a constraint, correct its course, or tell it to stop. A subagent may message you mid-task in a <subagent-message>. Answer a question it asks by calling subagent with its sessionID; ask the user only when only the user can answer.
@@ -161,10 +170,6 @@ export const Plugin = define({
             const rest = first.text.startsWith(base) ? first.text.slice(base.length).trimStart() : first.text
             event.system[0] = { ...first, text: rest === "" ? head : `${head}\n\n${rest}` }
           }
-          // Core tells every agent never to set a subagent's model; the orchestrator picks one from the ladder.
-          const model = (event.tools.subagent?.input as { properties?: Record<string, { description?: string }> })
-            ?.properties?.model
-          if (model !== undefined) model.description = MODEL_DESCRIPTION
         }
         if (event.tools[MESSAGE_PARENT] === undefined) return
         const session = yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.option)
@@ -211,7 +216,7 @@ export const Plugin = define({
 })
 
 /**
- * Sets each agent's model from its tier. Registered after the research plugin, so it covers the research agents too,
+ * Sets each agent's model from its tier, and offers the advisor on Anthropic requests. Registered after the research plugin, so it covers the research agents too,
  * and before the config plugins, so an agent's own `model` in config still wins. Agents that do not exist are skipped.
  */
 export const Tiers = {
@@ -219,9 +224,43 @@ export const Tiers = {
   effect: Effect.fn("OrchestratorPlugin.Tiers")(function* (ctx: Context) {
     const config = yield* Config.Service
     const chain = tiers(Config.latest(yield* config.entries(), "experimental")?.model_tiers)
+    const advisor = Config.latest(yield* config.entries(), "experimental")?.advisor_model
     yield* ctx.agent.transform((editor) => {
       for (const [id, tier] of Object.entries(TIER_OF))
         if (editor.get(id) !== undefined) editor.update(id, (agent) => void (agent.model = chain[tier]))
     })
+    // The advisor is a server tool, which the request builder has no field for, so it is added to the body as sent.
+    // It is added on every step of a conversation, so the tool list, and with it the cached prefix, stays the same.
+    yield* ctx.session.hook(
+      "http.request",
+      (event) =>
+        Effect.gen(function* () {
+          if (advisor === false) return
+          const headers = new Headers(event.request.headers)
+          const beta = headers.get("anthropic-beta")
+          if (!beta?.includes(ADVISOR_BETA))
+            headers.set("anthropic-beta", beta ? `${beta},${ADVISOR_BETA}` : ADVISOR_BETA)
+          // Every request carries the beta, so a history that holds advice (a compaction, say) is still accepted. Only
+          // the model's own steps are offered the tool.
+          const tool = event.kind === "primary" ? advisorTool(event.model.id, advisor) : undefined
+          const body: unknown =
+            tool === undefined
+              ? undefined
+              : yield* Effect.promise(() =>
+                  event.request
+                    .clone()
+                    .json()
+                    .catch(() => undefined),
+                )
+          const json = typeof body === "object" && body !== null ? (body as { tools?: unknown[] }) : undefined
+          const tools = Array.isArray(json?.tools) ? json.tools : []
+          const add = json !== undefined && !tools.some((item) => (item as { name?: unknown }).name === "advisor")
+          event.request = new Request(event.request, {
+            headers,
+            ...(add ? { body: JSON.stringify({ ...json, tools: [...tools, tool] }) } : {}),
+          })
+        }),
+      { providerID: Provider.ID.make("anthropic") },
+    )
   }),
 }

@@ -64,6 +64,13 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
     description:
       'Models from the lead down, as "providerID/modelID": the orchestrator and research lead use the first, subagents such as general, critic and writer the second, and narrow subagents such as explore and reader the third (or the second when there is no third). Defaults to ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"]. An agent\'s own model in config still wins.',
   }),
+  // Fork-only (mberrys/opencode): read by core's orchestrator plugin.
+  advisor_model: Schema.Union([Schema.String, Schema.Literal(false)])
+    .pipe(optional)
+    .annotate({
+      description:
+        'The stronger model that agents consult through the Anthropic advisor tool, as "providerID/modelID". It is the only way work steps up to a bigger model. Offered only where it ranks above the model doing the work. Defaults to "anthropic/claude-opus-5-5"; false turns it off.',
+    }),
   location_idle_timeout: Schema.Union([Schema.DurationFromString, Schema.Literal(false)])
     .pipe(optional)
     .annotate({

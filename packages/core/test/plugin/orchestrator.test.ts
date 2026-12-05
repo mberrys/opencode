@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Exit, Layer } from "effect"
 import type { Tool } from "@opencode/schema/tool"
-import type { SessionContext } from "@opencode/plugin/effect/session"
+import type { SessionContext, SessionHttpRequest } from "@opencode/plugin/effect/session"
 import { SessionSystemPrompt } from "@opencode/core/session/system-prompt"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
@@ -36,11 +36,12 @@ const parentID = Session.ID.make("ses_orchestrator_parent")
 const childID = Session.ID.make("ses_orchestrator_child")
 
 /** Installs core's agents, then the orchestrator, against the real agent state and a stub session domain. */
-const install = Effect.fnUntraced(function* (modelTiers?: string[]) {
+const install = Effect.fnUntraced(function* (modelTiers?: string[], advisorModel?: string | false) {
   const agent = yield* Agent.Service
   const tools = new Map<string, Tool.Info>()
   const sent: { sessionID: string; text: string; delivery?: string; metadata?: unknown }[] = []
   const hooks: ((event: SessionContext) => Effect.Effect<void>)[] = []
+  const http: ((event: SessionHttpRequest) => Effect.Effect<void>)[] = []
   const context = host({
     agent: agentHost(agent),
     tool: {
@@ -56,10 +57,11 @@ const install = Effect.fnUntraced(function* (modelTiers?: string[]) {
       get: (input) =>
         Effect.succeed({ id: input.sessionID, parentID: input.sessionID === childID ? parentID : undefined }) as never,
       synthetic: (input) => Effect.sync(() => void sent.push(input)) as never,
-      // SAFETY: the plugin registers only the context hook.
-      hook: ((name: string, callback: (event: SessionContext) => Effect.Effect<void>) =>
+      // SAFETY: the plugins register only the context and http.request hooks.
+      hook: ((name: string, callback: (event: never) => Effect.Effect<void>) =>
         Effect.sync(() => {
-          if (name === "context") hooks.push(callback)
+          if (name === "context") hooks.push(callback as never)
+          if (name === "http.request") http.push(callback as never)
           return { dispose: Effect.void }
         })) as never,
     },
@@ -72,13 +74,13 @@ const install = Effect.fnUntraced(function* (modelTiers?: string[]) {
       // SAFETY: Tiers reads only the config entries.
       Config.Service.of({
         entries: () =>
-          Effect.succeed(
-            modelTiers === undefined ? [] : [{ type: "document", info: { experimental: { model_tiers: modelTiers } } }],
-          ),
+          Effect.succeed([
+            { type: "document", info: { experimental: { model_tiers: modelTiers, advisor_model: advisorModel } } },
+          ]),
       } as never),
     ),
   )
-  return { agent, tools, sent, hooks }
+  return { agent, tools, sent, hooks, http }
 })
 
 const call = (tool: Tool.Info, sessionID: Session.ID, message: string) =>
@@ -231,13 +233,11 @@ describe("OrchestratorPlugin", () => {
       const build = request(parentID, "build", base)
       yield* Effect.forEach(hooks, (hook) => hook(build))
       expect(build.system[0]!.text).toBe(base)
-      // Only the orchestrator is told it may pick a subagent's model, up the ladder to Fable 5.2.
+      // Stepping up goes through the advisor, so core's rule on the subagent tool's model stays as it is.
       const describe = (request: SessionContext) =>
         (request.tools.subagent!.input as { properties: { model: { description: string } } }).properties.model
           .description
-      expect(describe(plain)).toBe(OrchestratorPlugin.MODEL_DESCRIPTION)
-      expect(describe(plain)).toContain("anthropic/claude-fable-5-2")
-      expect(describe(build)).toBe("NEVER set this")
+      expect(describe(plain)).toBe("NEVER set this")
     }),
   )
 
@@ -249,6 +249,70 @@ describe("OrchestratorPlugin", () => {
       yield* Effect.forEach(hooks, (hook) => Effect.andThen(hook(root), hook(child)))
       expect(Object.keys(root.tools)).toEqual(["read", "subagent"])
       expect(Object.keys(child.tools)).toEqual(["read", "subagent", OrchestratorPlugin.MESSAGE_PARENT])
+    }),
+  )
+
+  it.effect("offers a stronger advisor only above the model doing the work", () =>
+    Effect.sync(() => {
+      expect(OrchestratorPlugin.advisorTool("claude-haiku-5-5", undefined)).toEqual({
+        type: "advisor_20260301",
+        name: "advisor",
+        model: "claude-opus-5-5",
+        max_uses: OrchestratorPlugin.ADVISOR_MAX_USES,
+        caching: { type: "ephemeral", ttl: "5m" },
+      })
+      expect(OrchestratorPlugin.advisorTool("claude-sonnet-5-5", "anthropic/claude-fable-5-2")?.model).toBe(
+        "claude-fable-5-2",
+      )
+      // Never sideways or down, never for a model outside the ranking, and not when turned off.
+      expect(OrchestratorPlugin.advisorTool("claude-opus-5-5", undefined)).toBeUndefined()
+      expect(OrchestratorPlugin.advisorTool("claude-fable-5-2", "anthropic/claude-opus-5-5")).toBeUndefined()
+      expect(OrchestratorPlugin.advisorTool("gpt-5", undefined)).toBeUndefined()
+      expect(OrchestratorPlugin.advisorTool("claude-haiku-5-5", false)).toBeUndefined()
+      expect(OrchestratorPlugin.advisorTool("claude-haiku-5-5", "openai/gpt-5")).toBeUndefined()
+    }),
+  )
+
+  const sending = (kind: string, model: string, body: unknown, beta?: string) =>
+    ({
+      sessionID: childID,
+      agent: "general",
+      model: { id: model, providerID: "anthropic" },
+      kind,
+      request: new Request("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(beta ? { "anthropic-beta": beta } : {}) },
+        body: JSON.stringify(body),
+      }),
+    }) as unknown as SessionHttpRequest
+
+  it.effect("adds the advisor tool and its beta to an Anthropic step", () =>
+    Effect.gen(function* () {
+      const { http } = yield* install()
+      const step = sending("primary", "claude-haiku-5-5", { model: "claude-haiku-5-5", tools: [{ name: "read" }] }, "x")
+      yield* Effect.forEach(http, (hook) => hook(step))
+      expect(step.request.headers.get("anthropic-beta")).toBe(`x,${OrchestratorPlugin.ADVISOR_BETA}`)
+      const sent = (yield* Effect.promise(() => step.request.json())) as { tools: { name: string }[] }
+      expect(sent.tools.map((tool) => tool.name)).toEqual(["read", "advisor"])
+      // A compaction gets the beta, so advice already in the history is accepted, but no tool.
+      const compaction = sending("compaction", "claude-haiku-5-5", { tools: [] })
+      yield* Effect.forEach(http, (hook) => hook(compaction))
+      expect(compaction.request.headers.get("anthropic-beta")).toBe(OrchestratorPlugin.ADVISOR_BETA)
+      expect(yield* Effect.promise(() => compaction.request.json())).toEqual({ tools: [] })
+      // Opus already tops the default advisor, so its step is left alone apart from the beta.
+      const top = sending("primary", "claude-opus-5-5", { tools: [] })
+      yield* Effect.forEach(http, (hook) => hook(top))
+      expect(yield* Effect.promise(() => top.request.json())).toEqual({ tools: [] })
+    }),
+  )
+
+  it.effect("leaves requests alone with the advisor turned off", () =>
+    Effect.gen(function* () {
+      const { http } = yield* install(undefined, false)
+      const step = sending("primary", "claude-haiku-5-5", { tools: [] })
+      const original = step.request
+      yield* Effect.forEach(http, (hook) => hook(step))
+      expect(step.request).toBe(original)
     }),
   )
 })

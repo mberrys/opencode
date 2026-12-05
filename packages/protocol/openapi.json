@@ -17797,6 +17797,17 @@
                   "type": "string"
                 }
               },
+              "advisor_model": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "boolean",
+                    "enum": [false]
+                  }
+                ]
+              },
               "location_idle_timeout": {
                 "anyOf": [
                   {
