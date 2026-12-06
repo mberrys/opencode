@@ -153,6 +153,14 @@ describe("reading the numbers a sentence states", () => {
     expect(written("It rose to 1800 members and 2000 participants answered.")).toEqual(["1800", "2000"])
     expect(written("A share of .35, 1,234.5 units and 12 trials.")).toEqual([".35", "1,234.5", "12"])
     expect(written("p = 0.03 with n = 120")).toEqual(["0.03", "120"])
+    // A range's first year-like number reads as a year; its second, followed by what it counts, does not.
+    expect(written("(N = 2000) and in 1800 participants, between 1500 and 2000 patients")).toEqual([
+      "2000",
+      "1800",
+      "2000",
+    ])
+    expect(written("A dose of 500mg in (1) adults and (2) children.")).toEqual(["500"])
+    expect(written("Estimates ranged over [0.45,0.67].")).toEqual(["0.45", "0.67"])
   })
 
   test("backs a figure within its written rounding, as a percentage or a fraction", () => {
@@ -188,7 +196,7 @@ describe("the integrity check before an answer", () => {
       { text: "It fell to 9% by 2020.", claim: lib.claimed.claim },
     ]
     const first = refused(() => lib.compose(draft))
-    expect(first.message).toContain(`invented-number, sentence 2: "9%" is in no quote or computation result`)
+    expect(first.message).toContain(`1. invented-number, sentence 2: "9%" is in no quote or computation result`)
     expect(first.message).toContain("Only the researcher can accept")
     // The same failing draft again writes no second verdict.
     expect(refused(() => lib.compose(draft)).verdict).toBe(first.verdict)
@@ -288,24 +296,47 @@ describe("the integrity check before an answer", () => {
     expect(refused(() => lib.compose(draft)).message).toContain(
       "thin-evidence, sentence 1: sub-question unions rests only on abstract-only evidence",
     )
-    // The add's receipt is a fetch the gap can name: no fuller text was found.
-    const fetched = lib.store
-      .graph()
-      .inRun(lib.started.run)
-      .findLast(
-        (entry) =>
-          entry.revision.kind === "receipt" &&
-          entry.revision.body.step.kind === "tool" &&
-          entry.revision.body.step.tool === "library.add",
-      )!
-    Evidence.gap(lib.store, call("session-reader", lib.started.run), {
-      subquestion: "unions",
-      missing: "a full text of Western (2011)",
-      searched: [fetched.revision.objectId],
-      close: "add the article's PDF",
-    })
+    // The gap must name a search or fetch made after the thin evidence: the first add found only the abstract.
+    const tool = (name: string) => (entry: { revision: ResearchRecord.Revision }) =>
+      entry.revision.kind === "receipt" &&
+      entry.revision.body.step.kind === "tool" &&
+      entry.revision.body.step.tool === name
+    const early = lib.store.graph().inRun(lib.started.run).findLast(tool("library.add"))!
+    const gap = (receipt: string) =>
+      Evidence.gap(lib.store, call("session-reader", lib.started.run), {
+        subquestion: "unions",
+        missing: "a full text of Western (2011)",
+        searched: [receipt],
+        close: "add the article's PDF",
+      })
+    gap(early.revision.objectId)
+    expect(() => lib.compose(draft)).toThrow("thin-evidence")
+    // Fetching it again for a fuller copy, which Crossref does not have.
+    await Add.add(
+      lib.store,
+      { doi: "10.1093/sf/soaa001" },
+      {
+        ...call("session-reader", lib.started.run),
+        crossref: `${origin}/works/`,
+        openalex: `${origin}/openalex/`,
+        polite: Polite.none,
+        render: false,
+        allow: (url) => url.origin === origin,
+      },
+    )
+    const fetched = lib.store.graph().inRun(lib.started.run).findLast(tool("library.add"))!
+    expect(fetched.revision.objectId).not.toBe(early.revision.objectId)
+    gap(fetched.revision.objectId)
     const written = lib.compose(draft)
     expect(written.markdown).toContain("- Disclosed: sub-question unions rests only on abstract-only evidence.")
+  })
+
+  test("records one verdict per draft, even when two drafts pass alike", async () => {
+    const lib = await run()
+    const one = lib.compose([{ text: "Union density fell from 35% to 11%.", claim: lib.claimed.claim }])
+    const two = lib.compose([{ text: "Density fell to 11% by 2019.", claim: lib.claimed.claim }])
+    const verdicts = [one, two].map((written) => Answer.read(lib.store, written.answer).integrity!.verdict)
+    expect(new Set(verdicts).size).toBe(2)
   })
 
   test("replay reruns the check to the recorded verdict", async () => {
@@ -348,6 +379,9 @@ describe("seeded drafts (#63 done-when, deterministic checks only)", () => {
     "Between 1979 and 2019 the share fell to 11%.",
     "Table 1 lists density at 35% in 1979.",
     "The 1980s saw the steepest part of the fall.",
+    "In the US, a systematic review found density fell from 35% to 11%.",
+    "We found no systematic review on union density.",
+    "This review reports that density fell to 11% by 2019.",
   ]
   const SEEDED: { check: Integrity.Check; text: string; claim: "density" | "abstract" | "none" }[] = [
     { check: "invented-number", text: "Union density fell from 35% to 9%.", claim: "density" },
@@ -355,6 +389,7 @@ describe("seeded drafts (#63 done-when, deterministic checks only)", () => {
     { check: "invented-number", text: "About 2000 unions closed.", claim: "density" },
     { check: "invented-number", text: "Density fell to 0.08 by 2019.", claim: "density" },
     { check: "invented-number", text: "Density was 12.5% in 2019.", claim: "density" },
+    { check: "invented-number", text: "Density fell to 11% (N = 2000).", claim: "density" },
     { check: "method", text: "We conducted a systematic review of union density.", claim: "none" },
     { check: "method", text: "We searched Scopus for studies of union density.", claim: "none" },
     { check: "method", text: "We found 7 studies on union density.", claim: "none" },

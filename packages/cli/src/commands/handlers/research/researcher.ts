@@ -92,18 +92,15 @@ export async function rule(
   return { decision: ResearchRecord.refOf(decision), receipt: written.receipt }
 }
 
-/** A verdict's findings that are neither fixed nor accepted, numbered from 1 as `accept` names them. */
+/** A verdict's findings, numbered from 1 as its refusal and `accept` name them, and which of them are still open. */
 export function findings(store: Store.Reader, verdict: string) {
   const graph = store.graph()
   const artifact = graph.latest(verdict)?.revision
   const read = artifact?.kind === "artifact" ? Integrity.read(store, graph, artifact) : undefined
   if (read === undefined) throw new Error(`no integrity verdict has the id ${verdict}`)
-  const open = read.checks.flatMap((result) =>
-    result.findings
-      .filter((finding) => finding.accepted === undefined)
-      .map((finding) => ({ ...finding, check: result.check })),
-  )
-  return { ...read, open }
+  // Numbered across the whole verdict, as its refusal numbered them, so accepting one does not renumber the rest.
+  const all = Integrity.numbered(read)
+  return { ...read, all, open: all.filter((finding) => finding.accepted === undefined) }
 }
 
 /**
@@ -117,12 +114,12 @@ export async function accept(
   prompt: Terminal,
 ) {
   const read = findings(store, input.verdict)
-  const finding = read.open[input.finding - 1]
+  const finding = read.open.find((item) => item.number === input.finding)
   if (finding === undefined)
     throw new Error(
       read.open.length === 0
         ? `verdict ${input.verdict} has no open finding`
-        : `verdict ${input.verdict} has ${read.open.length} open findings; name one from 1 to ${read.open.length}`,
+        : `verdict ${input.verdict} has no open finding ${input.finding}; its open findings are ${read.open.map((item) => item.number).join(", ")}`,
     )
   if (input.reason.trim() === "")
     throw new Error("say why you accept it with --reason; an acceptance records its reason")

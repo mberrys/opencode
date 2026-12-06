@@ -1,3 +1,4 @@
+import { Integrity } from "@opencode/research/integrity"
 import { Compute, Script } from "@opencode/research-library"
 import { Replay } from "@opencode/research-store"
 import { Effect, Option } from "effect"
@@ -14,6 +15,8 @@ export default Runtime.handler(
     const report = yield* Effect.promise(() =>
       Replay.runAsync(reader, {
         script: Replay.engines(Compute.replay, Script.replay),
+        // An integrity verdict runs its check again over the record at the fence it recorded.
+        rerun: Integrity.rerun(reader),
         ...(run === undefined ? {} : { run }),
       }),
     )

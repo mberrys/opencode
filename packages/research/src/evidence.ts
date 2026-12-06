@@ -783,7 +783,7 @@ export async function check(store: Store.Store, run: string | undefined) {
 export function replay(store: Store.Reader, run: string | undefined) {
   return Replay.runAsync(store, {
     script: Replay.engines(Compute.replay, Script.replay),
-    rerun: rerun(store),
+    rerun: Integrity.rerun(store),
     ...(run === undefined ? {} : { run }),
   })
 }
@@ -892,12 +892,15 @@ export function answer(
 
 /**
  * Records a draft's integrity verdict as an artifact written by a `research.integrity` receipt that replay reruns. Its
- * object id is derived from the verdict and its inputs, so composing the same failing draft again writes nothing new.
+ * object id is derived from the draft, the verdict and its inputs, so composing the same draft again over an unchanged
+ * record writes nothing new.
  */
 function recordVerdict(store: Store.Store, call: Call, input: Integrity.Input, verdict: Integrity.Verdict) {
   const output = store.admit(new TextEncoder().encode(Canonical.json(verdict))).digest
   const inputs = Integrity.inputs(verdict)
-  const objectId = `artifact-${Canonical.digest({ verdict: output, inputs }).slice("sha256:".length, "sha256:".length + 16)}`
+  // The draft is part of the id: two drafts with the same verdict are two checks, each replayed against its own draft.
+  const draft = { run: input.run, sentences: input.sentences, budgetOver: input.budgetOver }
+  const objectId = `artifact-${Canonical.digest({ verdict: output, inputs, draft }).slice("sha256:".length, "sha256:".length + 16)}`
   const existing = store.graph().latest(objectId)
   if (existing?.revision.kind === "artifact") return existing.revision as ResearchRecord.Revision<"artifact">
   const started = Receipt.now(call)
@@ -928,15 +931,6 @@ function recordVerdict(store: Store.Store, call: Call, input: Integrity.Input, v
     [artifact],
   )
   return artifact
-}
-
-/** Replays a `research.integrity` receipt: the check run again over the record at the fence its input names. */
-export function rerun(store: Store.Reader) {
-  return (tool: string, version: string, input: Uint8Array) => {
-    if (tool !== Integrity.TOOL || version !== Integrity.VERSION) return undefined
-    const parsed = JSON.parse(new TextDecoder().decode(input)) as Integrity.Input
-    return new TextEncoder().encode(Canonical.json(Integrity.check(store, store.graph(), parsed)))
-  }
 }
 
 /** Each sub-question in a run: asked, answered by an evidenced claim, disclosed as a gap or unfinished, or neither. */

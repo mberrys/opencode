@@ -163,13 +163,25 @@ export function read(store: Store.Reader, graph: Graph.Graph, artifact: Research
   }
 }
 
+/** Replays a `research.integrity` receipt: the check run again over the record at the fence its input names. */
+export function rerun(store: Store.Reader) {
+  return (tool: string, version: string, input: Uint8Array) => {
+    if (tool !== TOOL || version !== VERSION) return undefined
+    const parsed = JSON.parse(new TextDecoder().decode(input)) as Input
+    return new TextEncoder().encode(Canonical.json(check(store, store.graph(), parsed)))
+  }
+}
+
 /** The findings that still block: neither fixed nor accepted. */
-export function blocking(verdict: Verdict) {
-  return verdict.checks.flatMap((result) =>
-    result.findings
-      .filter((finding) => finding.accepted === undefined)
-      .map((finding) => ({ ...finding, check: result.check })),
-  )
+export function blocking(verdict: Pick<Verdict, "checks">) {
+  return numbered(verdict).filter((finding) => finding.accepted === undefined)
+}
+
+/** Every finding of a verdict with its number, counted from 1 across the checks: how a refusal and `accept` name it. */
+export function numbered(verdict: Pick<Verdict, "checks">) {
+  return verdict.checks
+    .flatMap((result) => result.findings.map((finding) => ({ ...finding, check: result.check })))
+    .map((finding, index) => ({ ...finding, number: index + 1 }))
 }
 
 /** The refs a verdict artifact names as its inputs: the protocol, what each finding rests on, and what settled it. */
@@ -194,9 +206,9 @@ export function refusal(verdict: Verdict, artifact: string) {
     `The integrity check found ${open.length} ${open.length === 1 ? "problem" : "problems"} in this draft (verdict ${artifact}). Fix each and compose again:`,
     ...open.map(
       (item) =>
-        `- ${item.check}${item.sentence === undefined ? "" : `, sentence ${item.sentence}`}: ${item.detail}. To fix: ${item.close}.`,
+        `${item.number}. ${item.check}${item.sentence === undefined ? "" : `, sentence ${item.sentence}`}: ${item.detail}. To fix: ${item.close}.`,
     ),
-    "Only the researcher can accept a finding instead, at a terminal (`opencode research accept`); an agent cannot.",
+    `Only the researcher can accept a finding instead, at a terminal (\`opencode research accept ${artifact} <number>\`); an agent cannot.`,
   ].join("\n")
 }
 
@@ -213,8 +225,11 @@ type Claims = readonly (ResearchRecord.Revision<"claim"> | undefined)[]
 // ---------------------------------------------------------------------------------------------------------------
 // Invented numbers
 
-/** A number as written: digits with optional thousands commas and decimals, or a bare decimal such as .05. */
-const NUMBER = /(?<![\w.,])(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?!\w)/g
+/**
+ * A number as written: digits with optional thousands commas and decimals, or a bare decimal such as .05. A unit may
+ * follow it (500mg), but not an ordinal or plural ending (20th, 1980s), and not when it is part of a name (H1N1).
+ */
+const NUMBER = /(?<![\w.])(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?![\d.]?\d|(?:st|nd|rd|th|s)\b|[A-Za-z]+\d)/g
 
 /** Words before a number that make it a label, not a figure: pages, sections, tables, waves and the like. */
 const LABEL =
@@ -223,6 +238,10 @@ const LABEL =
 /** Words before a bare four-digit number that make it a year. */
 const YEAR_WORD =
   /\b(?:in|since|by|from|until|till|between|after|before|during|circa|c\.|ca\.|year|years|through|spring|summer|autumn|fall|winter|january|february|march|april|may|june|july|august|september|october|november|december)\s*$/i
+
+/** Words after a four-digit number that make it a count, not a year: "2000 participants". */
+const COUNTED =
+  /^\s+(?:participants|patients|people|persons|respondents|workers|members|cases|children|adults|students|households|firms|employees|individuals|subjects|observations|units|women|men|deaths|jobs|sites|schools|unions)\b/i
 
 /** One number a sentence states, as the checks read it. */
 export interface Stated {
@@ -242,15 +261,17 @@ export function figures(text: string, years: readonly number[] = []): Stated[] {
     // Glued to a word by a hyphen, such as COVID-19 or H1N1-like names: a name, not a figure.
     if (/[A-Za-z]-$/.test(before)) return []
     if (LABEL.test(before)) return []
+    // A numbered list item, such as the 1 in "(1) adults".
+    if (/\($/.test(before) && /^\)/.test(after) && /^\d{1,2}$/.test(written)) return []
     // A confidence level is a convention, not a finding: the 95 in "95% CI".
     if (/^%\s*(?:CI|confidence)\b/i.test(after) && ["90", "95", "99"].includes(written)) return []
     const value = Number(written.replaceAll(",", ""))
     const percent = /^\s?%|^\s?per ?cent\b/i.test(after)
-    if (/^\d{4}$/.test(written) && value >= 1500 && value <= 2100 && !percent) {
+    if (/^\d{4}$/.test(written) && value >= 1500 && value <= 2100 && !percent && !COUNTED.test(after)) {
       const yearContext =
         YEAR_WORD.test(before) ||
-        /\($|\(\s*[^()]*,\s*$/.test(before) ||
-        /^\s*[)–-]\s*\d{4}\b|^s\b|^\s*\)/.test(after) ||
+        (/\($|\(\s*[A-Z][^()=<>]*,\s*$/.test(before) && /^\s*[);]/.test(after)) ||
+        /^\s*[–-]\s*\d{4}\b/.test(after) ||
         /\d{4}\s*[–-]\s*$/.test(before) ||
         /\b(?:between|from)\s+\d{4}\s+(?:and|to)\s*$/i.test(before) ||
         years.includes(value)
@@ -352,14 +373,23 @@ function numberFindings(
 
 /** A sentence about the run itself: first person, "this review", or a claim-less passive about searching. */
 function aboutRun(text: string, claim: ResearchRecord.Revision<"claim"> | undefined) {
-  if (/\b(?:we|our|us|ourselves)\b/i.test(text)) return true
-  if (/\bthis (?:review|answer|report|synthesis|search|analysis|run|summary)\b/i.test(text)) return true
+  // "US" is a country, so only a lower-case "us" is the run.
+  if (/\b(?:we|our|ourselves)\b/i.test(text) || /\bus\b/.test(text)) return true
+  // "This review" may be a cited source's; "this answer" is the run's.
+  if (/\bthis (?:answer|report|synthesis|search|run|summary)\b/i.test(text)) return true
   return (
     claim === undefined && /\b(?:was|were) (?:searched|screened|included|reviewed|identified|retrieved)\b/i.test(text)
   )
 }
 
-const SYSTEMATIC = /\bsystematic(?:ally)?\b|\bscoping review\b|\bmeta-?analy\w*|\bPRISMA\b/i
+const METHOD = String.raw`(?:systematic(?:ally)?|scoping review|meta-?analy\w*|PRISMA)`
+/** The run called systematic: "our systematic review", "we systematically searched", "this answer is a meta-analysis". */
+const SYSTEMATIC = new RegExp(
+  String.raw`\b(?:our|this (?:answer|report|synthesis|search|run|summary))\s+(?:\w+[\s-]+){0,2}${METHOD}|\bwe\s+(?:\w+\s+){0,3}(?:(?:a|an)\s+(?:\w+\s+)?)?${METHOD}|\b(?:is|was|as)\s+(?:a|an)\s+${METHOD}`,
+  "i",
+)
+/** "We found no systematic review": a statement about the literature, not the run's method. */
+const NEGATED = new RegExp(String.raw`\b(?:no|not|without|never|nor|any)\s+(?:\w+\s+){0,2}${METHOD}`, "i")
 const NUMBER_WORDS = [
   "zero",
   "one",
@@ -389,9 +419,9 @@ const COUNT = new RegExp(
 )
 /** A count of what the run itself found or read. Anything else in a sentence about the run counts a claim's sources. */
 const RUN_COUNT =
-  /\b(?:we|this (?:review|search|answer))\s+(?:\w+\s+){0,2}(?:found|identified|included|reviewed|read|added|searched|screened|retrieved|collected|located|examined|analy[sz]ed|drew on|draw on|used)\b/i
+  /\b(?:we|this (?:search|answer))\s+(?:\w+\s+){0,2}(?:found|identified|included|reviewed|read|added|searched|screened|retrieved|collected|located|examined|analy[sz]ed|drew on|draw on|used)\b/i
 const SEARCHED =
-  /\b(?:searched|searches? of|searching|queried|a query of|queries of|looked in|consulted)\s+(.+?)(?=\s+(?:for|with|using|on|in|to|from|between|which|that|and found|and identified|but)\b|[,.;:]|$)/gi
+  /\b(?:searched|searches? of|searching|queried|a query of|queries of)\s+(.+?)(?=\s+(?:for|with|using|on|in|to|from|between|which|that|and found|and identified|but)\b|[,.;:]|$)/gi
 const PASSIVE = /((?:[A-Z][\w-]*\s?){1,4})\s+(?:was|were)\s+searched\b/g
 const LIBRARY = /\b(?:librar(?:y|ies)|collection|corpus|stored|held|texts|our sources|the sources|full texts?)\b/i
 
@@ -409,6 +439,8 @@ function methodFindings(
       (receipt) => receipt.body.outcome.status === "ok" && toolsOf(receipt).some((tool) => tools.includes(tool)),
     )
   const added = addedIn(graph, input.run, at)
+  const adds = ran(["library.add"]).map(ResearchRecord.refOf)
+  const searches = ran(["library.find", "library.search", "library.grep"]).map(ResearchRecord.refOf)
   const screened = inRun(graph, input.run, at).flatMap((revision) =>
     revision.kind === "judgment" &&
     revision.body.type === "screening" &&
@@ -425,7 +457,7 @@ function methodFindings(
     const text = sentence.text
     const at1 = index + 1
 
-    if (SYSTEMATIC.test(text)) {
+    if (SYSTEMATIC.test(text) && !NEGATED.test(text)) {
       const unscreened = added.filter((source) => !screened.some((item) => item.source === source))
       const ok = protocol.body.criteria.length > 0 && added.length > 0 && unscreened.length === 0
       if (!ok)
@@ -439,7 +471,7 @@ function methodFindings(
                 ? "the answer calls the run systematic, but the run added no sources"
                 : `the answer calls the run systematic, but ${unscreened.length} of the ${added.length} sources it added were never screened against the protocol`,
           close: "describe what the run did (a search and a reading of the sources it holds), not a systematic review",
-          rests: [protocolRef, ...screened.map((item) => item.ref)],
+          rests: [protocolRef, ...screened.map((item) => item.ref), ...adds],
         })
     }
 
@@ -468,7 +500,7 @@ function methodFindings(
             : `the answer says the run searched ${name}, but the run has no such search receipt`,
         close:
           "name only the searches the run made: OpenAlex (library_find) or the library (library_search, library_grep)",
-        rests: [protocolRef],
+        rests: [protocolRef, ...searches],
       })
     }
 
@@ -489,7 +521,7 @@ function methodFindings(
             ? `the answer says ${match[0].trim()}, but the run added ${added.length} ${added.length === 1 ? "source" : "sources"}`
             : `the answer says ${match[0].trim()}, but claim ${claim!.objectId} cites ${cited} ${cited === 1 ? "source" : "sources"}`,
         close: "state the count the record shows, or drop it",
-        rests: claim === undefined ? [protocolRef] : [protocolRef, ResearchRecord.refOf(claim)],
+        rests: claim === undefined ? [protocolRef, ...adds] : [protocolRef, ResearchRecord.refOf(claim), ...adds],
       })
     }
   })
@@ -549,9 +581,16 @@ function thinFindings(graph: Graph.Graph, input: Input, protocol: ResearchRecord
         item.body.subquestion === group.subquestion &&
         item.body.protocol.objectId === protocol.objectId &&
         graph.entry(ResearchRecord.refOf(item)).seq > latest &&
-        item.body.searched.some((ref) =>
-          toolsOf(graph.get(ref, "receipt")).some((tool) => tool === "library.find" || tool === "library.add"),
-        ),
+        // The search or fetch it names is this run's, made after the thin evidence: a search for something better.
+        item.body.searched.some((ref) => {
+          const receipt = graph.get(ref, "receipt")
+          return (
+            receipt.context !== "none" &&
+            receipt.context.run === input.run &&
+            graph.entry(ref).seq > latest &&
+            toolsOf(receipt).some((tool) => tool === "library.find" || tool === "library.add")
+          )
+        }),
     )
     const subject =
       group.subquestion === undefined ? `claim ${group.claims[0].objectId}` : `sub-question ${group.subquestion}`

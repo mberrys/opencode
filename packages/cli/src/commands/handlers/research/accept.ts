@@ -18,8 +18,8 @@ export default Runtime.handler(
       return yield* print([
         `open findings in verdict ${input.verdict}:`,
         ...listed.open.map(
-          (item, index) =>
-            `${index + 1}. ${item.check}${item.sentence === undefined ? "" : `, sentence ${item.sentence}`}: ${item.detail}`,
+          (item) =>
+            `${item.number}. ${item.check}${item.sentence === undefined ? "" : `, sentence ${item.sentence}`}: ${item.detail}`,
         ),
         `accept one with: opencode research accept ${input.verdict} <number> --reason "..."`,
       ])
