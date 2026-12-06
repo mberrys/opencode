@@ -336,7 +336,10 @@ function again(
   const identifiers = kept === undefined ? identifiersOf(head.body.identifiers, checked) : head.body.identifiers
   const already = held.some((value) => Match.normalDoi(value) === wanted)
   const cited = kept === undefined && checked.keep && !already ? checked.cited : undefined
-  const changed = Canonical.json(identifiers) !== Canonical.json(head.body.identifiers)
+  // Order aside: the same identifiers in another order are no reason for a new revision.
+  const sorted = (list: Draft["identifiers"]) =>
+    Canonical.json(list.map((each) => `${each.scheme}:${each.value}`).toSorted())
+  const changed = sorted(identifiers) !== sorted(head.body.identifiers)
   const source = !changed
     ? head
     : (ResearchRecord.create({
