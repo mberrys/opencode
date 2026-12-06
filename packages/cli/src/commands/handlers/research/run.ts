@@ -5,6 +5,8 @@ import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { ServerConnection } from "../../../services/server-connection"
 import { waitForPlugins } from "../../../services/plugin-startup"
+import { Evidence } from "@opencode/research/evidence"
+import { UNATTENDED } from "@opencode/schema/session-metadata"
 import { open, runsSince } from "./shared"
 
 const PROMPT = [
@@ -51,6 +53,9 @@ export default Runtime.handler(
             archived: false,
             thinking: false,
             auto: false,
+            // Nobody answers a prompt in this run: the server denies anything that would ask, records the denial, and
+            // the answer discloses it. Its subagents inherit the marker.
+            metadata: { [UNATTENDED]: true },
           },
           signal,
         ),
@@ -62,11 +67,22 @@ export default Runtime.handler(
     // such an answer and exits 0.
     // Every run started in this project since the command began counts, so another run started meanwhile in the same
     // directory is checked too.
-    const runs = yield* Effect.scoped(
-      Effect.map(open(Option.none()), (reader) => runsSince(reader.graph(), since)),
+    const found = yield* Effect.scoped(
+      Effect.map(open(Option.none()), (reader) => {
+        const runs = runsSince(reader.graph(), since)
+        return { runs, denied: runs.reduce((sum, item) => sum + Evidence.denials(reader, item.run).length, 0) }
+      }),
     ).pipe(Effect.catch((error) => Effect.as(report(error.message), undefined)))
-    if (runs === undefined) return
+    if (found === undefined) return
+    const runs = found.runs
     if (runs.length === 0) return yield* report("the run wrote no protocol, so it never started")
+    // Nothing waited on a prompt: each request that would have asked was denied and kept, and the answer discloses it.
+    if (found.denied > 0)
+      yield* Effect.sync(() =>
+        process.stderr.write(
+          `${found.denied} request${found.denied === 1 ? " was" : "s were"} denied because nobody was present to approve ${found.denied === 1 ? "it" : "them"}; research_status and the answer list ${found.denied === 1 ? "it" : "them"}.\n`,
+        ),
+      )
     const unanswered = runs.filter((item) => !item.answered)
     if (unanswered.length === 0) return
     yield* Effect.sync(() => {

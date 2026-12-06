@@ -1136,6 +1136,9 @@ export function view(
     ),
     open: owed.open.map((item) => ({ detail: item.detail, close: item.close })),
     unfinished: owed.unfinished.map((item) => ({ detail: item.detail })),
+    denied: denials(store, input.run).map((item) => ({
+      detail: `${item.agent}: ${item.action}${item.resources.length === 0 ? "" : ` ${item.resources.join(", ")}`}`,
+    })),
     ...(input.integrity === undefined ? {} : { integrity: integrityView(input.integrity) }),
   }
 }
@@ -1324,4 +1327,43 @@ function verifies(store: Store.Reader, fragment: ResearchRecord.Revision<"fragme
   } catch {
     return false
   }
+}
+
+/** The receipt that keeps a request an unattended run denied because nobody was present to approve it (unattended.ts). */
+export const DENIED = "research.denied"
+
+export interface Denial {
+  readonly action: string
+  readonly resources: readonly string[]
+  readonly agent: string
+  readonly reason: string
+}
+
+/** The denials kept in a run, and in its lead's session before the protocol started it, oldest first. */
+export function denials(store: Store.Reader, run: string): (Denial & { readonly receipt: string })[] {
+  if (run === "none") return []
+  const graph = store.graph()
+  const lead = sessionsOf(graph, run).lead
+  const entries = [
+    ...(lead === undefined
+      ? []
+      : graph
+          .inSession(lead)
+          .filter((entry) => entry.revision.context !== "none" && entry.revision.context.run === "none")),
+    ...graph.inRun(run),
+  ]
+  return entries.flatMap((entry) => {
+    const revision = entry.revision
+    if (revision.kind !== "receipt" || revision.body.step.kind !== "tool" || revision.body.step.tool !== DENIED)
+      return []
+    const step = revision.body.step
+    try {
+      const input = JSON.parse(
+        new TextDecoder().decode(store.readBlob(step.input.digest as Canonical.Digest)),
+      ) as Denial
+      return [{ ...input, receipt: revision.objectId }]
+    } catch {
+      return [{ action: "unknown", resources: [], agent: "unknown", reason: "unreadable", receipt: revision.objectId }]
+    }
+  })
 }

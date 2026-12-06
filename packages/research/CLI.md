@@ -43,6 +43,27 @@ run without one did not account for what it was asked (#23).
 the flag off it prints `the server has no research agent; turn the research flag on with OPENCODE_FLAGS=research or
 experimental.research` and exits `1` without starting a session.
 
+`run` never waits on a permission prompt. It creates its session with the metadata `{ "unattended": true }`, which the
+subagents it sends inherit. In such a session:
+
+- Core denies any permission request that would ask (`Permission.Unattended`, settled as `[]`), even with the research
+  plugin missing. Configured denies and allows still apply first.
+- The research plugin keeps each denial in the record as a `research.denied` receipt (what was asked, by which agent).
+  `research_status` lists the run's denials, the answer has a section "Not done: nobody was present to approve these",
+  and `run` prints how many there were. A sub-question a denial leaves unanswered is recorded as a gap.
+- Web access goes only through the library tools' gate: `library_find`, `library_add`, `library_add_many` and
+  `library_standing` may fetch a URL the program worked out (OpenAlex, Crossref, a DOI's resolution, the PDF a landing
+  page links to, redirects), never a URL the model typed or any URL on its host, and never a loopback, link-local or
+  private address. A URL a model types is denied and kept; add the work by DOI instead.
+- Agents are offered the research team's tools only (`library_*`, `evidence_*`, `research_*`, `subagent`,
+  `message_parent`, `todowrite`, `skill`, `read`, `glob`, `grep`, Code Mode's `execute`). Shell, raw `webfetch` and
+  `websearch`, edits, MCP tools and `question` are not offered, and a call to one, from a Code Mode program too, is
+  refused and kept as a denial. A Code Mode program's own `fetch` is denied by the rule above.
+- Researcher acts stay at the terminal: `accept`, `adopt` and `reject` confirm at a TTY, no agent has a tool for them,
+  and nothing in an unattended run allows anything but the library gate.
+
+The mark is session metadata, so another client could clear it with a session update; `run` itself never does.
+
 `export` also renders every answer in the record into `<out>/answers/<answer-id>.html` and `.md`, with no model: each
 sentence links to the claim it rests on, with the claim's tier, or shows `unsupported`; each cited claim's quotes and
 computations appear once in the evidence appendix, with back-links to the sentences that cite it; a number a sentence

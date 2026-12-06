@@ -8,6 +8,7 @@ import { Tools } from "./tools.js"
 
 export { Capture } from "./capture.js"
 export { Team } from "./team.js"
+export { Unattended } from "./unattended.js"
 
 // The research harness. Core registers it only when the `research` flag is on.
 export default Plugin.define({

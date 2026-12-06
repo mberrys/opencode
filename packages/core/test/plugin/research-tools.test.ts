@@ -144,6 +144,7 @@ describe("research tools", () => {
         "library.outline",
         "library.read",
         "library.search",
+        "library.standing",
         "research.answer",
         "research.claims",
         "research.protocol",

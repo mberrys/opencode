@@ -6,6 +6,8 @@ export * as AnswerRender from "./answer-render.js"
  * and the research plugin use. `Answer.read` builds a view from the record.
  */
 
+const DENIED_HEADING = "Not done: nobody was present to approve these"
+
 export type Tier = "unsupported" | "quoted" | "computed" | "adopted"
 
 export interface View {
@@ -23,6 +25,11 @@ export interface View {
   readonly gaps: readonly { readonly subquestion: string; readonly missing: string; readonly close: string }[]
   readonly open: readonly { readonly detail: string; readonly close: string }[]
   readonly unfinished: readonly { readonly detail: string }[]
+  /**
+   * What an unattended run asked for and was denied, because nobody was present to approve it; absent from a view built
+   * before denials were kept.
+   */
+  readonly denied?: readonly { readonly detail: string }[]
   /** The integrity check the answer passed before it was written (#63); absent for an answer written before it. */
   readonly integrity?: Integrity
 }
@@ -226,6 +233,9 @@ export function markdown(view: View) {
     ...(view.unfinished.length === 0
       ? []
       : ["", "## Not finished: the run's budget was spent", "", ...view.unfinished.map((item) => `- ${item.detail}.`)]),
+    ...((view.denied ?? []).length === 0
+      ? []
+      : ["", `## ${DENIED_HEADING}`, "", ...(view.denied ?? []).map((item) => `- ${item.detail}.`)]),
     ...(view.integrity === undefined
       ? []
       : [
@@ -344,6 +354,11 @@ export function fragment(view: View) {
       "unfinished",
       "Not finished: the run's budget was spent",
       view.unfinished.map((item) => `${escape(item.detail)}.`),
+    ),
+    ...list(
+      "denied",
+      DENIED_HEADING,
+      (view.denied ?? []).map((item) => `${escape(item.detail)}.`),
     ),
     ...(view.integrity === undefined
       ? []

@@ -9,6 +9,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Effect, Option, Schema } from "effect"
 import path from "node:path"
 import { Evidence } from "./evidence.js"
+import { GATE } from "./gate.js"
 import { Integrity } from "./integrity.js"
 import { sources } from "./skills.js"
 
@@ -67,9 +68,15 @@ export const install = Effect.fn("ResearchTools.install")(function* (
   const run = <T>(tool: Tool.Context, work: (call: Evidence.Call) => T) =>
     Effect.flatMap(callOf(tool), (call) => Effect.try({ try: () => work(call), catch: failure }))
 
-  /** Asks the session's rules before each request, redirects included. A refusal is the tool's error. */
-  const allow = (tool: Tool.Context) =>
-    Effect.map(
+  /**
+   * Asks the session's rules before each request, redirects included. A refusal is the tool's error. A request for a URL
+   * the program worked out carries the library's gate, which an unattended run allows; one for a URL the model typed
+   * (`typed`) does not, so in an unattended run it is denied and kept as a denial. Neither does any request to a typed
+   * URL's host, so a URL the program rewrites from a typed one, such as an arXiv abstract's PDF, cannot carry the gate.
+   */
+  const allow = (tool: Tool.Context, typed: readonly (string | undefined)[] = []) => {
+    const named = new Set(typed.flatMap((value) => (value === undefined ? [] : [hostOf(value)])))
+    return Effect.map(
       Effect.context<never>(),
       (context) => (url: URL) =>
         Effect.runPromiseWith(context)(
@@ -80,10 +87,12 @@ export const install = Effect.fn("ResearchTools.install")(function* (
               action: "webfetch",
               resources: [url.href],
               save: ["*"],
+              ...(named.has(url.host.toLowerCase()) ? {} : { metadata: { ...GATE } }),
             })
             .pipe(Effect.as(true)),
         ),
     )
+  }
 
   /** A session's usage so far, as OpenCode keeps it; none when the session cannot be read. */
   const tokensOf = (sessionID: Session.ID) =>
@@ -322,7 +331,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
               save: ["*"],
             })
           const call = yield* callOf(tool)
-          const asked = yield* allow(tool)
+          const asked = yield* allow(tool, [input.url])
           const added = yield* Effect.tryPromise({
             try: () =>
               Add.add(
@@ -368,7 +377,10 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       execute: (input, tool) =>
         Effect.gen(function* () {
           const call = yield* callOf(tool)
-          const asked = yield* allow(tool)
+          const asked = yield* allow(
+            tool,
+            input.works.map((work) => work.url),
+          )
           const works = yield* Effect.tryPromise({
             try: () => Add.addMany(store(), input.works, { ...call, allow: (url) => asked(url).catch(() => false) }),
             catch: failure,
@@ -761,7 +773,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     editor.add({
       name: "status",
       description:
-        "What this run still owes: sub-questions with neither a claim nor a gap, claims the critic has not passed over, and claims with no evidence. Also the integrity check's verdict on the last draft composed (invented numbers, misdescribed method, thin evidence), and what the run has spent against its budget: minutes, model calls and input tokens (fresh, cache read and cache write apart). Once the budget is spent, what is left is listed as unfinished, and the answer discloses it.",
+        "What this run still owes: sub-questions with neither a claim nor a gap, claims the critic has not passed over, and claims with no evidence. In an unattended run, also what was denied because nobody was present to approve it. Also the integrity check's verdict on the last draft composed (invented numbers, misdescribed method, thin evidence), and what the run has spent against its budget: minutes, model calls and input tokens (fresh, cache read and cache write apart). Once the budget is spent, what is left is listed as unfinished, and the answer discloses it.",
       options: { namespace: "research", permission: "research" },
       input: Schema.Struct({}),
       output: StatusOutput,
@@ -775,6 +787,12 @@ export const install = Effect.fn("ResearchTools.install")(function* (
                 ...Evidence.status(graph, call.context.run, new Date(), usage),
                 ...(integrity === undefined ? {} : { integrity }),
                 standing: Integrity.standing(store(), graph, call.context.run),
+                denied: Evidence.denials(store(), call.context.run).map(({ action, resources, agent, receipt }) => ({
+                  action,
+                  resources,
+                  agent,
+                  receipt,
+                })),
               }
             }),
           ),
@@ -796,6 +814,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
                         ]),
                     ...integrityLines(result.integrity),
                     ...standingLines(result.standing),
+                    ...deniedLines(result.denied),
                     budgetLine(result.budget),
                   ]
                     .filter((line) => line !== "")
@@ -1096,7 +1115,36 @@ const StatusOutput = Schema.Struct({
     ),
     unchecked: Schema.Array(Schema.String),
   }),
+  /** What this unattended run asked for and was denied, because nobody was present to approve it. */
+  denied: Schema.Array(
+    Schema.Struct({
+      action: Schema.String,
+      resources: Schema.Array(Schema.String),
+      agent: Schema.String,
+      receipt: Schema.String,
+    }),
+  ),
 })
+
+/** The run's denials, as `research_status` prints them. */
+function deniedLines(
+  denied: readonly {
+    readonly action: string
+    readonly resources: readonly string[]
+    readonly agent: string
+    readonly receipt: string
+  }[],
+) {
+  return denied.length === 0
+    ? []
+    : [
+        "denied, because nobody is present to approve them (the answer discloses these; record a gap for any sub-question one leaves unanswered):",
+        ...denied.map(
+          (item) =>
+            `- ${item.agent}: ${item.action}${item.resources.length === 0 ? "" : ` ${item.resources.join(", ")}`} (receipt ${item.receipt})`,
+        ),
+      ]
+}
 
 /** The notices on sources the run's claims cite, as `research_status` prints them. */
 function standingLines(standing: ReturnType<typeof Integrity.standing>) {
@@ -1176,7 +1224,16 @@ export function resolveRun<E>(
   })
 }
 
-function stored(tool: string, input: unknown, output: unknown): Receipt.Tool {
+/** A typed URL's host, lower case; the text itself when it is no URL, which then matches no request. */
+const hostOf = (value: string) => {
+  try {
+    return new URL(value.trim()).host.toLowerCase()
+  } catch {
+    return value
+  }
+}
+
+export function stored(tool: string, input: unknown, output: unknown): Receipt.Tool {
   return {
     tool,
     version: "1",
