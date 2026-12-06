@@ -1,14 +1,21 @@
+/// <reference path="./ocr-assets.d.ts" />
 export * as Ocr from "./ocr.js"
 
 import fs from "node:fs"
+import { readFile } from "node:fs/promises"
 import os from "node:os"
+import { gunzipSync } from "node:zlib"
+import tesseractWasm from "tesseract.js-core/tesseract-core-simd-lstm.wasm" with { type: "file" }
+import english from "@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz" with { type: "file" }
 import { decodeEntities } from "./extract.js"
 
 /**
  * OCR for the pages of a PDF that carry no text layer (a scan). It runs on this machine only, so no page leaves it.
  *
- * The engine is Tesseract, run as a program: it reads the page's scanned image from standard input and answers
- * hOCR, from which each line keeps its text, its box on the image and its size. Nothing is written to disk.
+ * The engine is Tesseract: the program, when one is installed, which reads the page's scanned image from standard
+ * input; otherwise Tesseract compiled to WebAssembly, which this package carries with its English model and runs in
+ * this process. Either answers hOCR, from which each line keeps its text, its box on the image and its size. Nothing
+ * is written to disk.
  */
 
 /** A greyscale image, one byte a pixel, rows top to bottom. */
@@ -16,6 +23,8 @@ export interface Image {
   readonly width: number
   readonly height: number
   readonly data: Uint8Array
+  /** The scan's resolution in pixels an inch, when the page says how large it is printed. */
+  readonly dpi?: number
 }
 
 /** A line the engine read, in the image's pixels: origin at the top left, y down. */
@@ -52,6 +61,14 @@ export const LANGUAGE = "eng"
 let found: Promise<Engine | undefined> | undefined
 
 /**
+ * The engine OCR uses: the installed Tesseract, or else the one this package carries (`wasm`); undefined only if
+ * neither starts.
+ */
+export async function engine(): Promise<Engine | undefined> {
+  return (await tesseract()) ?? wasm().catch(() => undefined)
+}
+
+/**
  * The Tesseract on this machine, or undefined when there is none or it lacks the language. `OPENCODE_TESSERACT`
  * names the program when it is installed somewhere else. Looked for once per process.
  */
@@ -83,11 +100,75 @@ async function locate(): Promise<Engine | undefined> {
     version,
     language,
     async read(image) {
-      const out = await run(program, ["stdin", "stdout", "-l", language, "hocr"], pgm(image))
+      const dpi = image.dpi === undefined ? [] : ["--dpi", String(Math.round(image.dpi))]
+      const out = await run(program, ["stdin", "stdout", "-l", language, ...dpi, "hocr"], pgm(image))
       if (out.code !== 0) throw new Error(`tesseract exited ${out.code}: ${out.stderr.trim().slice(0, 200)}`)
       return hocrLines(out.stdout)
     },
   }
+}
+
+/** The parts of tesseract.js-core's API the WebAssembly engine uses. */
+interface Api {
+  Init(path: string, language: string, mode: number): number
+  Version(): string
+  SetVariable(name: string, value: string): boolean
+  SetImageFile(exif: number, angle: number): number
+  Recognize(monitor: null): number
+  GetHOCRText(page: number): string
+  Clear(): void
+}
+
+interface Module {
+  readonly FS: { writeFile(path: string, data: Uint8Array): void }
+  readonly TessBaseAPI: new () => Api
+}
+
+/** tesseract.js-core's version, and the English model's (`@tesseract.js-data/eng`'s `4.0.0_best_int`). */
+const CORE = "7.0.0"
+const MODEL = "4.0.0-best-int"
+
+let carried: Promise<Engine> | undefined
+
+/**
+ * Tesseract compiled to WebAssembly (tesseract.js-core), with the English `best_int` model, run in this process: the
+ * engine when no Tesseract is installed. Started once per process. It reads one page at a time, holding the thread
+ * while it does. Its version names the build and the model, because another of either can read the same page
+ * differently.
+ *
+ * The SIMD build is fixed, not chosen by the CPU: the relaxed-SIMD build may round differently from one machine to
+ * the next, and every verifier must get the same text from the same bytes.
+ */
+export function wasm(): Promise<Engine> {
+  carried ??= (async () => {
+    const { default: Core } = (await import("tesseract.js-core/tesseract-core-simd-lstm.js")) as {
+      default: (options: { wasmBinary: Uint8Array; print?: () => void; printErr?: () => void }) => Promise<Module>
+    }
+    // Tesseract's progress and warnings go to stdout and stderr; the extractor keeps them off the terminal.
+    const quiet = () => undefined
+    const module = await Core({ wasmBinary: new Uint8Array(await readFile(tesseractWasm)), print: quiet, printErr: quiet })
+    module.FS.writeFile("/eng.traineddata", gunzipSync(await readFile(english)))
+    const api = new module.TessBaseAPI()
+    // 1: the LSTM recogniser only, the one the model carries.
+    if (api.Init("/", "eng", 1) !== 0) throw new Error("Tesseract could not load its English model")
+    return {
+      id: "tesseract-wasm",
+      version: `${api.Version()}+core-${CORE}-simd+model-${MODEL}`,
+      language: "eng",
+      async read(image) {
+        module.FS.writeFile("/input", pgm(image))
+        if (image.dpi !== undefined) api.SetVariable("user_defined_dpi", String(Math.round(image.dpi)))
+        try {
+          if (api.SetImageFile(1, 0) === 1) throw new Error("Tesseract could not read the image")
+          api.Recognize(null)
+          return hocrLines(api.GetHOCRText(0))
+        } finally {
+          api.Clear()
+        }
+      },
+    }
+  })()
+  return carried
 }
 
 /** How many pages are read at once: Tesseract is held to one thread each, so pages share the cores. */
@@ -167,4 +248,24 @@ export function grey(image: {
   for (let at = 0; at < out.length; at += 97) sum += out[at]!
   if (sum / Math.ceil(out.length / 97) < 128) for (let at = 0; at < out.length; at++) out[at] = 255 - out[at]!
   return { width, height, data: out }
+}
+
+/** The resolution OCR reads at. Tesseract reads 300 dpi as well as finer, and a quarter of a 600 dpi scan's pixels is four times faster. */
+const READ_DPI = 300
+
+/** The image shrunk by a whole factor to about `READ_DPI`, each pixel the mean of a square of the original's. */
+export function shrink(image: Image): Image {
+  const factor = image.dpi === undefined ? 1 : Math.floor(image.dpi / READ_DPI)
+  if (factor <= 1) return image
+  const width = Math.floor(image.width / factor)
+  const height = Math.floor(image.height / factor)
+  const out = new Uint8Array(width * height)
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      let sum = 0
+      for (let dy = 0; dy < factor; dy++)
+        for (let dx = 0; dx < factor; dx++) sum += image.data[(y * factor + dy) * image.width + x * factor + dx]!
+      out[y * width + x] = Math.round(sum / (factor * factor))
+    }
+  return { width, height, data: out, dpi: image.dpi! / factor }
 }

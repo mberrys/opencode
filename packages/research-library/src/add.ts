@@ -43,7 +43,10 @@ export interface Options extends Receipt.Actor {
   readonly attestation?: { readonly level: "tty" | "tui-gesture" | "unattested"; readonly surface: string }
   /** False skips looking up whether the work was retracted, corrected or drew an expression of concern (#59). */
   readonly standing?: false
-  /** Reads PDF pages that have no text layer; false never runs OCR. The local Tesseract unless given. */
+  /**
+   * Reads PDF pages that have no text layer; false never runs OCR. Unless given, the installed Tesseract, or else the
+   * one this package carries (`Ocr.engine`).
+   */
   readonly ocr?: Ocr.Engine | false
 }
 
@@ -855,7 +858,7 @@ async function extract(draft: Draft, options: Options): Promise<Extraction | und
  * reads the same scan differently, and the representation is marked as OCR-made.
  */
 async function extractPdf(bytes: Uint8Array, options: Options): Promise<Extraction> {
-  const engine = options.ocr === false ? undefined : (options.ocr ?? (await Ocr.tesseract()))
+  const engine = options.ocr === false ? undefined : (options.ocr ?? Ocr.engine)
   const read = await Pdf.blocks(bytes, engine === undefined ? {} : { ocr: engine }).then(
     (value) => value,
     (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
@@ -881,7 +884,7 @@ async function extractPdf(bytes: Uint8Array, options: Options): Promise<Extracti
         ? []
         : [
             engine === undefined
-              ? `${pages(read.unread)} had no text (a scan, or a blank page), and no OCR engine was found to read ${read.unread.length === 1 ? "it" : "them"} (install Tesseract)`
+              ? `${pages(read.unread)} had no text (a scan, or a blank page), and OCR was turned off`
               : `OCR could not read ${pages(read.unread)}`,
           ]),
     ],

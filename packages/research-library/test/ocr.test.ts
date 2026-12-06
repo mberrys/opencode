@@ -16,6 +16,12 @@ import { makeScanPdf, PAPER } from "./fixture/pdf.js"
  * `gs -sDEVICE=pdfimage8 -r150 -dFirstPage=1 -dLastPage=1`.
  */
 const SCAN = new Uint8Array(fs.readFileSync(path.join(import.meta.dir, "fixture", "paper-scan.pdf")))
+/**
+ * `fixture/paper-scan-ccitt.pdf` is the same page as a 300 dpi 1-bit CCITT fax (Group 4) image, as most
+ * black-and-white scans are stored; pdf.js decodes it only with its WebAssembly decoder. Made from `PAPER` with
+ * `pdftoppm -r 300 -mono` and Pillow's Group 4 TIFF writer, the TIFF's one strip copied into the PDF as it is.
+ */
+const FAX = new Uint8Array(fs.readFileSync(path.join(import.meta.dir, "fixture", "paper-scan-ccitt.pdf")))
 
 /** An engine that answers the lines it is given, in the pixels of the image it was handed, and keeps that image. */
 function stub(lines: (image: Ocr.Image) => Ocr.Line[]) {
@@ -145,6 +151,42 @@ describe("OCR in the PDF extractor", () => {
     expect(read).toMatchObject({ blocks: [], unread: [1] })
   })
 
+  test("a scan stored as a CCITT fax image is decoded and read", async () => {
+    const { engine, seen } = stub(() => [{ text: "page", box: [0, 0, 10, 10], baseline: 10, size: 10 }])
+    const read = await Pdf.blocks(FAX, { ocr: engine })
+    expect(read.ocr?.pages).toEqual([1])
+    expect([seen[0]!.width, seen[0]!.height, seen[0]!.dpi]).toEqual([2550, 3300, 300])
+    // Mostly paper, with some ink.
+    const dark = seen[0]!.data.filter((value) => value < 128).length
+    expect(dark).toBeGreaterThan(0)
+    expect(dark).toBeLessThan(seen[0]!.data.length / 10)
+  })
+
+  test("a scan finer than 300 dpi reaches the engine shrunk to about 300 dpi, with its resolution", () => {
+    const image = { width: 4, height: 2, dpi: 600, data: new Uint8Array([0, 0, 255, 255, 0, 255, 255, 255]) }
+    expect(Ocr.shrink(image)).toEqual({ width: 2, height: 1, dpi: 300, data: new Uint8Array([64, 255]) })
+    expect(Ocr.shrink({ ...image, dpi: 450 })).toEqual({ ...image, dpi: 450 })
+  })
+
+  test("an engine given as a way to start one is started only for a PDF that has a page without text", async () => {
+    let started = 0
+    const { engine } = stub(() => [])
+    const start = async () => {
+      started++
+      return engine
+    }
+    await Pdf.blocks(PAPER, { ocr: start })
+    expect(started).toBe(0)
+    await Pdf.blocks(SCAN, { ocr: start })
+    expect(started).toBe(1)
+  })
+
+  test("forced, a page's scan is read in place of its text layer, and a page with no scan keeps its text layer", async () => {
+    const { engine, seen } = stub(() => [])
+    expect(await Pdf.blocks(PAPER, { ocr: engine, forceOcr: true })).toEqual(await Pdf.blocks(PAPER))
+    expect(seen).toHaveLength(0)
+  })
+
   test("without an engine a scanned page is named as unread; an engine that fails leaves it unread too", async () => {
     expect(await Pdf.blocks(SCAN)).toMatchObject({ blocks: [], unread: [1] })
     const failing: Ocr.Engine = { id: "x", version: "1", language: "eng", read: () => Promise.reject(new Error("no")) }
@@ -217,9 +259,30 @@ describe("adding a scanned PDF", () => {
     const added = await Add.add(lib.store, { file: lib.at }, options(false))
     expect(added.status).toBe("no-text")
     expect(added.notes[0]).toBe(
-      "page 1 had no text (a scan, or a blank page), and no OCR engine was found to read it (install Tesseract)",
+      "page 1 had no text (a scan, or a blank page), and OCR was turned off",
     )
   })
+})
+
+describe("the Tesseract this package carries", () => {
+  test("reads the scanned page back to the text its text layer had, from a fax image too", async () => {
+    const engine = await Ocr.wasm()
+    expect(engine.id).toBe("tesseract-wasm")
+    expect(engine.version).toMatch(/^5\.[\w.-]+\+core-7\.0\.0-simd\+model-4\.0\.0-best-int$/)
+    for (const bytes of [SCAN, FAX]) {
+      const read = await Pdf.blocks(bytes, { ocr: engine })
+      expect(read.ocr).toEqual({ engine: Pdf.engineName(engine), pages: [1] })
+      const text = read.blocks.map((block) => block.text).join("\n")
+      expect(text).toContain("Union decline explains about a fifth of the rise in wage inequality.")
+      expect(text).toContain("1 Introduction")
+      const line = read.blocks
+        .flatMap((block) => block.layout ?? [])
+        .find((placed) => placed.box[1] > 615 && placed.box[1] < 625)
+      expect(line?.box[0]).toBeCloseTo(72, -0.5)
+    }
+    // The same bytes read twice give the same text.
+    expect(await Pdf.blocks(SCAN, { ocr: engine })).toEqual(await Pdf.blocks(SCAN, { ocr: engine }))
+  }, 60_000)
 })
 
 // Runs only where Tesseract and its English data are installed; CI has neither.
