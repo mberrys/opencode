@@ -16,7 +16,7 @@ the source that already holds them.
 | `added`         | Full-text copy and its text.                                                    |
 | `abstract-only` | Only the abstract could be had.                                                 |
 | `metadata-only` | No copy could be had; the citation is kept.                                     |
-| `no-text`       | The copy is stored but has no text layer (a scanned PDF; OCR is not built yet). |
+| `no-text`       | The copy is stored but has no text: a scanned PDF with no OCR engine at hand.   |
 | `existing`      | These bytes were already in the library.                                        |
 
 A work held only as an abstract or without text is fetched again on a later add, since a fuller copy may now exist.
@@ -102,7 +102,8 @@ A URL may be a paper's landing page. The PDF is found from, in order: the page's
 Silverchair, most DSpace and EPrints repositories), its links, and the platform's own URL pattern or API. arXiv,
 bioRxiv and medRxiv PDFs and DOIs are known from the URL alone. archive.org items use the metadata API, preferring the
 OCRed "Text PDF" of a scan. For a DOI, OpenAlex's open-access locations are tried. At most 4 candidates are tried per
-work.
+work. A bare link to a `.pdf` file counts only on a page whose tags describe a work; on any other page (an encyclopedia
+article, a blog post) it is a reference, and the page itself is stored. A link that says it is the PDF counts anywhere.
 
 A page that shows its content only after JavaScript runs is rendered in a headless Chromium (`render.ts`, via
 playwright-core, using Playwright's Chromium or the system Chrome or Edge). Every request the page makes is checked
@@ -120,7 +121,17 @@ most 5), and bodies are capped at 50 MiB.
 - HTML is read by its tags: headings with their level, then paragraphs, list items, quotes and table cells.
 - PDFs are read from their text layer with pdf.js. Each run of text keeps the page and box it was printed in, so a quote
   can show where it sits on the page. Running headers, footers and bare page numbers are dropped, and hyphenated line
-  breaks are rejoined. A PDF without a text layer yields no text: OCR is not done.
+  breaks are rejoined.
+- A PDF page without a text layer (a scan) is read by OCR (`ocr.ts`), on this machine only: the page's scanned image goes
+  to Tesseract over standard input, and each line it reads keeps its box, mapped from the image's pixels to the page, so
+  a quote of it resolves to an address. Tesseract is found on PATH, in its usual install folder, or at
+  `OPENCODE_TESSERACT`; it reads English unless `OPENCODE_OCR_LANGUAGE` names other installed languages (`eng+deu`).
+  Without it, such a page has no text and the add says so; adding the file again once Tesseract is installed extracts
+  it. `Add.Options.ocr` swaps the engine, or turns OCR off.
+- OCR text is marked three ways: the representation's `ocr` is true (claims citing it carry the `ocr` tier flag), the
+  extractor's version names the engine (`3+pdfjs-6.4.299+ocr-tesseract-5.4.0.20240606-eng`), and the tree lists the
+  pages OCR read (`ocr`), so its error rate can be measured apart from text layers'. A PDF with a text layer on every
+  page extracts exactly as before.
 - The extractor's version names pdf.js too, since another pdf.js can lay the same bytes out differently.
 - The structure tree (`research-tree@1`) is built once per copy and extractor version and stored, so nothing later
   depends on re-running extraction.

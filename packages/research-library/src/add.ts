@@ -7,6 +7,7 @@ import { Extract } from "./extract.js"
 import { Fetch } from "./fetch.js"
 import { Match } from "./match.js"
 import { Metadata } from "./metadata.js"
+import { Ocr } from "./ocr.js"
 import { Pdf } from "./pdf.js"
 import { Polite } from "./polite.js"
 import { Receipt } from "./receipt.js"
@@ -42,11 +43,13 @@ export interface Options extends Receipt.Actor {
   readonly attestation?: { readonly level: "tty" | "tui-gesture" | "unattested"; readonly surface: string }
   /** False skips looking up whether the work was retracted, corrected or drew an expression of concern (#59). */
   readonly standing?: false
+  /** Reads PDF pages that have no text layer; false never runs OCR. The local Tesseract unless given. */
+  readonly ocr?: Ocr.Engine | false
 }
 
 /**
  * `added`: a source with a full-text copy and its text. `abstract-only`: the copy is an abstract. `metadata-only`: no
- * copy could be had. `no-text`: the copy is stored but no text was extracted (a scanned PDF, until OCR is built). `existing`: these bytes
+ * copy could be had. `no-text`: the copy is stored but no text was extracted (a scanned PDF with no OCR engine at hand). `existing`: these bytes
  * were already in the library, and their source is returned.
  */
 export type Status = "added" | "abstract-only" | "metadata-only" | "no-text" | "existing"
@@ -286,7 +289,7 @@ async function commit(store: Store.Store, input: Input, options: Options, starte
     // A copy stored before its format could be read (a PDF before PDFs were) gets its text now; nothing else changes.
     const copy = graph.get(existing.copy, "copy")
     const recheck = draft.claimed !== undefined && draft.claimed.anchored !== true
-    const text = hasText(graph, copy) && !recheck ? undefined : await extract(draft)
+    const text = hasText(graph, copy) && !recheck ? undefined : await extract(draft, options)
     const extracted = hasText(graph, copy) ? undefined : represent(store, options, copy, text)
     const representation = extracted?.representation
     // A DOI given with bytes already held is checked again, so a DOI that could not be confirmed before can be now.
@@ -331,7 +334,7 @@ async function commit(store: Store.Store, input: Input, options: Options, starte
       ],
     }
   }
-  const revisions = build(store, input, options, draft, await extract(draft))
+  const revisions = build(store, input, options, draft, await extract(draft, options))
   const output = {
     status: revisions.status,
     source: ResearchRecord.refOf(revisions.source),
@@ -773,7 +776,7 @@ async function fromDoi(doi: string, options: Options): Promise<Draft> {
       return undefined
     })
     if (pdf === undefined) continue
-    const extraction = await extractPdf(pdf.bytes)
+    const extraction = await extractPdf(pdf.bytes, options)
     const text = opening(extraction.blocks)
     // A scan has no text to compare: it is kept, and the verdict says it could not be checked.
     const compared = Match.compare(doi, service.work.fields, { fields: {}, ...(text.trim() === "" ? {} : { text }) })
@@ -828,11 +831,13 @@ function message(error: unknown) {
 interface Extraction {
   readonly blocks: readonly Extract.Block[]
   readonly extractor: { readonly id: string; readonly version: string }
+  /** The pages whose text OCR made, when any did. */
+  readonly ocr?: readonly number[]
   readonly notes: readonly string[]
 }
 
 /** The copy's text as blocks. A PDF that pdf.js cannot open is still stored; it just has no text. */
-async function extract(draft: Draft): Promise<Extraction | undefined> {
+async function extract(draft: Draft, options: Options): Promise<Extraction | undefined> {
   if (draft.extraction !== undefined) return draft.extraction
   if (draft.copy === undefined) return undefined
   const { bytes, mediaType } = draft.copy
@@ -842,21 +847,52 @@ async function extract(draft: Draft): Promise<Extraction | undefined> {
       ? undefined
       : { blocks, extractor: { id: extractorOf(mediaType), version: "1" }, notes: [] }
   }
-  return extractPdf(bytes)
+  return extractPdf(bytes, options)
 }
 
-async function extractPdf(bytes: Uint8Array): Promise<Extraction> {
-  const extractor = { id: Pdf.ID, version: Pdf.VERSION }
-  const read = await Pdf.blocks(bytes).then(
+/**
+ * A PDF's text. Pages with no text layer are read by OCR when an engine is at hand; the extractor's version then
+ * names the engine, its version and language (`3+pdfjs-6.4.299+ocr-tesseract-5.4.0-eng`), since another engine
+ * reads the same scan differently, and the representation is marked as OCR-made.
+ */
+async function extractPdf(bytes: Uint8Array, options: Options): Promise<Extraction> {
+  const engine = options.ocr === false ? undefined : (options.ocr ?? (await Ocr.tesseract()))
+  const read = await Pdf.blocks(bytes, engine === undefined ? {} : { ocr: engine }).then(
     (value) => value,
     (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
   )
-  if ("error" in read) return { blocks: [], extractor, notes: [`the PDF could not be read: ${read.error}`] }
+  if ("error" in read)
+    return { blocks: [], extractor: { id: Pdf.ID, version: Pdf.VERSION }, notes: [`the PDF could not be read: ${read.error}`] }
   return {
     blocks: read.blocks,
-    extractor,
-    notes: read.dropped > 0 ? [`${read.dropped} running header, footer and page-number lines were left out`] : [],
+    extractor: { id: Pdf.ID, version: read.ocr === undefined ? Pdf.VERSION : `${Pdf.VERSION}+ocr-${read.ocr.engine}` },
+    ...(read.ocr === undefined ? {} : { ocr: read.ocr.pages }),
+    notes: [
+      ...(read.dropped > 0 ? [`${read.dropped} running header, footer and page-number lines were left out`] : []),
+      ...(read.ocr === undefined
+        ? []
+        : [`${pages(read.ocr.pages)} had no text layer and ${read.ocr.pages.length === 1 ? "was" : "were"} read by OCR (${read.ocr.engine})`]),
+      ...(read.unread === undefined
+        ? []
+        : [
+            engine === undefined
+              ? `${pages(read.unread)} had no text (a scan, or a blank page), and no OCR engine was found to read ${read.unread.length === 1 ? "it" : "them"} (install Tesseract)`
+              : `OCR could not read ${pages(read.unread)}`,
+          ]),
+    ],
   }
+}
+
+/** `page 3`, `pages 1-4, 7`. */
+function pages(numbers: readonly number[]) {
+  const runs: string[] = []
+  for (const number of numbers) {
+    const last = runs.at(-1)
+    const end = last === undefined ? undefined : Number(/(\d+)$/.exec(last)![1])
+    if (last !== undefined && end === number - 1) runs[runs.length - 1] = `${last.replace(/-\d+$/, "")}-${number}`
+    else runs.push(String(number))
+  }
+  return `${numbers.length === 1 ? "page" : "pages"} ${runs.join(", ")}`
 }
 
 /** The revisions an add writes. Every field names where it came from: the service's stored answer, or the copy. */
@@ -1136,12 +1172,12 @@ function represent(
   copy: ResearchRecord.Revision<"copy">,
   extraction: Extraction | undefined,
 ) {
-  const extracted = extraction === undefined ? undefined : Tree.build(extraction.blocks)
+  const extracted = extraction === undefined ? undefined : Tree.build(extraction.blocks, extraction.ocr)
   const notes = extraction?.notes ?? []
   if (extraction === undefined || extracted === undefined || extracted.text.trim() === "") {
     const note =
       copy.body.mediaType === Extract.PDF_MIME
-        ? "the PDF has no text layer (a scan, perhaps); the file is stored, but OCR is not built yet, so it cannot be quoted"
+        ? "the PDF has no text layer that could be read (a scan, perhaps); the file is stored, but it cannot be quoted"
         : "the extractor found no text in this file"
     return { representation: undefined, notes: [...notes, note] }
   }
@@ -1150,7 +1186,7 @@ function represent(
     blob: store.admit(new TextEncoder().encode(extracted.text)).digest,
     extractor: extraction.extractor,
     tree: { digest: store.admit(Tree.encode(extracted.tree)).digest, schema: Tree.SCHEMA },
-    ocr: false,
+    ocr: extraction.ocr !== undefined,
   })
   return { representation, notes }
 }
