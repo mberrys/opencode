@@ -1,5 +1,5 @@
 import { Service, type Endpoint } from "@opencode/client/effect/service"
-import { OpenCode, type SessionMessageAssistantTool } from "@opencode/client/promise"
+import { OpenCode, type SessionMessageAssistantTool, type SessionMetadata } from "@opencode/client/promise"
 import { FSUtil } from "@opencode/util/fs-util"
 import { noTimeoutFetch } from "@opencode/util/no-timeout-fetch"
 import { constants } from "node:fs"
@@ -29,6 +29,8 @@ export type RunCommandInput = {
   archived?: boolean
   thinking?: boolean
   auto?: boolean
+  /** Metadata for the session the run creates, such as `{ unattended: true }`; a resumed session keeps its own. */
+  metadata?: SessionMetadata
 }
 
 type FilePart = { text: string } | { attachment: { uri: string; name: string } }
@@ -105,6 +107,7 @@ async function execute(input: RunCommandInput, prepared: Prepared, endpoint: End
       : undefined,
     agent: input.agent,
     environment: input.server.service ? Env.session() : undefined,
+    metadata: input.metadata,
     prepare: async (next) => {
       if (explicit?.variant && !next.model)
         throw new RunTargetError("Cannot select a variant before selecting a model", next.session?.id)

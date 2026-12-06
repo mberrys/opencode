@@ -42,8 +42,11 @@ export type Settings = {
   auto: boolean
   /** Room kept free below the model's limits before compacting: a share such as "20%", or tokens. Unset keeps 15%, and at least 16k, free. */
   buffer?: number | string
-  /** A buffer for the sessions of one agent, by agent id, in place of `buffer`. */
-  agents?: Readonly<Record<string, { readonly buffer?: number | string }>>
+  /**
+   * Per agent, by agent id: `buffer` in place of the global one, and `at`, a token count the context never grows past
+   * before it compacts, whatever the window (the lower of the two ceilings wins).
+   */
+  agents?: Readonly<Record<string, Threshold>>
   /** Tokens of recent conversation kept verbatim beside the summary. */
   keep: number
   /** Summarize in the background as the context nears the threshold, so automatic compaction can swap it in. */
@@ -276,7 +279,7 @@ export const layer = Layer.effect(
     /** The model that writes the summary, and the request size it aims for. */
     const selectModel = Effect.fnUntraced(function* (
       context: SessionContext.Loaded,
-      buffer: Settings["buffer"],
+      threshold: Threshold,
       native: boolean,
     ) {
       const agent = native ? undefined : yield* agents.get(Agent.ID.make("compaction"))
@@ -289,11 +292,11 @@ export const layer = Layer.effect(
             })
             .pipe(Effect.orElseSucceed(() => undefined)))) ??
         context.model
-      const ceiling = calculateCeiling(model.limit, buffer)
+      const ceiling = calculateCeiling(model.limit, threshold)
       // An unknown window never triggers auto compaction, but the compaction request still needs a size to aim for.
       const cap = Number.isFinite(ceiling)
         ? ceiling
-        : calculateCeiling({ ...model.limit, context: UNKNOWN_WINDOW }, buffer)
+        : calculateCeiling({ ...model.limit, context: UNKNOWN_WINDOW }, threshold)
       return { context: model === context.model ? context : { ...context, model }, cap }
     })
 
@@ -1150,14 +1153,24 @@ export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
  * `RESERVE_MIN` when that is more. A summary request that must be shrunk is aimed at the same size. A window too small
  * to give up `RESERVE_MIN` keeps `RESERVE_SHARE`.
  */
-/** The buffer for a session: its agent's own, when one is set, else the global one. */
-const bufferOf = (settings: Settings, context: SessionContext.Loaded) =>
-  settings.agents?.[context.agent.id]?.buffer ?? settings.buffer
+/** When a session compacts: room kept free below the window, and optionally a fixed token count it never passes. */
+export type Threshold = { readonly buffer?: number | string; readonly at?: number }
 
-const calculateCeiling = (limit: SessionContext.Loaded["model"]["limit"], buffer: Settings["buffer"]) => {
+/** The threshold for a session: its agent's own buffer when one is set, else the global one, and the agent's `at`. */
+const bufferOf = (settings: Settings, context: SessionContext.Loaded): Threshold => {
+  const own = settings.agents?.[context.agent.id]
+  return { buffer: own?.buffer ?? settings.buffer, at: own?.at }
+}
+
+const calculateCeiling = (limit: SessionContext.Loaded["model"]["limit"], threshold: Threshold) => {
   // With no window at all, only a provider rejection can limit the request.
   const window = inputWindow(limit)
   if (window <= 0) return Number.POSITIVE_INFINITY
+  const ceiling = windowCeiling(window, threshold.buffer)
+  return threshold.at === undefined || threshold.at <= 0 ? ceiling : Math.min(ceiling, threshold.at)
+}
+
+const windowCeiling = (window: number, buffer: Settings["buffer"]) => {
   const tokens = typeof buffer === "string" ? Math.round((window * Number.parseFloat(buffer)) / 100) : buffer
   // A buffer that leaves no room, such as one set for a larger model, is ignored.
   if (tokens !== undefined && tokens < window) return window - tokens

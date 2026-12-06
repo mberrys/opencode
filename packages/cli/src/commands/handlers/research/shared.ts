@@ -63,10 +63,26 @@ export function runsSince(graph: Graph.Graph, since: Date) {
   const answered = new Set(
     tool("research.answer").map((revision) => (revision.context === "none" ? "" : revision.context.run)),
   )
-  return tool("research.protocol")
-    .filter((revision) => revision.kind === "receipt" && Date.parse(revision.body.at.started) >= since.getTime())
-    .map((revision) => {
-      const run = revision.context === "none" ? "none" : revision.context.run
-      return { run, answered: answered.has(run) }
-    })
+  // One entry per run: a lead that rewrites its protocol leaves several protocol receipts in the same run.
+  const runs = new Set(
+    tool("research.protocol")
+      .filter((revision) => revision.kind === "receipt" && Date.parse(revision.body.at.started) >= since.getTime())
+      .map((revision) => (revision.context === "none" ? "none" : revision.context.run)),
+  )
+  return [...runs].map((run) => ({ run, answered: answered.has(run) }))
 }
+
+/**
+ * Reports a research command's failure as one line on stderr with exit code 1, instead of the stack trace the CLI prints
+ * for an unexpected failure: a missing record or a mistyped id is the user's to fix, not a crash.
+ */
+export const scopedReported = <A, R>(effect: Effect.Effect<A, Error, R>) =>
+  Effect.scoped(effect).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        process.stderr.write(`${error.message}${EOL}`)
+        // packages/research/CLI.md: 1 is "could not", 2 is "the record failed a check".
+        process.exitCode = 1
+      }),
+    ),
+  )

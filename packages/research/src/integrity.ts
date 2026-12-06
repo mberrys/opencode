@@ -1,8 +1,10 @@
 export * as Integrity from "./integrity.js"
 
 import { Canonical, type Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
+import { Standing } from "@opencode/research-library"
 import type { Store } from "@opencode/research-store"
 import { Critic } from "./critic.js"
+import { facts } from "./facts.js"
 
 /**
  * The integrity check an answer passes before it renders (board issue #63, slice A). Two checks the record decides
@@ -16,14 +18,26 @@ import { Critic } from "./critic.js"
  * that replay reruns: everything it reads is fenced at `asOfSeq`, and the draft and the budget state are its input. A
  * finding blocks the answer until it is fixed or a researcher accepts it with an attested `integrity-acceptance`
  * decision, which stands only while the finding rests on the same revisions.
+ *
+ * Version 2 adds a fourth check (#59): a claim citing a source that was retracted, drew an expression of concern, or
+ * carries a notice the rules cannot settle is a finding; a corrected source is disclosed. Version 1 receipts still
+ * replay as version 1, with three checks.
+ *
+ * Version 3 adds a fifth (gate #27 run): a sentence citing a claim of tier `unsupported` is a finding, since the answer
+ * would present as support a claim no shown quote supports. Version 2 receipts replay as version 2.
+ *
+ * Version 4 hands thin evidence to a model: the critic's `thin-evidence` judgment on each sub-question replaces the
+ * abstract-or-secondary rule, which earlier receipts still replay with. The verdict lists the judgments it passed on.
  */
 
 export const TOOL = "research.integrity"
-export const VERSION = "1"
+export const VERSION = "4"
+export const VERSIONS = ["1", "2", "3", "4"] as const
+export type Version = (typeof VERSIONS)[number]
 export const SCHEMA = "research-integrity@1"
 export const TRANSFORMATION = "research.integrity@1"
 
-export const CHECKS = ["invented-number", "method", "thin-evidence"] as const
+export const CHECKS = ["invented-number", "method", "thin-evidence", "source-standing", "unsupported-claim"] as const
 
 /** The mode of the critic's judgment on whether a sub-question's evidence is enough. */
 export const THIN = "thin-evidence"
@@ -68,14 +82,31 @@ export interface Verdict {
   readonly run: string
   readonly protocol: Ref.Exact
   readonly checks: readonly Result[]
-  /** Thin evidence the answer discloses instead: a gap names the searches for better text, or the budget is spent. */
+  /**
+   * Findings the answer discloses instead: thin evidence a gap names the searches for (or the budget was spent), and a
+   * correction to a cited source.
+   */
   readonly disclosed: readonly { readonly key: string; readonly detail: string; readonly by: Ref.Exact | "budget" }[]
-  /** The critic's judgments that a sub-question's evidence is enough, which the thin-evidence check passed on. */
-  readonly judged: readonly { readonly key: string; readonly detail: string; readonly judgment: Ref.Exact }[]
+  /** The critic's judgments that a sub-question's evidence is enough, which the thin-evidence check passed on (version 4). */
+  readonly judged?: readonly { readonly key: string; readonly detail: string; readonly judgment: Ref.Exact }[]
+  /**
+   * Version 2: each source the draft's claims cite, with the standing read for it and the stored answers it was read
+   * from (none when it was never looked up), so the verdict names everything it read.
+   */
+  readonly standing?: readonly StandingRead[]
+}
+
+export interface StandingRead {
+  readonly source: string
+  readonly status: Standing.Status
+  /** The notices' digest: a later read with another key learned something this verdict did not see. */
+  readonly key: string
+  readonly detail: string
+  readonly read: readonly Ref.Exact[]
 }
 
 /** Runs the three checks over a draft. Pure over the record at `input.asOfSeq`. */
-export function check(store: Store.Reader, graph: Graph.Graph, input: Input): Verdict {
+export function check(store: Store.Reader, graph: Graph.Graph, input: Input, version: Version = VERSION): Verdict {
   const at = input.asOfSeq
   const protocol = protocolOf(graph, input.run, at)
   if (protocol === undefined) throw new Error("an integrity check belongs to a run with a protocol")
@@ -111,18 +142,38 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input): Ve
     }
   }
   const method = methodFindings(graph, input, protocol, claims)
-  const thin = thinFindings(graph, input, protocol, claims, input.critic ?? Critic.PIN.digest)
+  const critic = input.critic ?? Critic.PIN.digest
+  // Version 4: the critic, a model, judges whether evidence is thin. Earlier versions replay with the rule they ran.
+  const thin =
+    version === "4"
+      ? thinFindings(graph, input, protocol, claims, critic)
+      : { ...ruleThinFindings(graph, input, protocol, claims), judged: [] }
+  const checks = [
+    decide("invented-number", numberFindings(store, graph, input, claims, method.counted)),
+    decide("method", method.findings),
+    decide("thin-evidence", thin.findings),
+  ]
+  if (version === "1")
+    return {
+      schema: SCHEMA,
+      run: input.run,
+      protocol: ResearchRecord.refOf(protocol),
+      checks,
+      disclosed: thin.disclosed,
+    }
+  const standing = standingFindings(store, graph, input, claims)
   return {
     schema: SCHEMA,
     run: input.run,
     protocol: ResearchRecord.refOf(protocol),
     checks: [
-      decide("invented-number", numberFindings(store, graph, input, claims, method.counted)),
-      decide("method", method.findings),
-      decide("thin-evidence", thin.findings),
+      ...checks,
+      decide("source-standing", standing.findings),
+      ...(version === "2" ? [] : [decide("unsupported-claim", unsupportedFindings(store, graph, input, claims))]),
     ],
-    disclosed: thin.disclosed,
-    judged: thin.judged,
+    disclosed: [...thin.disclosed, ...standing.disclosed],
+    standing: standing.read,
+    ...(version === "4" ? { judged: thin.judged } : {}),
   }
 }
 
@@ -181,9 +232,9 @@ export function read(store: Store.Reader, graph: Graph.Graph, artifact: Research
 /** Replays a `research.integrity` receipt: the check run again over the record at the fence its input names. */
 export function rerun(store: Store.Reader) {
   return (tool: string, version: string, input: Uint8Array) => {
-    if (tool !== TOOL || version !== VERSION) return undefined
+    if (tool !== TOOL || !(VERSIONS as readonly string[]).includes(version)) return undefined
     const parsed = JSON.parse(new TextDecoder().decode(input)) as Input
-    return new TextEncoder().encode(Canonical.json(check(store, store.graph(), parsed)))
+    return new TextEncoder().encode(Canonical.json(check(store, store.graph(), parsed, version as Version)))
   }
 }
 
@@ -210,7 +261,8 @@ export function inputs(verdict: Verdict) {
       ]),
     ),
     ...verdict.disclosed.flatMap((item) => (item.by === "budget" ? [] : [item.by])),
-    ...verdict.judged.map((item) => item.judgment),
+    ...(verdict.judged ?? []).map((item) => item.judgment),
+    ...(verdict.standing ?? []).flatMap((item) => item.read),
   ]
   return [...new Map(refs.map((ref) => [Ref.key(ref), ref])).values()].toSorted(Ref.compare)
 }
@@ -745,7 +797,7 @@ function thinFindings(
   })
   const findings: Draft[] = []
   const disclosed: Verdict["disclosed"][number][] = []
-  const judged: Verdict["judged"][number][] = []
+  const judged: NonNullable<Verdict["judged"]>[number][] = []
   for (const { target, first } of targets.values()) {
     const group = thinGroup(graph, input.run, target, at, critic)
     if (group === undefined) continue
@@ -798,6 +850,219 @@ function thinFindings(
 export const THIN_CLOSE =
   "find and quote stronger evidence (the full text, the primary source, further studies) and send the critic to judge it again, or record a gap on the sub-question naming the OpenAlex search or fetch that failed to find it"
 
+function ruleThinFindings(
+  graph: Graph.Graph,
+  input: Input,
+  protocol: ResearchRecord.Revision<"protocol">,
+  claims: Claims,
+) {
+  const at = input.asOfSeq
+  const groups = new Map<string, { subquestion?: string; claims: ResearchRecord.Revision<"claim">[]; first: number }>()
+  claims.forEach((claim, index) => {
+    if (claim === undefined) return
+    const subquestion =
+      claim.body.addresses !== "none" && claim.body.addresses.protocol.objectId === protocol.objectId
+        ? claim.body.addresses.subquestion
+        : undefined
+    const key = subquestion === undefined ? `claim:${claim.objectId}` : `subquestion:${subquestion}`
+    const group = groups.get(key) ?? {
+      ...(subquestion === undefined ? {} : { subquestion }),
+      claims: [],
+      first: index + 1,
+    }
+    if (!group.claims.some((item) => item.revisionId === claim.revisionId)) group.claims.push(claim)
+    groups.set(key, group)
+  })
+  const gaps = inRun(graph, input.run, at).flatMap((revision) =>
+    revision.kind === "judgment" && revision.body.type === "gap" ? [revision] : [],
+  )
+  const findings: Draft[] = []
+  const disclosed: Verdict["disclosed"][number][] = []
+  for (const [key, group] of groups) {
+    const supports = group.claims.flatMap((claim) =>
+      Tier.counting(graph, ResearchRecord.refOf(claim), at).filter((link) => link.body.role === "supports"),
+    )
+    // Evidence that reads no text (a computation over typed numbers) neither thins nor thickens: its tier shows that.
+    const reading = supports.filter((link) => fragmentsOf(graph, link).length > 0)
+    if (reading.length === 0 || !reading.every((link) => thinRule(graph, link))) continue
+    const kinds = new Set(reading.flatMap((link) => thinKinds(graph, link)))
+    const what = [...kinds].join(" and ")
+    const latest = Math.max(...reading.map((link) => graph.entry(ResearchRecord.refOf(link)).seq))
+    // A gap recorded after the evidence, naming a search of OpenAlex or a fetch, discloses that no better text was found.
+    const gap = gaps.findLast(
+      (item) =>
+        item.body.type === "gap" &&
+        group.subquestion !== undefined &&
+        item.body.subquestion === group.subquestion &&
+        item.body.protocol.objectId === protocol.objectId &&
+        graph.entry(ResearchRecord.refOf(item)).seq > latest &&
+        // The search or fetch it names is this run's, made after the thin evidence: a search for something better.
+        item.body.searched.some((ref) => {
+          const receipt = graph.get(ref, "receipt")
+          return (
+            receipt.context !== "none" &&
+            receipt.context.run === input.run &&
+            graph.entry(ref).seq > latest &&
+            toolsOf(receipt).some((tool) => tool === "library.find" || tool === "library.add")
+          )
+        }),
+    )
+    const subject =
+      group.subquestion === undefined ? `claim ${group.claims[0].objectId}` : `sub-question ${group.subquestion}`
+    const detail = `${subject} rests only on ${what} evidence`
+    if (gap !== undefined) {
+      disclosed.push({ key, detail, by: ResearchRecord.refOf(gap) })
+      continue
+    }
+    if (input.budgetOver) {
+      disclosed.push({ key, detail, by: "budget" })
+      continue
+    }
+    findings.push({
+      key,
+      sentence: group.first,
+      detail,
+      close:
+        "find and quote the full text or the primary source, or record a gap on the sub-question naming the OpenAlex search or fetch that failed to find it",
+      rests: [...group.claims.map(ResearchRecord.refOf), ...reading.map(ResearchRecord.refOf)],
+    })
+  }
+  return { findings, disclosed }
+}
+
+/** True when every text the evidence reads is an abstract or a secondary citation. */
+function thinRule(graph: Graph.Graph, link: ResearchRecord.Revision<"evidence">) {
+  return fragmentsOf(graph, link).every((item) => item.secondary || abstractOnly(graph, item.fragment))
+}
+
+function thinKinds(graph: Graph.Graph, link: ResearchRecord.Revision<"evidence">) {
+  return fragmentsOf(graph, link).map((item) => (abstractOnly(graph, item.fragment) ? "abstract-only" : "secondary"))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Unsupported claims (version 3)
+
+/**
+ * A sentence citing a claim of tier `unsupported` is a finding: the answer would cite as support a claim that no quote
+ * this run was shown, verified and left standing supports. That is a claim whose evidence only qualifies or challenges
+ * it, cites a quote that fails verification or that its session never cut, or rests on a computation that does not
+ * replay, or evidence a ruling upheld a challenge to. The tier is derived at the draft's fence, as replay derives it.
+ * Not disclosable by budget: it is a misstatement, not thin evidence. One finding per claim, at its first sentence.
+ */
+function unsupportedFindings(store: Store.Reader, graph: Graph.Graph, input: Input, claims: Claims) {
+  const at = input.asOfSeq
+  const known = facts(store, graph)
+  const findings: Draft[] = []
+  const seen = new Set<string>()
+  claims.forEach((claim, index) => {
+    // One finding per claim, at the first sentence citing it.
+    if (claim === undefined || seen.has(claim.objectId)) return
+    seen.add(claim.objectId)
+    const ref = ResearchRecord.refOf(claim)
+    if (Tier.derive({ graph, claim: ref, asOfSeq: at, facts: known }).tier !== "unsupported") return
+    const evidence = Tier.counting(graph, ref, at)
+    const roles = [...new Set(evidence.map((link) => link.body.role))]
+    findings.push({
+      key: `unsupported:${claim.objectId}`,
+      sentence: index + 1,
+      detail: `claim ${claim.objectId} ("${claim.body.text}") is unsupported: ${
+        roles.length === 0
+          ? "it has no standing evidence"
+          : roles.includes("supports")
+            ? "its supporting evidence does not hold (a quote that fails verification or was never shown to its session, or a computation that does not replay)"
+            : `its evidence only ${roles.join(" and ")} it`
+      }`,
+      close:
+        "cite a claim whose quotes support what the sentence says, such as one stating what the sources do find, or leave the sentence without a claim so the answer marks it unsupported",
+      rests: [ref, ...evidence.map(ResearchRecord.refOf)],
+    })
+  })
+  return findings
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Source standing (#59)
+
+/**
+ * A claim citing a retracted source, one under an expression of concern, one only OpenAlex flags as retracted, or one
+ * with a notice the rules cannot settle is a finding: the researcher drops the claim, cites another source, or accepts
+ * it (a sentence about the retraction itself). A corrected source is disclosed. A source never looked up, or with no
+ * notice, is neither: missing data is never a failing grade.
+ *
+ * The finding's key names the claim, the source and the notices, and it rests on the claim alone: a re-check that
+ * finds the same notices keeps an acceptance, a new notice reopens it, and a source revised for another reason (a DOI
+ * confirmed later) does not.
+ */
+function standingFindings(store: Store.Reader, graph: Graph.Graph, input: Input, claims: Claims) {
+  const at = input.asOfSeq
+  const read = new Map<string, Standing.Read>()
+  const standingOf = (source: string) =>
+    read.get(source) ?? read.set(source, Standing.read(store, graph, source, at)).get(source)!
+  const findings: Draft[] = []
+  const disclosed: Verdict["disclosed"][number][] = []
+  claims.forEach((claim, index) => {
+    if (claim === undefined) return
+    const ref = ResearchRecord.refOf(claim)
+    for (const source of sourcesOf(graph, ref, at)) {
+      const standing = standingOf(source.objectId)
+      const key = `standing:${claim.objectId}:${source.objectId}:${standing.key}`
+      const detail = `claim ${claim.objectId} cites source ${source.objectId}${standing.doi === undefined ? "" : ` (${standing.doi})`}, which is ${Standing.describe(standing)}`
+      if (Standing.BLOCKING.includes(standing.status))
+        findings.push({
+          key,
+          sentence: index + 1,
+          detail,
+          close:
+            "drop the claim or support it from another source; if the sentence is about the notice itself, the researcher can accept it",
+          rests: [ref],
+        })
+      else if (Standing.DISCLOSED.includes(standing.status) && standing.notices[0] !== undefined)
+        disclosed.push({ key, detail, by: standing.notices[0].origin })
+    }
+  })
+  return {
+    findings,
+    // One per disclosure: a corrected source cited by two sentences of one claim is disclosed once.
+    disclosed: [...new Map(disclosed.map((item) => [item.key, item])).values()],
+    read: [...read.values()]
+      .map((item) => ({
+        source: item.source,
+        status: item.status,
+        key: item.key,
+        detail: Standing.describe(item),
+        read: item.read,
+      }))
+      .toSorted((a, b) => a.source.localeCompare(b.source)),
+  }
+}
+
+/**
+ * The standing of every source the run's claims cite, at the record's head, for `research_status`: the sources with a
+ * notice, each with the claims that cite it, and how many cited sources were never looked up.
+ */
+export function standing(store: Store.Reader, graph: Graph.Graph, run: string) {
+  const at = graph.lastSeq
+  const citing = new Map<string, string[]>()
+  for (const revision of inRun(graph, run, at)) {
+    if (revision.kind !== "claim") continue
+    for (const source of sourcesOf(graph, ResearchRecord.refOf(revision), at))
+      citing.set(source.objectId, [...(citing.get(source.objectId) ?? []), revision.objectId])
+  }
+  const read = [...citing.keys()].map((source) => Standing.read(store, graph, source, at))
+  return {
+    flagged: read
+      .filter((item) => Standing.BLOCKING.includes(item.status) || Standing.DISCLOSED.includes(item.status))
+      .map((item) => ({
+        source: item.source,
+        ...(item.doi === undefined ? {} : { doi: item.doi }),
+        status: item.status,
+        detail: Standing.describe(item),
+        claims: citing.get(item.source) ?? [],
+      })),
+    unchecked: read.filter((item) => item.status === "unchecked").map((item) => item.source),
+  }
+}
+
 /** The fragments a piece of evidence reads: its quotes', or the ones its computation's artifact names. */
 function fragmentsOf(graph: Graph.Graph, link: ResearchRecord.Revision<"evidence">) {
   if (link.body.basis.kind === "quote")
@@ -839,8 +1104,8 @@ function evidenceOf(graph: Graph.Graph, claim: Ref.Exact, asOfSeq: number) {
   )
 }
 
-/** The distinct sources a claim's evidence reads. */
-function sourcesOf(graph: Graph.Graph, claim: Ref.Exact, asOfSeq: number) {
+/** The distinct sources a claim's evidence reads, at the fence. */
+export function sourcesOf(graph: Graph.Graph, claim: Ref.Exact, asOfSeq: number) {
   const found = new Map<string, ResearchRecord.Revision<"source">>()
   for (const link of evidenceOf(graph, claim, asOfSeq))
     for (const item of fragmentsOf(graph, link)) {

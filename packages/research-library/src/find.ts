@@ -53,7 +53,7 @@ export function outline(reader: Store.Reader, source: string | Ref.Exact): Outli
       ).size,
       sentences: nodes.filter((node) => node.kind === "sentence").length,
     })),
-    note: abstractNote(located),
+    note: copyNote(located),
   }
 }
 
@@ -125,7 +125,7 @@ export function read(
     address: input.address,
     sentences: selected,
     truncated: from + selected.length < sentences.length,
-    note: [moved, ended(), abstractNote(located)].filter((line) => line !== "").join("; "),
+    note: [moved, ended(), copyNote(located)].filter((line) => line !== "").join("; "),
   }
 }
 
@@ -341,8 +341,18 @@ function pageOf(located: Workspace.Located, node: Tree.Node) {
   return page === undefined ? {} : { page }
 }
 
-function abstractNote(located: Workspace.Located) {
-  return located.copy.body.content === "abstract"
-    ? "this copy is an abstract only; every quote from it is flagged abstract-only"
-    : ""
+function copyNote(located: Workspace.Located) {
+  const unverified = located.entry.source.body.identifiers
+    .filter((each) => each.scheme === "doi-unverified")
+    .map((each) => each.value)
+  return [
+    located.copy.body.content === "abstract"
+      ? "this copy is an abstract only; every quote from it is flagged abstract-only"
+      : "",
+    unverified.length === 0
+      ? ""
+      : `the DOI given for this work (${unverified.join(", ")}) did not match this copy or could not be checked; the source needs review before it is cited by that DOI`,
+  ]
+    .filter((line) => line !== "")
+    .join("; ")
 }

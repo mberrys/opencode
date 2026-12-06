@@ -36,14 +36,26 @@ The goal is to assess what the sources support, not to find support: a sub-quest
 disagree on, or do not support is answered by a claim that says so. Answered plus disclosed must equal asked:
 `research_answer` refuses until every sub-question has a claim that cites evidence, a gap, or (once the budget is
 spent) a place among the unfinished, and `opencode research run` exits 2 when its run ended without an answer.
-It then runs the integrity check: a number no quote or computation result states, or a method the record does not
-show ("we searched PubMed", "a systematic review"), refuses the draft, with no model. Whether a sub-question's evidence
-is enough is a model's call: the critic judges it with `evidence_thin`, and a sub-question it judged thin, or has not
-judged as its evidence now stands, refuses the draft too, unless a later gap names the search for better evidence. The writer fixes it, or the researcher accepts the finding with a reason at a terminal
+It then runs the integrity check. With no model, a number no quote or computation result states, a method the record
+does not show ("we searched PubMed", "a systematic review"), a claim citing a source that was retracted or drew an
+expression of concern (#59, below), or a sentence citing a claim of tier `unsupported` (no shown, verified quote
+supports it, such as a claim its quotes only qualify or challenge; integrity version 3) refuses the draft. A sentence
+the sources do not support is written without a claim, and the answer marks it unsupported. Whether a sub-question's
+evidence is enough is a model's call: the critic judges it with `evidence_thin`, and a sub-question it judged thin, or
+has not judged as its evidence now stands, refuses the draft too, unless a later gap names the search for better
+evidence (integrity version 4; earlier verdicts replay with the abstract-or-secondary rule they ran). The writer fixes it, or the researcher accepts the finding with a reason at a terminal
 (`opencode research accept`); an agent cannot. Each verdict is recorded as an artifact that replay reruns, and the
 answer lists the checks it passed. Only
 the lead starts a run: `research_protocol` has its own permission, which the reader, critic and writer are not given,
 and it refuses a session that works in its parent's run.
+
+Whether a source was retracted, corrected, or drew an expression of concern is looked up, without a model, when
+`library_add` confirms its DOI, and again on demand with `library_standing`: Crossref's update metadata (`updated-by`,
+which carries Retraction Watch's data) and OpenAlex's `is_retracted`. Each service's answer is stored as it arrived, as
+a program artifact over the source, and the standing is read from the newest answer of each service at the record
+position asked about, so a lookup that later fails never hides a notice. `research_status` lists the cited sources with
+a notice and those never looked up; the answer shows each notice beside the claims that cite the source and marks it in
+the references. The claim's tier is not changed: a retraction is a finding the researcher accepts or the writer fixes.
 
 Every Code Mode program a run's agents execute is kept as a script receipt: its code, each tool call it made in start
 order with its input and what came back, and its result. `opencode research replay` runs it again in Code Mode's
@@ -61,10 +73,23 @@ The protocol's effort sets every budget, and the budget is written into the prot
 | ---------- | ------------: | -----------: | --------- | ---------: | ------: | ----------: | -----------: |
 | `fast`     |             2 |            3 | no        |          1 |      10 |          60 |           2M |
 | `standard` |             4 |            8 | yes       |          2 |      30 |         200 |          10M |
-| `deep`     |             8 |           12 | yes       |          3 |      60 |         500 |          25M |
+| `deep`     |             8 |           12 | yes       |          3 |      60 |         500 |          60M |
 
-Once a run's budget is spent, searching, adding, reading and sending readers or critics are refused. The writer
-composes from what the run holds, and what is left is listed as unfinished in the answer.
+Each limit keeps a 10% reserve for the wrap-up (`reserve` in the protocol's budgets). Once a run uses the rest of any
+limit, it reaches its wrap-up point: searching, adding, reading and sending readers or critics are refused, and a
+reader or critic still running is interrupted at its next model call (its lead is told it was cancelled). The lead can
+still read the status, record a claim or a gap, look up a source's standing and send the writer, which composes from
+what the run holds; what is left is listed as unfinished in the answer. At the limit of model calls or input tokens
+itself, every session of the run is interrupted at its next model call, the lead's and the writer's too, so a run cannot
+pass its limit by more than the calls already in flight. Each session is interrupted once per run, so a lead the
+researcher prompts again afterwards carries on. Minutes start the wrap-up but never interrupt: they keep counting after
+a run. None of this binds once the run has an answer. A protocol written before the reserve existed keeps none, and is
+never interrupted at its limit: it stops researching there, as before, and the writer may still compose. The deep run's input-token limit is 60M (Michael, 2026-12-06; it was 25M, which left a deep run with 4 of
+its 8 sub-questions because cache reads count in full).
+
+`research run` checks the agents' permissions before it starts. If the user's config denies the subagent tool
+(`permission.task`) or `webfetch`, which config rules do for every agent after the research plugin's, it says so and
+stops with exit code 1 rather than override the config.
 
 Minutes run from the protocol or the first call made while scoping it. Model calls are the `model` receipts on the
 record. Input tokens come from OpenCode's own per-session usage (`Session.Info.tokens`), summed over every session

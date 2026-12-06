@@ -5,12 +5,14 @@ import type { Store } from "@opencode/research-store"
 import path from "node:path"
 import { Extract } from "./extract.js"
 import { Fetch } from "./fetch.js"
+import { Match } from "./match.js"
 import { Metadata } from "./metadata.js"
 import { Pdf } from "./pdf.js"
 import { Polite } from "./polite.js"
 import { Receipt } from "./receipt.js"
 import { Render } from "./render.js"
 import { Resolve } from "./resolve.js"
+import { Standing } from "./standing.js"
 import { Tree } from "./tree.js"
 
 export interface Input {
@@ -38,6 +40,8 @@ export interface Options extends Receipt.Actor {
   readonly render?: Render.Renderer | false
   /** How a researcher's title was confirmed. An agent's title is a judgment and needs none. */
   readonly attestation?: { readonly level: "tty" | "tui-gesture" | "unattested"; readonly surface: string }
+  /** False skips looking up whether the work was retracted, corrected or drew an expression of concern (#59). */
+  readonly standing?: false
 }
 
 /**
@@ -52,10 +56,42 @@ export interface Added {
   readonly source: Ref.Exact
   readonly copy?: Ref.Exact
   readonly representation?: Ref.Exact
+  /** How a given DOI's citation compared with the copy, when it was compared. Anything but `match` needs review. */
+  readonly doi?: DoiCheck
+  /** Whether the work was retracted, corrected or drew an expression of concern, when its confirmed DOI was looked up. */
+  readonly standing?: StandingCheck
   readonly receipt: Ref.Exact
   readonly seq: number
   readonly notes: readonly string[]
 }
+
+/**
+ * A given DOI checked against the copy (#55). `unknown`: no registry knows the DOI. Every verdict but `match` needs
+ * the researcher's review, and `fields` names what disagreed. The artifact holds the whole comparison.
+ */
+export interface DoiCheck {
+  readonly doi: string
+  readonly verdict: Match.Verdict | "unknown"
+  readonly needsReview: boolean
+  readonly fields: readonly Match.Field[]
+  readonly artifact: Ref.Exact
+}
+
+/**
+ * A confirmed DOI's standing as Crossref and OpenAlex answered (#59), in the shape of `DoiCheck`: anything that holds
+ * a claim citing the work (a retraction, a concern, a notice the rules cannot settle) or that the answer discloses (a
+ * correction) needs review. `artifacts` are the stored answers the standing was read from.
+ */
+export interface StandingCheck {
+  readonly doi: string
+  readonly status: Standing.Status
+  readonly needsReview: boolean
+  readonly detail: string
+  readonly artifacts: readonly Ref.Exact[]
+}
+
+/** The identifier scheme a DOI is kept under when it could not be confirmed against the copy it was given with. */
+export const UNVERIFIED = "doi-unverified"
 
 export const TOOL = "library.add"
 export const VERSION = "1"
@@ -76,7 +112,27 @@ interface Draft {
     readonly content: "full-text" | "abstract"
     readonly from: string
   }
+  /** A DOI the caller gave, with what its registry answered. Checked against the copy when the source is built. */
+  readonly claimed?: Claimed
+  /** Whether the copy's title is a `citation_title` tag rather than a page's `og:title` or `<title>`. */
+  readonly titleTagged?: boolean
+  /** The copy's text, when it was already extracted to check it. */
+  readonly extraction?: Extraction
+  /** What OpenAlex answered for the DOI, when it was asked for an open-access copy: its standing reads the same answer. */
+  readonly openalex?: Standing.Answer
+  /** What Crossref and OpenAlex answered about the DOI's standing. Recorded only if the DOI is confirmed. */
+  readonly standing?: Standing.Asked
   readonly notes: readonly string[]
+}
+
+interface Claimed {
+  readonly doi: string
+  readonly lookup: Cited | "unknown" | { readonly error: string }
+  /**
+   * The DOI is what was asked for and the copy was found for it: its citation is the source's whatever the copy says,
+   * and a copy that names another work was already turned away.
+   */
+  readonly anchored?: true
 }
 
 /**
@@ -190,7 +246,8 @@ export function held(store: Store.Store, input: Input): Held | undefined {
 function keysOf(input: Input) {
   const keys = new Set<string>()
   if (input.doi !== undefined) keys.add(keyOf("doi", input.doi))
-  if (input.url !== undefined && URL.canParse(input.url)) {
+  // A URL given with a DOI is held only under that DOI: held under the URL alone, the DOI would go unchecked.
+  if (input.doi === undefined && input.url !== undefined && URL.canParse(input.url)) {
     const url = new URL(input.url)
     keys.add(keyOf("url", url.href))
     const doi = Resolve.doiOf(url)
@@ -228,29 +285,49 @@ async function commit(store: Store.Store, input: Input, options: Options, starte
     const graph = store.graph()
     // A copy stored before its format could be read (a PDF before PDFs were) gets its text now; nothing else changes.
     const copy = graph.get(existing.copy, "copy")
-    const extracted = hasText(graph, copy) ? undefined : represent(store, options, copy, await extract(draft))
+    const recheck = draft.claimed !== undefined && draft.claimed.anchored !== true
+    const text = hasText(graph, copy) && !recheck ? undefined : await extract(draft)
+    const extracted = hasText(graph, copy) ? undefined : represent(store, options, copy, text)
     const representation = extracted?.representation
+    // A DOI given with bytes already held is checked again, so a DOI that could not be confirmed before can be now.
+    const checked = recheck ? check(draft, text) : undefined
+    const rechecked =
+      checked === undefined
+        ? undefined
+        : again(store, graph, options, checked, copy, representation ?? textOf(graph, copy))
+    // The standing asked for while fetching is recorded against the source as it now stands: a DOI confirmed only now included.
+    const head =
+      rechecked?.revision ??
+      (graph.latest(existing.source.objectId)?.revision as ResearchRecord.Revision<"source"> | undefined) ??
+      graph.get(existing.source, "source")
+    const standing = standingOf(store, options, draft, head)
     const output = {
       status: "existing" as const,
-      source: existing.source,
+      source: rechecked?.source ?? existing.source,
       copy: existing.copy,
       ...(representation === undefined ? {} : { representation: ResearchRecord.refOf(representation) }),
+      ...(rechecked === undefined ? {} : { doi: rechecked.doi }),
     }
     // A proposed title still counts: it is recorded against the source that already holds the bytes.
     const metadata =
-      input.title === undefined ? [] : [title(store, options, graph.get(existing.source, "source"), input.title)]
-    const written = Receipt.commit(store, options, started, tool(input, output), [
+      input.title === undefined ? [] : [title(store, options, graph.get(output.source, "source"), input.title)]
+    const committed = Receipt.commit(store, options, started, tool(input, output), [
       ...(representation === undefined ? [] : [representation]),
+      ...(rechecked?.revisions ?? []),
+      ...(standing?.revisions ?? []),
       ...metadata,
     ])
     return {
       ...output,
-      receipt: written.receipt,
-      seq: written.seq,
+      ...(standing === undefined ? {} : { standing: checkOf(store, standing) }),
+      receipt: committed.receipt,
+      seq: committed.seq,
       notes: [
         "these bytes were already in the library",
         ...(representation === undefined ? [] : ["their text had not been extracted, and now is"]),
         ...(extracted?.notes ?? []),
+        ...(standing?.notes ?? []),
+        ...(rechecked === undefined ? [] : [rechecked.note]),
       ],
     }
   }
@@ -262,9 +339,86 @@ async function commit(store: Store.Store, input: Input, options: Options, starte
     ...(revisions.representation === undefined
       ? {}
       : { representation: ResearchRecord.refOf(revisions.representation) }),
+    ...(revisions.doi === undefined ? {} : { doi: revisions.doi }),
   }
-  const written = Receipt.commit(store, options, started, tool(input, output), revisions.all)
-  return { ...output, receipt: written.receipt, seq: written.seq, notes: [...draft.notes, ...revisions.notes] }
+  const committed = Receipt.commit(store, options, started, tool(input, output), revisions.all)
+  return {
+    ...output,
+    ...(revisions.standing === undefined ? {} : { standing: checkOf(store, revisions.standing) }),
+    receipt: committed.receipt,
+    seq: committed.seq,
+    notes: [...draft.notes, ...revisions.notes],
+  }
+}
+
+/**
+ * A given DOI checked against bytes the library already holds. The source is revised only when its DOI changes
+ * standing: confirmed now (`doi`, with the DOI's citation fields, and every unconfirmed DOI dropped; the history keeps
+ * them), or named for the first time (`doi-unverified`). A source that holds a `doi` is never given an unconfirmed one:
+ * the verdict says what was tried.
+ */
+function again(
+  store: Store.Store,
+  graph: Graph.Graph,
+  options: Options,
+  checked: Checked,
+  copy: ResearchRecord.Revision<"copy">,
+  representation: ResearchRecord.Revision<"representation"> | undefined,
+) {
+  const latest = graph.latest(copy.body.source.objectId)?.revision ?? graph.get(copy.body.source)
+  const head = graph.get(ResearchRecord.refOf(latest), "source")
+  const wanted = Match.normalDoi(checked.claimed.doi)
+  const held = head.body.identifiers.filter((each) => each.scheme === "doi").map((each) => each.value)
+  const kept = checked.trusted ? undefined : held.at(0)
+  const identifiers = kept === undefined ? identifiersOf(head.body.identifiers, checked) : head.body.identifiers
+  const already = held.some((value) => Match.normalDoi(value) === wanted)
+  const cited = kept === undefined && checked.keep && !already ? checked.cited : undefined
+  // Order aside: the same identifiers in another order are no reason for a new revision.
+  const sorted = (list: Draft["identifiers"]) =>
+    Canonical.json(list.map((each) => `${each.scheme}:${each.value}`).toSorted())
+  const changed = sorted(identifiers) !== sorted(head.body.identifiers)
+  const source = !changed
+    ? head
+    : (ResearchRecord.create({
+        projectId: store.projectId,
+        kind: "source",
+        schema: "source@1",
+        objectId: head.objectId,
+        parent: ResearchRecord.refOf(head),
+        author: { voice: "program", id: options.program },
+        context: options.context,
+        body: {
+          type: cited?.type ?? head.body.type,
+          identifiers,
+          fields:
+            cited === undefined
+              ? head.body.fields
+              : {
+                  ...head.body.fields,
+                  ...originate(cited.fields, {
+                    by: "service",
+                    service: cited.name,
+                    response: store.admit(cited.response).digest,
+                  }),
+                },
+        },
+      }) as ResearchRecord.Revision<"source">)
+  const verdict = written(store, options, checked, [source, copy, representation], kept)
+  return {
+    source: ResearchRecord.refOf(source),
+    revision: source,
+    doi: verdict.doi,
+    revisions: [...(changed ? [source] : []), verdict.artifact],
+    note: verdict.note,
+  }
+}
+
+/** The copy's head representation, if its text was extracted. */
+function textOf(graph: Graph.Graph, copy: ResearchRecord.Revision<"copy">) {
+  const found = graph
+    .heads(graph.lastSeq)
+    .find((entry) => entry.revision.kind === "representation" && entry.revision.body.copy.objectId === copy.objectId)
+  return found === undefined ? undefined : graph.get(ResearchRecord.refOf(found.revision), "representation")
 }
 
 /** The file's media type from its extension. */
@@ -277,6 +431,31 @@ export function mediaTypeOf(file: string) {
 }
 
 async function acquire(input: Input, options: Options): Promise<Draft> {
+  const draft = await draftOf(input, options)
+  if (options.standing === false) return draft
+  // Asked while fetching, for the DOI the work may end up with; recorded only if that DOI is confirmed.
+  const doi = draft.claimed?.doi ?? draft.identifiers.find((each) => each.scheme === "doi")?.value
+  if (doi === undefined) return draft
+  const wanted = Match.normalDoi(doi)
+  const lookup = draft.claimed?.lookup
+  const cited =
+    lookup !== undefined && lookup !== "unknown" && !("error" in lookup) && lookup.name === "crossref"
+      ? lookup
+      : undefined
+  const fromCrossref = [
+    cited,
+    draft.service === undefined ? undefined : { name: draft.service.name ?? "crossref", ...draft.service },
+  ]
+    .filter((item) => item !== undefined)
+    .find((item) => item.name === "crossref" && Match.normalDoi(stringField(item.fields.DOI) ?? "") === wanted)
+  const standing = await Standing.lookup(doi, options, {
+    ...(fromCrossref === undefined ? {} : { crossref: { bytes: fromCrossref.response } }),
+    ...(draft.openalex === undefined ? {} : { openalex: draft.openalex }),
+  })
+  return { ...draft, standing }
+}
+
+async function draftOf(input: Input, options: Options): Promise<Draft> {
   if (input.file !== undefined) return fromFile(input.file, input, options)
   if (input.url !== undefined) return fromUrl(input.url, input, options)
   if (input.doi !== undefined) return fromDoi(input.doi, options)
@@ -289,26 +468,55 @@ async function fromFile(file: string, input: Input, options: Options): Promise<D
   if (size > limit) throw new Error(`${file} is ${size} bytes; the limit is ${limit}`)
   const bytes = new Uint8Array(await Bun.file(file).arrayBuffer())
   const mediaType = mediaTypeOf(file)
-  // A file is still added when Crossref cannot be reached; its own metadata is used instead.
-  const service = input.doi === undefined ? undefined : await crossref(input.doi, options).catch(() => undefined)
-  const found =
-    mediaType === Extract.HTML_MIME ? Metadata.ofPage(Metadata.page(new TextDecoder().decode(bytes))) : undefined
+  // A file is still added when no registry can be reached; its own metadata is used instead, and the DOI is unchecked.
+  const claimed = input.doi === undefined ? undefined : { doi: input.doi, lookup: await lookupDoi(input.doi, options) }
+  const html = mediaType === Extract.HTML_MIME ? new TextDecoder().decode(bytes) : undefined
+  const found = html === undefined ? undefined : Metadata.ofPage(Metadata.page(html))
   return {
-    type: service?.work.type ?? found?.type ?? "document",
-    identifiers: identifiers({ doi: input.doi ?? stringField(found?.fields.DOI) }),
+    type: found?.type ?? "document",
+    identifiers: identifiers({ doi: input.doi, tagged: stringField(found?.fields.DOI) }),
     page: found?.fields ?? {},
-    ...(service === undefined ? {} : { service: { fields: service.work.fields, response: service.response } }),
     copy: { bytes, mediaType, content: "full-text", from: "file" },
-    notes:
-      input.doi !== undefined && service === undefined
-        ? [`Crossref did not answer for ${input.doi}; the citation uses the file's own metadata`]
-        : [],
+    ...(claimed === undefined ? {} : { claimed }),
+    ...(html === undefined ? {} : { titleTagged: titleTagged(html) }),
+    notes: [],
   }
+}
+
+/**
+ * What the registries answer for a DOI: Crossref, then DataCite (arXiv's and Zenodo's DOIs are DataCite's). `unknown`
+ * when neither knows it; an error when either could not be asked, which leaves the DOI unchecked rather than unknown.
+ */
+async function lookupDoi(doi: string, options: Options): Promise<Claimed["lookup"]> {
+  const fromCrossref = await crossref(doi, options).then(
+    (found): Cited | undefined =>
+      found === undefined
+        ? undefined
+        : { name: "crossref", type: found.work.type, fields: found.work.fields, response: found.response },
+    (error: unknown) => ({ error: `Crossref could not be asked: ${message(error)}` }),
+  )
+  if (fromCrossref !== undefined) return fromCrossref
+  const fromDatacite = await datacite(doi, options).catch((error: unknown) => ({
+    error: `Crossref does not know it and DataCite could not be asked: ${message(error)}`,
+  }))
+  return fromDatacite ?? "unknown"
+}
+
+function titleTagged(html: string) {
+  return /<meta\b[^>]*\bcitation_title\b/i.test(html)
 }
 
 export const DATACITE = "https://api.datacite.org/dois/application/vnd.citationstyles.csl+json/"
 
+/** A URL's draft. A DOI given with it is looked up while the page is fetched, and checked against the copy. */
 async function fromUrl(url: string, input: Input, options: Options): Promise<Draft> {
+  const doi = input.doi
+  const lookup = doi === undefined ? undefined : lookupDoi(doi, options)
+  const draft = await fromPage(url, input, options)
+  return doi === undefined || lookup === undefined ? draft : { ...draft, claimed: { doi, lookup: await lookup } }
+}
+
+async function fromPage(url: string, input: Input, options: Options): Promise<Draft> {
   const known = URL.canParse(url) ? Resolve.direct(new URL(url)) : undefined
   const skipped = known === undefined ? undefined : await directly(new URL(url), known, options)
   if (skipped !== undefined && "draft" in skipped) return skipped.draft
@@ -325,23 +533,27 @@ async function fromUrl(url: string, input: Input, options: Options): Promise<Dra
     }
   const landing = await follow(fetched, options, input.doi, skipped?.notes ?? [])
   const found = Metadata.ofPage(Metadata.page(landing.html, landing.url.href), true)
-  const doi = input.doi ?? stringField(found.fields.DOI)
+  const doi = { doi: input.doi, tagged: stringField(found.fields.DOI) }
   if (landing.pdf === undefined)
     return {
       type: found.type,
-      identifiers: identifiers({ url: landing.url.href, doi }),
+      identifiers: identifiers({ url: landing.url.href, ...doi }),
       page: found.fields,
+      titleTagged: titleTagged(landing.html),
       copy: { bytes: landing.bytes, mediaType, content: "full-text", from: landing.url.href },
+      ...(landing.openalex === undefined ? {} : { openalex: landing.openalex }),
       notes: [...redirected, ...landing.notes],
     }
   // The copy is the PDF; what the page said about the work is kept as the page's answer, with the page's bytes.
   // A PDF is a document, not a web page, unless the page names the journal it is in.
   return {
     type: Metadata.ofPage(Metadata.page(landing.html, landing.url.href)).type,
-    identifiers: identifiers({ url: landing.url.href, doi }),
+    identifiers: identifiers({ url: landing.url.href, ...doi }),
     page: {},
     ...(Object.keys(found.fields).length === 0 ? {} : { landing: { fields: found.fields, response: landing.bytes } }),
+    titleTagged: titleTagged(landing.html),
     copy: { bytes: landing.pdf.bytes, mediaType: Extract.PDF_MIME, content: "full-text", from: landing.pdf.url.href },
+    ...(landing.openalex === undefined ? {} : { openalex: landing.openalex }),
     notes: [...redirected, ...landing.notes],
   }
 }
@@ -422,6 +634,8 @@ interface Followed {
   readonly html: string
   readonly bytes: Uint8Array
   readonly pdf?: Fetch.Fetched
+  /** OpenAlex's answer, when it was asked for an open-access copy. */
+  readonly openalex?: Standing.Answer
   readonly notes: readonly string[]
 }
 
@@ -437,6 +651,7 @@ async function follow(
   before: readonly string[],
 ): Promise<Followed> {
   const notes: string[] = [...before]
+  const sink: { openalex?: Standing.Answer } = {}
   let url = page.url
   let bytes = page.bytes
   let html = new TextDecoder().decode(bytes)
@@ -457,7 +672,14 @@ async function follow(
     }
     return undefined
   }
-  const done = (pdf?: Fetch.Fetched): Followed => ({ url, html, bytes, ...(pdf === undefined ? {} : { pdf }), notes })
+  const done = (pdf?: Fetch.Fetched): Followed => ({
+    url,
+    html,
+    bytes,
+    ...(pdf === undefined ? {} : { pdf }),
+    ...(sink.openalex === undefined ? {} : { openalex: sink.openalex }),
+    notes,
+  })
   if (archived !== undefined) {
     const metadata = await Fetch.get(`https://archive.org/metadata/${encodeURIComponent(archived)}`, options).catch(
       (error: unknown) => {
@@ -489,7 +711,7 @@ async function follow(
   }
   const pageDoi = doi ?? Metadata.page(html, url.href).doi
   if (pageDoi !== undefined) {
-    const fromOpenAlex = await openAccess(pageDoi, options, notes)
+    const fromOpenAlex = await openAccess(pageDoi, options, notes, sink)
     const pdf = await attempt(fromOpenAlex)
     if (pdf !== undefined) return done(pdf)
   }
@@ -518,16 +740,19 @@ async function pdfAt(url: URL, options: Options, tried: Set<string>): Promise<Fe
 }
 
 /** The open-access copies OpenAlex lists for a DOI. Not finding the work, or not reaching OpenAlex, is a note. */
-async function openAccess(doi: string, options: Options, notes: string[]) {
+async function openAccess(doi: string, options: Options, notes: string[], sink?: { openalex?: Standing.Answer }) {
   const url = `${options.openalex ?? Resolve.OPENALEX}doi:${encodeURIComponent(doi)}`
   // OpenAlex answers a DOI it does not hold with 404, which is an answer: it lists no copy.
   const fetched = await Fetch.get(url, options).catch((error: unknown) => {
     if (error instanceof Fetch.FetchError && error.status === 404) return null
     notes.push(`OpenAlex could not be asked for an open-access copy of ${doi}: ${message(error)}`)
+    if (sink !== undefined) sink.openalex = { error: message(error) }
     return undefined
   })
+  if (fetched === null && sink !== undefined) sink.openalex = { found: false }
   if (fetched === null) notes.push(`OpenAlex lists no open-access copy of ${doi}`)
   if (fetched === undefined || fetched === null) return []
+  if (sink !== undefined) sink.openalex = { bytes: fetched.bytes }
   const found = Resolve.openAlexLocations(new TextDecoder().decode(fetched.bytes))
   if (found.length === 0) notes.push(`OpenAlex lists no open-access copy of ${doi}`)
   return found
@@ -536,21 +761,37 @@ async function openAccess(doi: string, options: Options, notes: string[]) {
 async function fromDoi(doi: string, options: Options): Promise<Draft> {
   const notes: string[] = []
   // Crossref gives the citation and OpenAlex the open-access copies; they are different hosts, so both are asked at once.
-  const [service, located] = await Promise.all([crossref(doi, options), openAccess(doi, options, notes)])
+  const sink: { openalex?: Standing.Answer } = {}
+  const [service, located] = await Promise.all([crossref(doi, options), openAccess(doi, options, notes, sink)])
   if (service === undefined) throw new Error(`Crossref does not know the DOI ${doi}`)
-  // An open-access copy is the full text; the citation still comes from Crossref.
+  const cited = { name: "crossref", type: service.work.type, fields: service.work.fields, response: service.response }
+  // An open-access copy is the full text; the citation still comes from Crossref. A PDF whose opening does not carry
+  // the DOI's title is another work (a landing page's or a shadow source's wrong file), and is turned away.
   for (const candidate of located) {
     const pdf = await pdfAt(candidate.url, options, new Set()).catch((error: unknown) => {
       notes.push(`${candidate.url.href} (${candidate.how}) could not be fetched: ${message(error)}`)
       return undefined
     })
     if (pdf === undefined) continue
+    const extraction = await extractPdf(pdf.bytes)
+    const text = opening(extraction.blocks)
+    // A scan has no text to compare: it is kept, and the verdict says it could not be checked.
+    const compared = Match.compare(doi, service.work.fields, { fields: {}, ...(text.trim() === "" ? {} : { text }) })
+    if (compared.verdict === "mismatch") {
+      notes.push(
+        `${pdf.url.href} (${candidate.how}) was turned away: ${failedOf(compared).join(", ")} did not match the DOI's`,
+      )
+      continue
+    }
     return {
       type: service.work.type,
       identifiers: identifiers({ doi }),
       page: {},
       service: { fields: service.work.fields, response: service.response },
       copy: { bytes: pdf.bytes, mediaType: Extract.PDF_MIME, content: "full-text", from: pdf.url.href },
+      claimed: { doi, lookup: cited, anchored: true },
+      extraction,
+      ...(sink.openalex === undefined ? {} : { openalex: sink.openalex }),
       notes: [...notes, `the PDF was found through ${candidate.how}: ${pdf.url.href}`],
     }
   }
@@ -560,6 +801,7 @@ async function fromDoi(doi: string, options: Options): Promise<Draft> {
     identifiers: identifiers({ doi }),
     page: {},
     service: { fields: service.work.fields, response: service.response },
+    ...(sink.openalex === undefined ? {} : { openalex: sink.openalex }),
     ...(abstract === undefined
       ? {}
       : {
@@ -591,6 +833,7 @@ interface Extraction {
 
 /** The copy's text as blocks. A PDF that pdf.js cannot open is still stored; it just has no text. */
 async function extract(draft: Draft): Promise<Extraction | undefined> {
+  if (draft.extraction !== undefined) return draft.extraction
   if (draft.copy === undefined) return undefined
   const { bytes, mediaType } = draft.copy
   if (mediaType !== Extract.PDF_MIME) {
@@ -599,6 +842,10 @@ async function extract(draft: Draft): Promise<Extraction | undefined> {
       ? undefined
       : { blocks, extractor: { id: extractorOf(mediaType), version: "1" }, notes: [] }
   }
+  return extractPdf(bytes)
+}
+
+async function extractPdf(bytes: Uint8Array): Promise<Extraction> {
   const extractor = { id: Pdf.ID, version: Pdf.VERSION }
   const read = await Pdf.blocks(bytes).then(
     (value) => value,
@@ -614,7 +861,10 @@ async function extract(draft: Draft): Promise<Extraction | undefined> {
 
 /** The revisions an add writes. Every field names where it came from: the service's stored answer, or the copy. */
 function build(store: Store.Store, input: Input, options: Options, draft: Draft, extraction: Extraction | undefined) {
-  const response = draft.service === undefined ? undefined : store.admit(draft.service.response).digest
+  const checked = check(draft, extraction)
+  const cites = citesOf(draft, checked)
+  const service = cites.service
+  const response = service === undefined ? undefined : store.admit(service.response).digest
   const landing = draft.landing === undefined ? undefined : store.admit(draft.landing.response).digest
   const copyBlob = draft.copy === undefined ? undefined : store.admit(draft.copy.bytes).digest
   const fields = {
@@ -622,14 +872,81 @@ function build(store: Store.Store, input: Input, options: Options, draft: Draft,
     ...(landing === undefined || draft.landing === undefined
       ? {}
       : originate(draft.landing.fields, { by: "service", service: "landing-page", response: landing })),
-    ...(response === undefined || draft.service === undefined
+    ...(response === undefined || service === undefined
       ? {}
-      : originate(draft.service.fields, { by: "service", service: draft.service.name ?? "crossref", response })),
+      : originate(service.fields, { by: "service", service: service.name ?? "crossref", response })),
   }
-  const source = Receipt.program(store, options, "source", { type: draft.type, identifiers: draft.identifiers, fields })
+  const source = Receipt.program(store, options, "source", {
+    type: cites.type,
+    identifiers: checked === undefined ? draft.identifiers : identifiersOf(draft.identifiers, checked),
+    fields,
+  })
   const metadata = input.title === undefined ? [] : [title(store, options, source, input.title)]
+  const built = assemble(store, options, draft, extraction, source, copyBlob)
+  const standing = standingOf(store, options, draft, source)
+  const extra = { all: standing?.revisions ?? [], notes: standing?.notes ?? [] }
+  const withStanding = standing === undefined ? {} : { standing }
+  if (checked === undefined)
+    return {
+      ...built,
+      ...withStanding,
+      doi: undefined,
+      all: [...built.all, ...extra.all, ...metadata],
+      notes: [...built.notes, ...extra.notes],
+    }
+  const verdict = written(store, options, checked, [source, built.copy, built.representation])
+  return {
+    ...built,
+    ...withStanding,
+    doi: verdict.doi,
+    all: [...built.all, verdict.artifact, ...extra.all, ...metadata],
+    notes: [...built.notes, ...extra.notes, verdict.note],
+  }
+}
+
+/**
+ * The standing answers a draft holds, recorded over `source` when the DOI they answer for is one of its confirmed
+ * DOIs. A `doi-unverified` DOI may name another work, so its retraction is never recorded as this one's.
+ */
+function standingOf(store: Store.Store, options: Options, draft: Draft, source: ResearchRecord.Revision<"source">) {
+  const asked = draft.standing
+  if (asked === undefined) return undefined
+  const wanted = Match.normalDoi(asked.doi)
+  const confirmed = source.body.identifiers.some(
+    (each) => each.scheme === "doi" && Match.normalDoi(each.value) === wanted,
+  )
+  // The DOI's own verdict already says it needs review; its standing waits until it is confirmed.
+  if (!confirmed) return undefined
+  const made = Standing.revisions(store, options, source, asked)
+  return { revisions: made.revisions, notes: made.notes, doi: asked.doi, source: source.objectId }
+}
+
+/**
+ * What `library_add` reports of a source's standing, read from the record once the answers are committed: an earlier
+ * notice still counts when this lookup could not be made.
+ */
+function checkOf(store: Store.Store, standing: { readonly doi: string; readonly source: string }): StandingCheck {
+  const read = Standing.read(store, store.graph(), standing.source)
+  return {
+    doi: standing.doi,
+    status: read.status,
+    needsReview: [...Standing.BLOCKING, ...Standing.DISCLOSED].includes(read.status),
+    detail: Standing.describe(read),
+    artifacts: read.read,
+  }
+}
+
+/** The source's copy and its text, as far as each could be had. */
+function assemble(
+  store: Store.Store,
+  options: Options,
+  draft: Draft,
+  extraction: Extraction | undefined,
+  source: ResearchRecord.Revision<"source">,
+  copyBlob: Canonical.Digest | undefined,
+) {
   if (draft.copy === undefined || copyBlob === undefined)
-    return { status: "metadata-only" as const, source, all: [source, ...metadata], notes: [] }
+    return { status: "metadata-only" as const, source, all: [source], notes: [] }
   const copy = Receipt.program(store, options, "copy", {
     source: ResearchRecord.refOf(source),
     blob: copyBlob,
@@ -641,15 +958,175 @@ function build(store: Store.Store, input: Input, options: Options, draft: Draft,
   })
   const extracted = represent(store, options, copy, extraction)
   if (extracted.representation === undefined)
-    return { status: "no-text" as const, source, copy, all: [source, copy, ...metadata], notes: extracted.notes }
+    return { status: "no-text" as const, source, copy, all: [source, copy], notes: extracted.notes }
   return {
     status: draft.copy.content === "abstract" ? ("abstract-only" as const) : ("added" as const),
     source,
     copy,
     representation: extracted.representation,
-    all: [source, copy, extracted.representation, ...metadata],
+    all: [source, copy, extracted.representation],
     notes: extracted.notes,
   }
+}
+
+interface Checked {
+  readonly claimed: Claimed
+  readonly verdict: DoiCheck["verdict"]
+  readonly compared?: Match.Compared
+  /** What the registry answered, when it knew the DOI. */
+  readonly cited?: Cited
+  /** The DOI is the source's `doi` identifier. Otherwise it is kept as `doi-unverified`. */
+  readonly trusted: boolean
+  /** The DOI's citation fields are the source's. Never so when they name another work, or no registry knows them. */
+  readonly keep: boolean
+}
+
+/** A given DOI's citation compared with the copy. Undefined when no DOI was given, or the copy is the DOI's abstract. */
+function check(draft: Draft, extraction: Extraction | undefined): Checked | undefined {
+  const claimed = draft.claimed
+  if (claimed === undefined) return undefined
+  const lookup = claimed.lookup
+  const cited = lookup === "unknown" || "error" in lookup ? undefined : lookup
+  const text = extraction === undefined ? "" : opening(extraction.blocks)
+  const compared =
+    cited === undefined
+      ? undefined
+      : Match.compare(claimed.doi, cited.fields, {
+          fields: draft.landing?.fields ?? draft.page,
+          ...(draft.titleTagged === undefined ? {} : { citationTitle: draft.titleTagged }),
+          ...(text.trim() === "" ? {} : { text }),
+        })
+  const verdict = lookup === "unknown" ? "unknown" : (compared?.verdict ?? "unchecked")
+  const trusted = claimed.anchored === true || verdict === "match" || verdict === "differs"
+  return {
+    claimed,
+    verdict,
+    ...(compared === undefined ? {} : { compared }),
+    ...(cited === undefined ? {} : { cited }),
+    trusted,
+    keep: trusted || verdict === "unchecked",
+  }
+}
+
+/** The citation service whose answer the source cites, and the type it gives: the draft's own, or the DOI's when it may be kept. */
+function citesOf(draft: Draft, checked: Checked | undefined) {
+  const own = { service: draft.service, type: draft.type }
+  if (checked === undefined || (checked.keep && draft.service !== undefined)) return own
+  const cited = checked.cited
+  if (checked.keep && cited !== undefined)
+    return { service: { name: cited.name, fields: cited.fields, response: cited.response }, type: cited.type }
+  if (checked.keep) return own
+  // A preprint page's own DOI, named by its URL, still cites the page's work when the given DOI is another's.
+  const tagged = stringField(draft.service?.fields.DOI)
+  const another = tagged !== undefined && Match.normalDoi(tagged) !== Match.normalDoi(checked.claimed.doi)
+  return another ? own : { service: undefined, type: draft.type }
+}
+
+/**
+ * The given DOI stays the source's `doi` only when it was confirmed, and then the DOIs that could not be are dropped.
+ * Otherwise it is named, but as `doi-unverified`.
+ */
+function identifiersOf(found: Draft["identifiers"], checked: Checked) {
+  const wanted = Match.normalDoi(checked.claimed.doi)
+  const scheme = checked.trusted ? "doi" : UNVERIFIED
+  const others = found.filter(
+    (each) =>
+      !(checked.trusted && each.scheme === UNVERIFIED) &&
+      !((each.scheme === "doi" || each.scheme === UNVERIFIED) && Match.normalDoi(each.value) === wanted),
+  )
+  return [{ scheme, value: checked.claimed.doi }, ...others]
+}
+
+/**
+ * The comparison as a program artifact over the source, its copy and its text. It holds the DOI's citation fields
+ * themselves, so the verdict can be checked again from the record alone, without the registry.
+ */
+function written(
+  store: Store.Store,
+  options: Options,
+  checked: Checked,
+  over: readonly (ResearchRecord.Revision | undefined)[],
+  kept?: string,
+) {
+  const output = {
+    doi: checked.claimed.doi,
+    verdict: checked.verdict,
+    anchored: checked.claimed.anchored === true,
+    lookup: lookupOf(store, checked.claimed.lookup),
+    ...(checked.cited === undefined ? {} : { claimed: checked.cited.fields }),
+    fields: checked.compared?.fields ?? [],
+    rules: Match.RULES,
+  }
+  const artifact = Receipt.program(store, options, "artifact", {
+    inputs: over
+      .filter((revision) => revision !== undefined)
+      .map(ResearchRecord.refOf)
+      .toSorted(Ref.compare),
+    output: {
+      digest: store.admit(new TextEncoder().encode(Canonical.json(output))).digest,
+      schema: Match.SCHEMA,
+      mediaType: "application/json",
+    },
+    transformation: Match.TRANSFORMATION,
+  })
+  const fields = checked.compared === undefined ? [] : failedOf(checked.compared)
+  const doi: DoiCheck = {
+    doi: checked.claimed.doi,
+    verdict: checked.verdict,
+    needsReview: checked.verdict !== "match",
+    fields,
+    artifact: ResearchRecord.refOf(artifact),
+  }
+  return { artifact, doi, note: noteOf(checked, fields, kept) }
+}
+
+/** What the registry answered, as the verdict records it. Its answer is stored, so the record holds what was compared. */
+function lookupOf(store: Store.Store, lookup: Claimed["lookup"]) {
+  if (lookup === "unknown") return { found: false }
+  if ("error" in lookup) return { error: lookup.error }
+  return { service: lookup.name, response: store.admit(lookup.response).digest }
+}
+
+function noteOf(checked: Checked, fields: readonly string[], kept: string | undefined) {
+  const doi = checked.claimed.doi
+  const lookup = checked.claimed.lookup
+  const failed = fields.join(", ")
+  if (checked.verdict === "match") return `the DOI ${doi}'s citation matches the copy`
+  if (kept !== undefined && !checked.trusted)
+    return `the DOI ${doi} could not be confirmed against this copy (${checked.verdict}${failed === "" ? "" : `: ${failed}`}); the source keeps its DOI ${kept} and was not changed`
+  if (checked.verdict === "differs")
+    return `the DOI ${doi} names this work, but its ${failed} differ from the copy's (a preprint or another edition, perhaps); the source needs review`
+  if (checked.verdict === "unknown")
+    return `neither Crossref nor DataCite knows the DOI ${doi}, so it is kept as ${UNVERIFIED}; the source needs review`
+  if (checked.verdict === "mismatch")
+    return `the DOI ${doi} does not match the copy (${failed}): one of them is another work. Its citation was not used, the DOI is kept as ${UNVERIFIED}, and the source needs review`
+  const why = lookup !== "unknown" && "error" in lookup ? lookup.error : "the copy has no title or text to compare"
+  if (checked.claimed.anchored)
+    return `the copy could not be checked against the DOI ${doi} (${why}); the source needs review`
+  return `the DOI ${doi} could not be checked against the copy (${why}), so it is kept as ${UNVERIFIED}; the source needs review`
+}
+
+function failedOf(compared: Match.Compared) {
+  return compared.fields.filter((item) => item.result === "mismatch").map((item) => item.field)
+}
+
+const REFERENCES = /^(\d+\.?\s*)?(references|bibliography|works cited|literature cited|notes)$/i
+
+/** The opening of a copy's text: its first pages when it has pages, otherwise its first characters. */
+function opening(all: readonly Extract.Block[]) {
+  // A reference list names other works' titles, authors, years and DOIs, so the opening stops where it starts.
+  const end = all.findIndex((block) => block.kind === "heading" && REFERENCES.test(block.text.trim()))
+  const blocks = end === -1 ? all : all.slice(0, end)
+  const paged = blocks.some((block) => block.layout !== undefined && block.layout.length > 0)
+  if (paged)
+    return blocks
+      .filter((block) => (block.layout?.[0]?.page ?? Infinity) <= Match.RULES.openingPages)
+      .map((block) => block.text)
+      .join("\n")
+  return blocks
+    .map((block) => block.text)
+    .join("\n")
+    .slice(0, Match.RULES.openingChars)
 }
 
 /** The representation of a copy's text, or the reason there is none. */
@@ -745,9 +1222,15 @@ function originate(fields: Metadata.Fields, origin: unknown) {
   return Object.fromEntries(Object.entries(fields).map(([name, value]) => [name, { value, origin }]))
 }
 
-function identifiers(found: { readonly doi?: string; readonly url?: string }) {
+/** A given DOI, and the DOI the copy's own tags name when it is another: both are the copy's to state. */
+function identifiers(found: { readonly doi?: string; readonly tagged?: string; readonly url?: string }) {
+  const tagged =
+    found.tagged !== undefined &&
+    (found.doi === undefined || Match.normalDoi(found.doi) !== Match.normalDoi(found.tagged))
+      ? [found.tagged]
+      : []
   return [
-    ...(found.doi === undefined ? [] : [{ scheme: "doi", value: found.doi }]),
+    ...[...(found.doi === undefined ? [] : [found.doi]), ...tagged].map((value) => ({ scheme: "doi", value })),
     ...(found.url === undefined ? [] : [{ scheme: "url", value: found.url }]),
   ]
 }

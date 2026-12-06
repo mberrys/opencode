@@ -26,6 +26,76 @@ A work held only as an abstract or without text is fetched again on a later add,
 DOIs resolve through Crossref, and DataCite for the DOIs it registers (arXiv's among them). A web page's own citation
 tags (Highwire `citation_*`, Open Graph, `<title>`) are read too. Fields are stored as CSL-JSON with where each came from.
 
+### Checking a given DOI (`Match`)
+
+A DOI given with a file or a URL is looked up (Crossref, then DataCite) and its citation is matched, field by field and
+without a model, against the copy it came with (#55). A real DOI for another work passes a link check; it does not
+pass this. The copy's own citation tags are compared first; failing those, the opening of its text (a PDF's first two
+pages, otherwise its first 8,000 characters, stopping at a reference list, which names other works).
+
+| Field  | Against the copy's tags                                     | Against its text                                      |
+| ------ | ----------------------------------------------------------- | ----------------------------------------------------- |
+| title  | the same words (75% each way; a page `<title>` 50% its way) | the title as a phrase, in order (three or more words) |
+| author | half the shorter list share a family name                   | a family name found; none found proves nothing        |
+| year   | within one year                                             | the year found; not found proves nothing              |
+| venue  | the same, or one abbreviates the other                      | its words found; not found proves nothing             |
+| DOI    | the copy's own `citation_doi`                               | the DOI printed in the text                           |
+
+Names are compared without accents, case or hyphens, particles aside ("van der Berg" is "Berg"), and a name written in
+the other order matches only when both of its words do.
+
+| Verdict     | When                                                        | The DOI is the source's | Its citation is cited |
+| ----------- | ----------------------------------------------------------- | ----------------------- | --------------------- |
+| `match`     | The title or the DOI was found and nothing disagrees        | `doi`                   | yes                   |
+| `differs`   | Only the year or venue disagrees (a preprint, perhaps)      | `doi`                   | yes                   |
+| `mismatch`  | The title or authors name another work, or another DOI      | `doi-unverified`        | no                    |
+| `unknown`   | Neither registry knows the DOI                              | `doi-unverified`        | no                    |
+| `unchecked` | Nothing could be compared, or a registry could not be asked | `doi-unverified`        | yes                   |
+
+Every verdict is a program artifact (`library.doi-match@1`, output `library-doi-match@1`) over the source, its copy and
+its text, holding the DOI's citation fields, each field's result and the thresholds used, so it can be checked again
+from the record alone. `library_add` returns it as `doi`, and anything but `match` says the source needs review, as do
+`library_outline` and `library_read` for a source with a `doi-unverified` identifier. Adding the same bytes again with
+a DOI checks it again: a DOI confirmed then becomes the source's `doi`, in a new revision of the source that drops the
+unconfirmed ones, and a source holding a `doi` is never given an unconfirmed one by a later call. For a DOI alone, the
+DOI stays the source's: an open-access PDF whose opening names another title is turned away and the next one tried, and
+a scan that cannot be checked is kept with an `unchecked` verdict.
+
+Known limits: a translated title, a title in a script without spaces, and an erratum or "Correction to" record (which
+repeats the title) are not told apart. A claim citing a flagged source does not carry a tier flag yet; that needs a
+contract revision.
+
+### A source's standing (`standing.ts`, #59)
+
+When `library.add` confirms a DOI (as the source's `doi`, never a `doi-unverified` one, which may be another work's),
+it asks Crossref and OpenAlex whether the work was retracted, corrected or drew an expression of concern. The Crossref
+answer the citation came from, and the OpenAlex answer asked for an open-access copy, are reused rather than asked for
+again. `library_standing` (`Standing.refresh`) looks sources up again on demand.
+
+Each answer is stored as it arrived, as a program artifact over the source (`library.standing.crossref@1`, output
+`crossref-works-response@1`; `library.standing.openalex@1`, output `openalex-work-response@1`). An answer that names
+another DOI (OpenAlex merges versions) is not stored; one that failed or did not know the DOI stores nothing. The
+standing is derived when read (`Standing.read`): for each service, its newest answer for one of the source's confirmed
+DOIs at the fence. Crossref's `updated-by` notices (with who reported each: `publisher` or `retraction-watch`, and the
+Retraction Watch record id) and OpenAlex's flag give one status:
+
+| Status                  | When                                                                              | In an answer         |
+| ----------------------- | --------------------------------------------------------------------------------- | -------------------- |
+| `retracted`             | A retraction, withdrawal or removal notice, with no reinstatement                 | finding              |
+| `needs-review`          | A partial retraction, a reinstatement, or an update type the rules do not know    | finding              |
+| `retracted-unconfirmed` | Only OpenAlex's `is_retracted`, with no notice behind it                          | finding              |
+| `concern`               | An expression of concern                                                          | finding              |
+| `corrected`             | A correction, erratum, corrigendum, addendum, clarification or new version        | disclosed            |
+| `no-notice`             | The services that answered record none (OpenAlex alone knows nothing of concerns) | nothing              |
+| `unchecked`             | No answer for the source's DOI, or no confirmed DOI: never a failing grade        | counted as unchecked |
+
+A finding is the integrity check's `source-standing` check (research `integrity.ts`, version 2). Its key names the
+claim, the source and a digest of the notices, and it rests on the claim alone, so a re-check that finds the same
+notices keeps the researcher's acceptance and a new notice reopens it. A Crossref record that is itself a notice
+(`update-to`) is read as `noticeOf`. Crossref's documentation shows its Retraction Watch fields inconsistently
+(`update-to` and `updated-by`, record ids as numbers and strings); the tests use fixtures of both, and a live answer has
+not been checked from a cloud session.
+
 ### Finding the full text (`resolve.ts`)
 
 A URL may be a paper's landing page. The PDF is found from, in order: the page's citation tags (OJS, Highwire, Atypon,

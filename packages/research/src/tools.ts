@@ -1,18 +1,29 @@
 export * as Tools from "./tools.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Add, Fetch, Find, Receipt, Script } from "@opencode/research-library"
+import { Add, Fetch, Find, Receipt, Script, Standing } from "@opencode/research-library"
 import { Ref } from "@opencode/research-record"
 import type { Store } from "@opencode/research-store"
 import type { Session } from "@opencode/schema/session"
+import { unattended } from "@opencode/schema/session-metadata"
 import { Tool } from "@opencode/schema/tool"
-import { Effect, Option, Schema } from "effect"
+import { Cause, Duration, Effect, Option, Schema } from "effect"
 import path from "node:path"
 import { Evidence } from "./evidence.js"
+import { GATE } from "./gate.js"
 import { Integrity } from "./integrity.js"
 import { sources } from "./skills.js"
 
 export const PROGRAM = "research@2.3.0"
+
+/** True once a count has reached the point where its run's wrap-up starts. */
+const reached = (spent: { readonly used: number; readonly wrapUp?: number; readonly limit?: number }) => {
+  const at = spent.wrapUp ?? spent.limit
+  return at !== undefined && spent.used >= at
+}
+
+/** How long a model call the budget stopped waits for its session's interruption to land, so it is never sent. */
+const STOP_WAIT = Duration.seconds(10)
 
 /** The permission that starts a run, apart from the rest of `research`: only a lead is given it. */
 export const PROTOCOL = "research_protocol"
@@ -29,6 +40,11 @@ const passage = (item: { readonly address: string; readonly text: string; readon
 export const install = Effect.fn("ResearchTools.install")(function* (
   ctx: Pick<Context, "tool" | "permission" | "session" | "location">,
   store: () => Store.Store,
+  /**
+   * The record if it already exists, without creating it: the budget checks run on every model call and every writer
+   * dispatch in every project, and a project that never researches must not get a `.research/` from them.
+   */
+  existing: () => Store.Store | undefined = store,
 ) {
   const runOf = (sessionID: Session.ID) =>
     resolveRun(store, sessionID, (id) =>
@@ -67,9 +83,16 @@ export const install = Effect.fn("ResearchTools.install")(function* (
   const run = <T>(tool: Tool.Context, work: (call: Evidence.Call) => T) =>
     Effect.flatMap(callOf(tool), (call) => Effect.try({ try: () => work(call), catch: failure }))
 
-  /** Asks the session's rules before each request, redirects included. A refusal is the tool's error. */
-  const allow = (tool: Tool.Context) =>
-    Effect.map(
+  /**
+   * Asks the session's rules before each request, redirects included. A refusal is the tool's error. A request for a URL
+   * the program worked out carries the library's gate, which an unattended run allows; one for a URL the model typed
+   * (`typed`) does not, so in an unattended run it is denied and kept as a denial. Neither does any request to a typed
+   * URL's site (its last two host labels, any subdomain or port), so a URL the program rewrites from a typed one, such
+   * as an arXiv abstract's PDF, cannot carry the gate.
+   */
+  const allow = (tool: Tool.Context, typed: readonly (string | undefined)[] = []) => {
+    const named = new Set(typed.flatMap((value) => (value === undefined ? [] : [siteOf(value)])))
+    return Effect.map(
       Effect.context<never>(),
       (context) => (url: URL) =>
         Effect.runPromiseWith(context)(
@@ -80,9 +103,22 @@ export const install = Effect.fn("ResearchTools.install")(function* (
               action: "webfetch",
               resources: [url.href],
               save: ["*"],
+              source: { type: "tool", messageID: tool.messageID, id: tool.id },
+              ...(named.has(siteOf(url.href)) ? {} : { metadata: { ...GATE } }),
             })
             .pipe(Effect.as(true)),
         ),
+    )
+  }
+
+  /**
+   * True for a session nobody is present in (`opencode research run`'s). Its library calls never render a page in
+   * Chromium: a browser follows redirects without asking the gate. A session that cannot be read counts as unattended.
+   */
+  const unattendedSession = (sessionID: Session.ID) =>
+    ctx.session.get({ sessionID }).pipe(
+      Effect.map((session) => unattended(session.metadata)),
+      Effect.orElseSucceed(() => true),
     )
 
   /** A session's usage so far, as OpenCode keeps it; none when the session cannot be read. */
@@ -159,39 +195,131 @@ export const install = Effect.fn("ResearchTools.install")(function* (
           ),
         )
 
-  // Once a run's budget is spent, nothing in it may search, add or read another source, or send another reader or
-  // critic. The lead can still read what is open and send the writer, which composes the answer from what the run holds.
-  const overBudget = (sessionID: Session.ID) =>
-    runOf(sessionID).pipe(
+  /** True once the run has an answer: its budget no longer binds, so a lead's later chat is never cut off by it. */
+  const answered = (run: string) =>
+    store()
+      .graph()
+      .inRun(run)
+      .some(
+        (entry) =>
+          entry.revision.kind === "receipt" &&
+          entry.revision.body.step.kind === "tool" &&
+          entry.revision.body.step.tool === "research.answer" &&
+          entry.revision.body.outcome.status === "ok",
+      )
+
+  /** What the session's unanswered run has spent, or none when it is in no run, is answered, or cannot be counted. */
+  const spentBy = (sessionID: Session.ID) =>
+    (existing() === undefined ? Effect.succeed("none") : runOf(sessionID)).pipe(
       Effect.flatMap((run) =>
-        run === "none"
-          ? Effect.succeed(false)
-          : Effect.map(usageFor(run), (usage) => Evidence.budget(store().graph(), run, new Date(), usage).over),
+        run === "none" || answered(run)
+          ? Effect.succeed(undefined)
+          : Effect.map(usageFor(run), (usage) => Evidence.budget(store().graph(), run, new Date(), usage)),
       ),
-      Effect.orElseSucceed(() => false),
+      Effect.orElseSucceed(() => undefined),
     )
   const SPENDS = new Set(["reader", "critic"])
+  // Looking up a cited source's standing spends no model call, and the lead must do it before the writer composes.
+  const FREE = new Set(["library_standing"])
   const spends = (event: { readonly tool: string; readonly input: unknown }) =>
-    event.tool.startsWith("library_") ||
+    (event.tool.startsWith("library_") && !FREE.has(event.tool)) ||
     (event.tool === "subagent" &&
       typeof event.input === "object" &&
       event.input !== null &&
       SPENDS.has(String((event.input as { agent?: unknown }).agent)))
 
+  // Once a run reaches the wrap-up point of its budget (the limit less its reserve), nothing in it may search, add or
+  // read another source, or send another reader or critic. The lead can still read what is open, record a claim or a
+  // gap, and send the writer, which composes the answer from what the run holds.
   yield* ctx.tool.hook("execute.before", (event) =>
     spends(event)
-      ? Effect.flatMap(overBudget(event.sessionID), (over) =>
-          over
+      ? Effect.flatMap(spentBy(event.sessionID), (spent) =>
+          spent?.over === true
             ? Effect.fail(
                 new Tool.Error({
                   message:
-                    "This run's budget is spent: no more searching, reading, readers or critics. Check research_status, then send the writer, which composes the answer from what the run holds.",
+                    "This run has reached its budget: no more searching, reading, readers or critics. Check research_status, then send the writer, which composes the answer from what the run holds.",
                 }),
               )
             : Effect.void,
         )
-      : Effect.void,
+      : sendsWriter(event)
+        ? Effect.flatMap(spentBy(event.sessionID), (spent) =>
+            spent?.exhausted === true
+              ? Effect.fail(
+                  new Tool.Error({
+                    message:
+                      "This run's budget is spent, its wrap-up reserve too: no model call of the run may be made, so no writer can be sent. research_status shows what it holds.",
+                  }),
+                )
+              : accounted(event.sessionID),
+          )
+        : Effect.void,
   )
+
+  // The writer cannot search or record a gap, so it cannot act on research_answer's refusal while a sub-question is
+  // neither answered nor disclosed (#22). The lead can: its call to send the writer is refused until answered plus
+  // disclosed equals asked, counted as research_answer counts it, with the run's usage (past the wrap-up point, what is
+  // left is disclosed as unfinished).
+  const sendsWriter = (event: { readonly tool: string; readonly input: unknown }) =>
+    event.tool === "subagent" &&
+    typeof event.input === "object" &&
+    event.input !== null &&
+    (event.input as { agent?: unknown }).agent === "writer"
+  const accounted = (sessionID: Session.ID) =>
+    Effect.gen(function* () {
+      if (existing() === undefined) return
+      const run = yield* runOf(sessionID).pipe(Effect.orElseSucceed(() => "none"))
+      if (run === "none") return
+      const usage = yield* usageFor(run)
+      const graph = store().graph()
+      const account = Evidence.status(graph, run, new Date(), usage).account
+      if (account.asked.length === 0 || account.missing.length === 0) return
+      return yield* Effect.fail(new Tool.Error({ message: Evidence.unaccounted(graph, run, account) }))
+    })
+
+  // A refused tool does not stop a model call already under way: a reader or critic sent before the wrap-up point keeps
+  // calling the model, and so does everyone once the limit itself is reached (gate #27: 15 calls ran past it). So the
+  // model call is stopped where it starts. Once a run is past the wrap-up point of its model calls or input tokens, a
+  // reader's or critic's session is interrupted, and its lead hears that it was cancelled. Minutes start the wrap-up but
+  // never interrupt. At the limit itself every session of the run is interrupted. Each session is stopped once per run and
+  // level (wrap-up, then the limit): a lead the researcher prompts again afterwards is theirs to continue, and never cut off for good. Only a session's
+  // own turn is interrupted: a title or compaction call runs in another fiber and is counted, not stopped.
+  const stopped = new Set<string>()
+  const stop = (event: { readonly sessionID: Session.ID; readonly agent: string; readonly kind: string }) =>
+    event.kind !== "primary"
+      ? Effect.void
+      : Effect.gen(function* () {
+          const spent = yield* spentBy(event.sessionID)
+          if (spent === undefined) return
+          const researching =
+            reached(spent.modelCalls) || (spent.inputTokens !== undefined && reached(spent.inputTokens))
+          if (!spent.exhausted && !(researching && SPENDS.has(String(event.agent)))) return
+          const run = yield* runOf(event.sessionID).pipe(Effect.orElseSucceed(() => "none"))
+          // Keyed by level too: a reader stopped at the wrap-up point and then continued is stopped again at the limit.
+          const key = `${run}:${event.sessionID}:${spent.exhausted ? "limit" : "wrap-up"}`
+          if (stopped.has(key)) return
+          stopped.add(key)
+          if (stopped.size > 1024) stopped.delete(stopped.values().next().value!)
+          yield* ctx.session.interrupt({ sessionID: event.sessionID } as never).pipe(Effect.ignore)
+          yield* Effect.logWarning("research stopped a model call: the run reached its budget", {
+            sessionID: event.sessionID,
+            agent: event.agent,
+            exhausted: spent.exhausted,
+          })
+          // The interrupt is forked onto the session's turn, which runs this hook: wait for it, so this call is never
+          // sent. Should it not land (the turn was already settling), the call goes after the wait.
+          yield* Effect.sleep(STOP_WAIT)
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("research could not check a model call against its run's budget", { cause }),
+          ),
+        )
+  yield* ctx.session.hook("http.request", stop)
+  // A model call over a provider's WebSocket starts with its first frame.
+  yield* ctx.session.hook("experimental.ws.send", stop)
 
   /**
    * The run a session joined through its parent, when it wrote no protocol of its own: a subagent sent by a lead. Such a
@@ -269,16 +397,26 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       options: { namespace: "library", permission: "library" },
       input: Schema.Struct({
         query: Schema.String.annotate({ description: "Keywords in the field's own vocabulary." }),
-        limit: Schema.optional(Schema.Number.annotate({ description: "How many works, up to 50." })),
+        limit: Schema.optional(Schema.Number.annotate({ description: "How many works, from 1 to 50." })),
       }),
       output: FindOutput,
-      execute: (input, tool) =>
+      execute: (raw, tool) =>
         Effect.gen(function* () {
+          // A Code Mode program's call reaches here undecoded, so a limit may arrive as "5". The receipt keeps the
+          // number the search used, never the string.
+          const limit = findLimit(raw.limit)
+          if (limit === undefined)
+            return yield* Effect.fail(
+              new Tool.Error({
+                message: `limit must be a whole number from 1 to 50, not ${JSON.stringify(raw.limit)}`,
+              }),
+            )
+          const input = { ...raw, limit }
           const call = yield* callOf(tool)
           const started = Receipt.now(call)
           const asked = yield* allow(tool)
           const works = yield* Effect.tryPromise({
-            try: () => scholar(input.query, input.limit ?? 20, (url) => asked(url).catch(() => false)),
+            try: () => scholar(input.query, limit, (url) => asked(url).catch(() => false)),
             catch: failure,
           })
           const written = yield* Effect.try({
@@ -322,20 +460,25 @@ export const install = Effect.fn("ResearchTools.install")(function* (
               save: ["*"],
             })
           const call = yield* callOf(tool)
-          const asked = yield* allow(tool)
+          const asked = yield* allow(tool, [input.url])
+          const quiet = yield* unattendedSession(tool.sessionID)
           const added = yield* Effect.tryPromise({
             try: () =>
               Add.add(
                 store(),
                 { ...input, ...(file === undefined ? {} : { file }) },
-                { ...call, allow: (url) => asked(url).catch(() => false) },
+                {
+                  ...call,
+                  allow: (url) => asked(url).catch(() => false),
+                  ...(quiet ? { render: false as const } : {}),
+                },
               ),
             catch: failure,
           })
           return {
             output: added,
             content: [
-              `${added.status}: source ${added.source.objectId}`,
+              `${added.status}: source ${added.source.objectId}${added.doi?.needsReview === true ? " (needs review: its DOI was not confirmed)" : ""}${added.standing?.needsReview === true ? ` (${added.standing.detail})` : ""}`,
               added.representation === undefined ? "no text extracted" : "text extracted",
               ...added.notes,
             ].join("\n"),
@@ -368,9 +511,18 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       execute: (input, tool) =>
         Effect.gen(function* () {
           const call = yield* callOf(tool)
-          const asked = yield* allow(tool)
+          const asked = yield* allow(
+            tool,
+            input.works.map((work) => work.url),
+          )
+          const quiet = yield* unattendedSession(tool.sessionID)
           const works = yield* Effect.tryPromise({
-            try: () => Add.addMany(store(), input.works, { ...call, allow: (url) => asked(url).catch(() => false) }),
+            try: () =>
+              Add.addMany(store(), input.works, {
+                ...call,
+                allow: (url) => asked(url).catch(() => false),
+                ...(quiet ? { render: false as const } : {}),
+              }),
             catch: failure,
           })
           return {
@@ -378,10 +530,48 @@ export const install = Effect.fn("ResearchTools.install")(function* (
             content: works
               .map((work, index) =>
                 work.ok
-                  ? `${index + 1}. ${work.status}: source ${work.source.objectId}${work.notes.length === 0 ? "" : ` (${work.notes.at(-1)})`}`
+                  ? `${index + 1}. ${work.status}: source ${work.source.objectId}${work.doi?.needsReview === true ? " (needs review: its DOI was not confirmed)" : ""}${work.standing?.needsReview === true ? ` (${work.standing.detail})` : ""}${work.notes.length === 0 ? "" : ` (${work.notes.at(-1)})`}`
                   : `${index + 1}. failed: ${work.error}`,
               )
               .join("\n"),
+          }
+        }),
+    })
+
+    editor.add({
+      name: "standing",
+      description:
+        "Look up again whether works were retracted, corrected, or drew an expression of concern, in Crossref (Retraction Watch's data among it) and OpenAlex. library_add looks it up once; call this before an answer leans on an older source, or when research_status lists cited sources never looked up. Without a source, every source with a confirmed DOI is looked up. A claim citing a retracted source is held by the answer's integrity check until it is fixed or the researcher accepts it.",
+      options: { namespace: "library", permission: "library" },
+      input: Schema.Struct({
+        sources: Schema.optional(
+          Schema.Array(Schema.String).annotate({
+            description: "Short addresses, such as ab12. All sources when left out.",
+          }),
+        ),
+      }),
+      output: StandingOutput,
+      execute: (input, tool) =>
+        Effect.gen(function* () {
+          const call = yield* callOf(tool)
+          const asked = yield* allow(tool)
+          const ids = yield* Effect.try({
+            try: () => input.sources?.map((source) => Find.outline(store(), source).source.objectId),
+            catch: failure,
+          })
+          const result = yield* Effect.tryPromise({
+            try: () => Standing.refresh(store(), ids, { ...call, allow: (url) => asked(url).catch(() => false) }),
+            catch: failure,
+          })
+          return {
+            output: { sources: result.sources, receipt: result.receipt.objectId },
+            content: [
+              ...result.sources.map(
+                (item) =>
+                  `- source ${item.source}${item.doi === undefined ? "" : ` (${item.doi})`}: ${item.detail}${item.notes.length === 0 ? "" : ` (${item.notes.join("; ")})`}`,
+              ),
+              `receipt ${result.receipt.objectId}`,
+            ].join("\n"),
           }
         }),
     })
@@ -764,7 +954,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     editor.add({
       name: "status",
       description:
-        "What this run still owes: sub-questions with neither a claim nor a gap, claims the critic has not passed over, and claims with no evidence. Also sub-questions whose evidence the critic has not judged enough or thin, and the integrity check's verdict on the last draft composed (invented numbers, misdescribed method, thin evidence), and what the run has spent against its budget: minutes, model calls and input tokens (fresh, cache read and cache write apart). Once the budget is spent, what is left is listed as unfinished, and the answer discloses it.",
+        "What this run still owes: sub-questions with neither a claim nor a gap, claims the critic has not passed over, and claims with no evidence. In an unattended run, also what was denied because nobody was present to approve it. Also sub-questions whose evidence the critic has not judged enough or thin, and the integrity check's verdict on the last draft composed (invented numbers, misdescribed method, thin evidence), and what the run has spent against its budget: minutes, model calls and input tokens (fresh, cache read and cache write apart). Once the budget is spent, what is left is listed as unfinished, and the answer discloses it.",
       options: { namespace: "research", permission: "research" },
       input: Schema.Struct({}),
       output: StatusOutput,
@@ -777,6 +967,13 @@ export const install = Effect.fn("ResearchTools.install")(function* (
               return {
                 ...Evidence.status(graph, call.context.run, new Date(), usage),
                 ...(integrity === undefined ? {} : { integrity }),
+                standing: Integrity.standing(store(), graph, call.context.run),
+                denied: Evidence.denials(store(), call.context.run).map(({ action, resources, agent, receipt }) => ({
+                  action,
+                  resources,
+                  agent,
+                  receipt,
+                })),
               }
             }),
           ),
@@ -797,6 +994,8 @@ export const install = Effect.fn("ResearchTools.install")(function* (
                           ...result.unfinished.map((item) => `- ${item.detail}`),
                         ]),
                     ...integrityLines(result.integrity),
+                    ...standingLines(result.standing),
+                    ...deniedLines(result.denied),
                     budgetLine(result.budget),
                   ]
                     .filter((line) => line !== "")
@@ -858,9 +1057,41 @@ const AddOutput = Schema.Struct({
   source: Ref.Exact,
   copy: Schema.optional(Ref.Exact),
   representation: Schema.optional(Ref.Exact),
+  doi: Schema.optional(
+    Schema.Struct({
+      doi: Schema.String,
+      verdict: Schema.String,
+      needsReview: Schema.Boolean,
+      fields: Schema.Array(Schema.String),
+      artifact: Ref.Exact,
+    }),
+  ),
+  standing: Schema.optional(
+    Schema.Struct({
+      doi: Schema.String,
+      status: Schema.String,
+      needsReview: Schema.Boolean,
+      detail: Schema.String,
+      artifacts: Schema.Array(Ref.Exact),
+    }),
+  ),
   receipt: Ref.Exact,
   seq: Schema.Number,
   notes: Schema.Array(Schema.String),
+})
+
+const StandingOutput = Schema.Struct({
+  sources: Schema.Array(
+    Schema.Struct({
+      source: Schema.String,
+      doi: Schema.optional(Schema.String),
+      asked: Schema.Boolean,
+      status: Schema.String,
+      detail: Schema.String,
+      notes: Schema.Array(Schema.String),
+    }),
+  ),
+  receipt: Schema.String,
 })
 
 const OutlineOutput = Schema.Struct({
@@ -967,7 +1198,12 @@ const CheckOutput = Schema.Struct({
 
 const ProtocolOutput = Schema.Struct({ protocol: Schema.String, run: Schema.String, receipt: Schema.String })
 
-const Spent = Schema.Struct({ used: Schema.Number, limit: Schema.optional(Schema.Number) })
+const Spent = Schema.Struct({
+  used: Schema.Number,
+  limit: Schema.optional(Schema.Number),
+  /** Where the wrap-up starts: the limit less the protocol's reserve. Absent on budgets recorded before it existed. */
+  wrapUp: Schema.optional(Schema.Number),
+})
 
 const ClaimsOutput = Schema.Struct({
   claims: Schema.Array(
@@ -1030,6 +1266,7 @@ const StatusOutput = Schema.Struct({
       }),
     ),
     over: Schema.Boolean,
+    exhausted: Schema.optional(Schema.Boolean),
   }),
   integrity: Schema.optional(
     Schema.Struct({
@@ -1054,7 +1291,68 @@ const StatusOutput = Schema.Struct({
       judged: Schema.Array(Schema.Struct({ key: Schema.String, detail: Schema.String, judgment: Ref.Exact })),
     }),
   ),
+  standing: Schema.Struct({
+    flagged: Schema.Array(
+      Schema.Struct({
+        source: Schema.String,
+        doi: Schema.optional(Schema.String),
+        status: Schema.String,
+        detail: Schema.String,
+        claims: Schema.Array(Schema.String),
+      }),
+    ),
+    unchecked: Schema.Array(Schema.String),
+  }),
+  /** What this unattended run asked for and was denied, because nobody was present to approve it. */
+  denied: Schema.Array(
+    Schema.Struct({
+      action: Schema.String,
+      resources: Schema.Array(Schema.String),
+      agent: Schema.String,
+      receipt: Schema.String,
+    }),
+  ),
 })
+
+/** The run's denials, as `research_status` prints them. */
+function deniedLines(
+  denied: readonly {
+    readonly action: string
+    readonly resources: readonly string[]
+    readonly agent: string
+    readonly receipt: string
+  }[],
+) {
+  return denied.length === 0
+    ? []
+    : [
+        "denied, because nobody is present to approve them (the answer discloses these; record a gap for any sub-question one leaves unanswered):",
+        ...denied.map(
+          (item) =>
+            `- ${item.agent}: ${item.action}${item.resources.length === 0 ? "" : ` ${item.resources.join(", ")}`} (receipt ${item.receipt})`,
+        ),
+      ]
+}
+
+/** The notices on sources the run's claims cite, as `research_status` prints them. */
+function standingLines(standing: ReturnType<typeof Integrity.standing>) {
+  return [
+    ...(standing.flagged.length === 0
+      ? []
+      : [
+          "sources with a notice (an answer citing a retracted one is held until it is fixed or the researcher accepts it):",
+          ...standing.flagged.map(
+            (item) =>
+              `- source ${item.source}: ${item.detail}; cited by ${item.claims.map((claim) => `claim ${claim}`).join(", ")}`,
+          ),
+        ]),
+    ...(standing.unchecked.length === 0
+      ? []
+      : [
+          `${standing.unchecked.length} cited ${standing.unchecked.length === 1 ? "source was" : "sources were"} never looked up for retractions (library_standing looks them up): ${standing.unchecked.join(", ")}`,
+        ]),
+  ]
+}
 
 /** The last draft's integrity verdict as `research_status` prints it. */
 function integrityLines(integrity: ReturnType<typeof Integrity.latest>) {
@@ -1076,6 +1374,18 @@ function integrityLines(integrity: ReturnType<typeof Integrity.latest>) {
 const of = (spent: { readonly used: number; readonly limit?: number }) =>
   spent.limit === undefined ? `${spent.used}` : `${spent.used} of ${spent.limit}`
 
+/** Where the wrap-up starts for each limit that keeps a reserve, such as "54 model calls". */
+const wrapUps = (budget: Evidence.Budget) =>
+  (
+    [
+      [budget.minutes, "minutes"],
+      [budget.modelCalls, "model calls"],
+      [budget.inputTokens, "input tokens"],
+    ] as const
+  ).flatMap(([spent, unit]) =>
+    spent?.wrapUp === undefined || spent.wrapUp === spent.limit ? [] : [`${spent.wrapUp} ${unit}`],
+  )
+
 function budgetLine(budget: Evidence.Budget) {
   const tokens = budget.inputTokens
   const line = [
@@ -1084,8 +1394,12 @@ function budgetLine(budget: Evidence.Budget) {
       ? "input tokens not counted (session usage could not be read)"
       : `${of(tokens)} input tokens (fresh ${tokens.fresh}, cache read ${tokens.cacheRead}, cache write ${tokens.cacheWrite}; output ${tokens.output}${tokens.unread === 0 ? "" : `; ${tokens.unread} sessions could not be read`})`,
   ].join(", ")
+  const reserve = wrapUps(budget)
+  if (!budget.over && reserve.length > 0) return `${line}. The wrap-up starts at ${reserve.join(", ")}.`
+  if (budget.exhausted === true)
+    return `${line}. The budget is spent: no model call of this run may be made, and every session in it is stopped.`
   return budget.over
-    ? `${line}. The budget is spent: searching, reading, readers and critics are refused. Send the writer to compose the answer; what is left is disclosed as unfinished.`
+    ? `${line}. The run has reached its wrap-up point: searching, reading, readers and critics are refused, and running readers and critics are stopped. Send the writer now to compose the answer from what the run holds; what is left is disclosed as unfinished. At the limit itself every session of the run is stopped, the writer's too.`
     : line
 }
 
@@ -1115,7 +1429,19 @@ export function resolveRun<E>(
   })
 }
 
-function stored(tool: string, input: unknown, output: unknown): Receipt.Tool {
+/**
+ * A URL's site: its host name's last two labels, lower case, without a trailing dot. Two hosts of one site share it,
+ * such as export.arxiv.org and arxiv.org. Text that is no URL is its own site, which then matches no request.
+ */
+const siteOf = (value: string) => {
+  try {
+    return new URL(value.trim()).hostname.toLowerCase().replace(/\.$/, "").split(".").slice(-2).join(".")
+  } catch {
+    return value
+  }
+}
+
+export function stored(tool: string, input: unknown, output: unknown): Receipt.Tool {
   return {
     tool,
     version: "1",
@@ -1138,6 +1464,15 @@ const OpenAlexAnswer = Schema.Struct({
 })
 
 const decodeOpenAlex = Schema.decodeUnknownOption(Schema.fromJsonString(OpenAlexAnswer))
+
+/** A search's size: 20 when none is given; a number or numeric string, rounded and capped at 50; else undefined. */
+export function findLimit(value: unknown) {
+  if (value === undefined || value === null) return 20
+  const number =
+    typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN
+  if (!Number.isFinite(number) || number < 1) return undefined
+  return Math.min(Math.round(number), 50)
+}
 
 /** Works on OpenAlex matching `query`. The request asks the session's rules first, like any fetch. */
 async function scholar(query: string, limit: number, allow: Fetch.Options["allow"]) {

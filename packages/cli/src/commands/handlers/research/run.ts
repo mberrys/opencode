@@ -1,11 +1,16 @@
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/effect/service"
-import { Effect, Option } from "effect"
+import { Duration, Effect, Option, Schedule } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { ServerConnection } from "../../../services/server-connection"
 import { waitForPlugins } from "../../../services/plugin-startup"
+import { Evidence } from "@opencode/research/evidence"
+import { UNATTENDED } from "@opencode/schema/session-metadata"
 import { open, runsSince } from "./shared"
+import { Preflight } from "./preflight"
+
+const AGENT_WAIT = Duration.seconds(30)
 
 const PROMPT = [
   "Assess what the sources support; a sub-question they support only in part, or not at all, is a finding too.",
@@ -26,11 +31,34 @@ export default Runtime.handler(
     // The research agent exists only where the server runs the research plugin, which the research flag turns on.
     const client = OpenCode.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
     yield* waitForPlugins(client, process.cwd())
-    const agents = yield* Effect.promise(() => client.agent.list({ location: { directory: process.cwd() } }))
+    // A server that has just started lists its agents before the research plugin has added its own: wait for them.
+    // Each request is bounded, and the last failure is kept, so a server that cannot answer is not reported as one
+    // with the research flag off.
+    let failed: string | undefined
+    const listed = yield* Effect.tryPromise((signal) =>
+      client.agent.list({ location: { directory: process.cwd() } }, { signal }),
+    ).pipe(
+      Effect.timeout(Duration.seconds(5)),
+      Effect.tapError((error) => Effect.sync(() => void (failed = error.message))),
+      Effect.option,
+      Effect.repeat({
+        until: (result) => Option.isSome(result) && result.value.data.some((agent) => agent.id === "research"),
+        schedule: Schedule.spaced("100 millis").pipe(Schedule.upTo({ duration: AGENT_WAIT })),
+      }),
+    )
+    if (Option.isNone(listed))
+      return yield* report(
+        `the server did not list its agents within ${Duration.format(AGENT_WAIT)}: ${failed ?? "no answer"}`,
+      )
+    const agents = listed.value
     if (!agents.data.some((agent) => agent.id === "research"))
       return yield* report(
-        "the server has no research agent; turn the research flag on with OPENCODE_FLAGS=research or experimental.research",
+        `the server has no research agent after ${Duration.format(AGENT_WAIT)}; turn the research flag on with OPENCODE_FLAGS=research or experimental.research`,
       )
+    // A user's config adds its permission rules after the research plugin's, so it can take away what a run needs. Say
+    // so and stop, rather than override the user's config or run a team that cannot work.
+    const blocked = Preflight.blocked(agents.data)
+    if (blocked.length > 0) return yield* report(Preflight.message(blocked))
     // SIGINT and SIGTERM interrupt this fiber; the abort signal cancels the run first. A failed run is reported.
     const since = new Date()
     yield* Effect.tryPromise({
@@ -51,6 +79,9 @@ export default Runtime.handler(
             archived: false,
             thinking: false,
             auto: false,
+            // Nobody answers a prompt in this run: the server denies anything that would ask, records the denial, and
+            // the answer discloses it. Its subagents inherit the marker.
+            metadata: { [UNATTENDED]: true },
           },
           signal,
         ),
@@ -62,11 +93,26 @@ export default Runtime.handler(
     // such an answer and exits 0.
     // Every run started in this project since the command began counts, so another run started meanwhile in the same
     // directory is checked too.
-    const runs = yield* Effect.scoped(
-      Effect.map(open(Option.none()), (reader) => runsSince(reader.graph(), since)),
+    const found = yield* Effect.scoped(
+      Effect.map(open(Option.none()), (reader) => {
+        const runs = runsSince(reader.graph(), since)
+        // A lead's denials before its protocol belong to each run it starts: count each receipt once.
+        const receipts = new Set(
+          runs.flatMap((item) => Evidence.denials(reader, item.run).map((denial) => denial.receipt)),
+        )
+        return { runs, denied: receipts.size }
+      }),
     ).pipe(Effect.catch((error) => Effect.as(report(error.message), undefined)))
-    if (runs === undefined) return
+    if (found === undefined) return
+    const runs = found.runs
     if (runs.length === 0) return yield* report("the run wrote no protocol, so it never started")
+    // Nothing waited on a prompt: each request that would have asked was denied and kept, and the answer discloses it.
+    if (found.denied > 0)
+      yield* Effect.sync(() =>
+        process.stderr.write(
+          `${found.denied} request${found.denied === 1 ? " was" : "s were"} denied because nobody was present to approve ${found.denied === 1 ? "it" : "them"}; research_status and the answer list ${found.denied === 1 ? "it" : "them"}.\n`,
+        ),
+      )
     const unanswered = runs.filter((item) => !item.answered)
     if (unanswered.length === 0) return
     yield* Effect.sync(() => {

@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test"
 import { Receipt, Script } from "@opencode/research-library"
 import { Replay, Store } from "@opencode/research-store"
-import { Effect, Exit, Scope } from "effect"
+import { Effect, Exit, Option, Scope } from "effect"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -56,7 +56,7 @@ const tokens = (input: number, read = 0, write = 0, output = 0) => ({
 })
 
 describe("budgets", () => {
-  test("a deep run is the run the gates were sized for: 8 x 12 sources, 3 passes, 60 min, 500 calls, 25M tokens", () => {
+  test("a deep run is the run the gates were sized for: 8 x 12 sources, 3 passes, 60 min, 500 calls, 60M tokens", () => {
     expect(Evidence.budgets("deep")).toEqual({
       subquestions: 8,
       sourcesPerSubquestion: 12,
@@ -64,7 +64,8 @@ describe("budgets", () => {
       gapRounds: 3,
       minutes: 60,
       modelCalls: 500,
-      inputTokens: 25_000_000,
+      inputTokens: 60_000_000,
+      reserve: 0.1,
     })
   })
 
@@ -74,22 +75,31 @@ describe("budgets", () => {
     const started = Evidence.protocol(store, call("session-lead"), plan("fast"))
     const at = Date.parse(store.graph().ofKind("receipt").at(-1)!.revision.body.at.started)
     expect(Evidence.status(store.graph(), started.run, new Date(at)).budget).toEqual({
-      minutes: { used: 0, limit: 10 },
-      modelCalls: { used: 0, limit: 60, missing: 0 },
+      minutes: { used: 0, limit: 10, wrapUp: 9 },
+      modelCalls: { used: 0, limit: 60, wrapUp: 54, missing: 0 },
       over: false,
+      exhausted: false,
     })
-    for (let n = 0; n < 60; n += 1)
+    for (let n = 0; n < 54; n += 1)
       Receipt.model(store, call("session-reader", started.run), new Date(at).toISOString(), model(`r${n}`, `a${n}`))
     // A call in another run is not this run's.
     Receipt.model(store, call("session-other", "run-other"), new Date(at).toISOString(), model("x", "y"))
+    // At the wrap-up point (the limit less its 10% reserve) the run stops researching; the limit itself stops it.
+    expect(Evidence.status(store.graph(), started.run, new Date(at)).budget).toMatchObject({
+      modelCalls: { used: 54, limit: 60, wrapUp: 54 },
+      over: true,
+      exhausted: false,
+    })
+    for (let n = 54; n < 60; n += 1)
+      Receipt.model(store, call("session-reader", started.run), new Date(at).toISOString(), model(`r${n}`, `a${n}`))
     expect(Evidence.status(store.graph(), started.run, new Date(at)).budget).toMatchObject({
       modelCalls: { used: 60, limit: 60 },
       over: true,
+      exhausted: true,
     })
-    expect(Evidence.status(store.graph(), started.run, new Date(at + 11 * 60_000)).budget.minutes).toEqual({
-      used: 11,
-      limit: 10,
-    })
+    // Minutes start the wrap-up but never stop a model call: they keep counting after a run.
+    const late = Evidence.status(store.graph(), started.run, new Date(at + 11 * 60_000)).budget
+    expect(late.minutes).toEqual({ used: 11, limit: 10, wrapUp: 9 })
   })
 })
 
@@ -120,7 +130,8 @@ describe("budget enforcement", () => {
         ),
       )
     expect(await allowed("library_find")).toBe(true)
-    for (let n = 0; n < 60; n += 1)
+    // 54 of 60 calls: the wrap-up point.
+    for (let n = 0; n < 54; n += 1)
       Receipt.model(store, call("session-lead", started.run), new Date().toISOString(), model(`r${n}`, `a${n}`))
     expect(await allowed("library_find")).toBe(false)
     expect(await allowed("library_read")).toBe(false)
@@ -130,6 +141,167 @@ describe("budget enforcement", () => {
     expect(await allowed("research_status")).toBe(true)
     // A session in no run is not limited by another run's budget.
     expect(await allowed("library_find", {}, "session-other")).toBe(true)
+  })
+})
+
+describe("budget stop", () => {
+  /** The research plugin's hooks against a fake host whose sessions record what was interrupted. */
+  async function host(
+    store: Store.Store | undefined,
+    sessions: Map<string, { parentID?: string; tokens: unknown }>,
+    open: () => Store.Store = () => store!,
+  ) {
+    const hooks: Record<string, (event: any) => Effect.Effect<void, unknown>> = {}
+    const interrupted: string[] = []
+    const ctx = {
+      location: { directory: "/unused", project: { id: "project-1" } },
+      permission: {},
+      session: {
+        get: ({ sessionID }: { sessionID: string }) => {
+          const session = sessions.get(sessionID)
+          return session === undefined ? Effect.fail(new Error("no session")) : Effect.succeed(session)
+        },
+        hook: (name: string, callback: (event: any) => Effect.Effect<void, unknown>) =>
+          Effect.sync(() => {
+            hooks[`session.${name}`] = callback
+          }),
+        // As core does: the interrupt is accepted at once, and lands on the session's turn a moment later.
+        interrupt: ({ sessionID }: { sessionID: string }) =>
+          Effect.sync(() => {
+            interrupted.push(sessionID)
+            return { interrupted: true }
+          }),
+      },
+      tool: {
+        hook: (name: string, callback: (event: any) => Effect.Effect<void, unknown>) =>
+          Effect.sync(() => {
+            hooks[`tool.${name}`] = callback
+          }),
+        transform: () => Effect.void,
+      },
+    }
+    await Effect.runPromise(Tools.install(ctx as never, open, () => store) as Effect.Effect<unknown>)
+    /** True when the model call would be sent; false when the hook holds it until its turn is interrupted. */
+    const request = async (sessionID: string, agent: string, kind = "primary", hook = "session.http.request") =>
+      Option.isSome(
+        await Effect.runPromise(
+          Effect.timeoutOption(
+            hooks[hook]!({
+              sessionID,
+              agent,
+              kind,
+              model: { id: "fake-1", providerID: "fake" },
+              request: new Request("https://model.test/v1", { method: "POST", body: "{}" }),
+              frame: "{}",
+            }) as Effect.Effect<void>,
+            "200 millis",
+          ),
+        ),
+      )
+    const allowed = (tool: string, input: unknown, sessionID: string) =>
+      Effect.runPromise(
+        hooks["tool.execute.before"]!({ tool, input, sessionID }).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        ),
+      )
+    return { request, allowed, interrupted }
+  }
+
+  const team = () =>
+    new Map<string, { parentID?: string; tokens: unknown }>([
+      ["session-lead", { tokens: none }],
+      ["session-reader", { parentID: "session-lead", tokens: none }],
+      ["session-writer", { parentID: "session-lead", tokens: none }],
+    ])
+
+  test("past the wrap-up point readers and critics are stopped; at the limit every session is, once; an answer frees the lead", async () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    const started = Evidence.protocol(store, call("session-lead"), plan("fast"))
+    const sessions = team()
+    for (const id of sessions.keys())
+      Receipt.model(store, call(id, started.run), new Date().toISOString(), model(id, "ok"))
+    const run = await host(store, sessions)
+    expect(await run.request("session-reader", "reader")).toBe(true)
+    // 1.8M of 2M input tokens: the wrap-up point.
+    sessions.set("session-reader", { parentID: "session-lead", tokens: tokens(100_000, 1_700_000) })
+    expect(await run.request("session-reader", "reader")).toBe(false)
+    expect(await run.request("session-writer", "writer")).toBe(true)
+    expect(await run.request("session-lead", "research")).toBe(true)
+    // A title or compaction call runs outside the session's turn: it is counted, never interrupted.
+    expect(await run.request("session-reader", "reader", "title")).toBe(true)
+    expect(run.interrupted).toEqual(["session-reader"])
+    // The limit: no model call of the run, the writer's and the lead's included, over HTTP or a WebSocket.
+    sessions.set("session-reader", { parentID: "session-lead", tokens: tokens(100_000, 1_900_000) })
+    expect(await run.request("session-writer", "writer", "primary", "session.experimental.ws.send")).toBe(false)
+    expect(await run.request("session-lead", "research")).toBe(false)
+    expect(run.interrupted).toEqual(["session-reader", "session-writer", "session-lead"])
+    expect(await run.allowed("subagent", { agent: "writer" }, "session-lead")).toBe(false)
+    // Each session is stopped once: a lead the researcher prompts again is theirs to continue.
+    expect(await run.request("session-lead", "research")).toBe(true)
+    expect(run.interrupted).toHaveLength(3)
+    // Once the run has an answer, its budget no longer binds the lead's chat.
+    Evidence.answer(
+      store,
+      call("session-writer", started.run),
+      { sentences: [{ text: "Nothing yet." }] },
+      { input: 100_000, cacheRead: 1_900_000, cacheWrite: 0, output: 0, sessions: 3, unread: 0 },
+    )
+    expect(await run.allowed("library_find", {}, "session-lead")).toBe(true)
+  })
+
+  test("minutes start the wrap-up but never interrupt", async () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    Evidence.protocol(store, call("session-lead"), plan("fast"))
+    const run = await host(store, team())
+    const minute = Date.parse(store.graph().ofKind("receipt").at(-1)!.revision.body.at.started)
+    setSystemTime(new Date(minute + 9 * 60_000))
+    try {
+      expect(await run.allowed("library_find", {}, "session-reader")).toBe(false)
+      expect(await run.request("session-reader", "reader")).toBe(true)
+    } finally {
+      setSystemTime()
+    }
+    expect(run.interrupted).toEqual([])
+  })
+
+  test("a project with no record gets none from the budget checks", async () => {
+    const dir = directory()
+    const sessions = team()
+    const run = await host(undefined, sessions, () => {
+      throw new Error("the record was created")
+    })
+    expect(await run.request("session-reader", "reader")).toBe(true)
+    expect(await run.allowed("subagent", { agent: "writer" }, "session-lead")).toBe(true)
+    expect(fs.existsSync(path.join(dir, ".research"))).toBe(false)
+  })
+
+  test("the lead cannot send the writer while a sub-question is neither answered nor disclosed", async () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    Evidence.protocol(store, call("session-lead"), plan("fast"))
+    const sessions = new Map<string, { parentID?: string; tokens: unknown }>([["session-lead", { tokens: none }]])
+    const run = await host(store, sessions)
+    expect(await run.allowed("subagent", { agent: "writer" }, "session-lead")).toBe(false)
+    expect(await run.allowed("subagent", { agent: "reader" }, "session-lead")).toBe(true)
+    // Past the wrap-up point what is left is disclosed as unfinished, so the writer may go.
+    sessions.set("session-lead", { tokens: tokens(1_900_000) })
+    expect(await run.allowed("subagent", { agent: "writer" }, "session-lead")).toBe(true)
+  })
+})
+
+describe("library_find's limit", () => {
+  test("a number or numeric string, rounded and capped at 50; anything else is refused", () => {
+    expect(Tools.findLimit(undefined)).toBe(20)
+    expect(Tools.findLimit(5)).toBe(5)
+    expect(Tools.findLimit("5")).toBe(5)
+    expect(Tools.findLimit(" 7.6 ")).toBe(8)
+    expect(Tools.findLimit(500)).toBe(50)
+    expect(Tools.findLimit("five")).toBeUndefined()
+    expect(Tools.findLimit(0)).toBeUndefined()
+    expect(Tools.findLimit("")).toBeUndefined()
   })
 })
 
@@ -234,7 +406,12 @@ describe("model-call capture", () => {
     })
     expect(bodies).toEqual(['{"n":1}', '{"n":2}', '{"n":3}'])
     expect(receipts.at(-1)!.body.outcome).toEqual({ status: "failed", error: "http-503" })
-    expect(Evidence.status(store.graph(), started.run).budget.modelCalls).toEqual({ used: 3, limit: 500, missing: 0 })
+    expect(Evidence.status(store.graph(), started.run).budget.modelCalls).toEqual({
+      used: 3,
+      limit: 500,
+      wrapUp: 450,
+      missing: 0,
+    })
     expect(store.verify().ok).toBe(true)
     await host.close()
   })
@@ -268,7 +445,12 @@ describe("model-call capture", () => {
     const calls = receipts.map((item) => (item.context === "none" ? "" : item.context.call))
     expect(calls).toHaveLength(3)
     expect(calls.map((id) => id.replace(/^model:[0-9a-f]+#/, ""))).toEqual(["1", "2", "3"])
-    expect(Evidence.status(store.graph(), started.run).budget.modelCalls).toEqual({ used: 3, limit: 60, missing: 0 })
+    expect(Evidence.status(store.graph(), started.run).budget.modelCalls).toEqual({
+      used: 3,
+      limit: 60,
+      wrapUp: 54,
+      missing: 0,
+    })
     await host.close()
   })
 
@@ -321,7 +503,12 @@ describe("model-call capture", () => {
       return { ...base, context: { ...base.context, call: `model:abcd#${n}` } }
     }
     for (const n of [1, 2, 5]) Receipt.model(store, numbered(n), new Date().toISOString(), model(`r${n}`, `a${n}`))
-    expect(Evidence.status(store.graph(), started.run).budget.modelCalls).toEqual({ used: 3, limit: 60, missing: 2 })
+    expect(Evidence.status(store.graph(), started.run).budget.modelCalls).toEqual({
+      used: 3,
+      limit: 60,
+      wrapUp: 54,
+      missing: 2,
+    })
   })
 
   test("keeps nothing for a session outside any run, and never creates a record", async () => {
@@ -349,6 +536,8 @@ describe("model-call capture", () => {
   })
 })
 
+const stopsModel = (budget: { exhausted?: boolean }) => budget.exhausted === true
+
 describe("input-token budget", () => {
   const usage = (input: number, cacheRead = 0, cacheWrite = 0): Evidence.RunUsage => ({
     input,
@@ -366,12 +555,13 @@ describe("input-token budget", () => {
     const at = new Date(Date.parse(store.graph().ofKind("receipt").at(-1)!.revision.body.at.started))
     // Without usage the token line is absent and the token limit is not checked.
     expect(Evidence.status(store.graph(), started.run, at).budget.inputTokens).toBeUndefined()
-    const under = Evidence.status(store.graph(), started.run, at, usage(100_000, 1_799_999, 100_000))
+    const under = Evidence.status(store.graph(), started.run, at, usage(100_000, 1_599_999, 100_000))
     expect(under.budget.inputTokens).toEqual({
-      used: 1_999_999,
+      used: 1_799_999,
       limit: 2_000_000,
+      wrapUp: 1_800_000,
       fresh: 100_000,
-      cacheRead: 1_799_999,
+      cacheRead: 1_599_999,
       cacheWrite: 100_000,
       output: 7,
       sessions: 1,
@@ -379,10 +569,12 @@ describe("input-token budget", () => {
     })
     expect(under.budget.over).toBe(false)
     expect(under.unfinished).toEqual([])
-    // One more cache read reaches the limit: a cached token is still an input token.
-    const over = Evidence.status(store.graph(), started.run, at, usage(100_000, 1_800_000, 100_000))
-    expect(over.budget).toMatchObject({ inputTokens: { used: 2_000_000 }, over: true })
+    // One more cache read reaches the wrap-up point: a cached token is still an input token.
+    const over = Evidence.status(store.graph(), started.run, at, usage(100_000, 1_600_000, 100_000))
+    expect(over.budget).toMatchObject({ inputTokens: { used: 1_800_000 }, over: true, exhausted: false })
     expect(over.unfinished.map((item) => item.subquestion)).toEqual(["unions"])
+    const spent = Evidence.status(store.graph(), started.run, at, usage(100_000, 1_800_000, 100_000))
+    expect(spent.budget).toMatchObject({ inputTokens: { used: 2_000_000 }, over: true, exhausted: true })
   })
 
   test("an answer after a token stop discloses what is unfinished, and keeps what the run spent", () => {
@@ -395,14 +587,18 @@ describe("input-token budget", () => {
       { sentences: [{ text: "The run stopped before it could answer." }] },
       usage(2_000_000),
     )
-    expect(answered.markdown).toContain("## Not finished: the run's budget was spent")
+    expect(answered.markdown).toContain("## Not finished: the run reached its budget")
     expect(answered.markdown).toContain("How much did union decline contribute?")
     const receipt = store.graph().latest(answered.receipt)!.revision
     if (receipt.kind !== "receipt") throw new Error("expected a receipt")
     const step = receipt.body.step
     if (step.kind !== "tool" || step.output === "none") throw new Error("expected a stored output")
     const output = JSON.parse(new TextDecoder().decode(store.readBlob(step.output.digest as never)))
-    expect(output.budget).toMatchObject({ inputTokens: { used: 2_000_000, limit: 2_000_000 }, over: true })
+    expect(output.budget).toMatchObject({
+      inputTokens: { used: 2_000_000, limit: 2_000_000 },
+      over: true,
+      exhausted: true,
+    })
   })
 
   /** A fake plugin context: sessions with usage, the tool hook and the tools it installs. */
@@ -477,6 +673,7 @@ describe("input-token budget", () => {
     expect(status.output.budget.inputTokens).toEqual({
       used: 1_900_000,
       limit: 2_000_000,
+      wrapUp: 1_800_000,
       fresh: 600_000,
       cacheRead: 1_200_000,
       cacheWrite: 100_000,
@@ -487,17 +684,23 @@ describe("input-token budget", () => {
     expect(status.content).toContain(
       "1900000 of 2000000 input tokens (fresh 600000, cache read 1200000, cache write 100000; output 70; 1 sessions could not be read)",
     )
-    expect(await run.allowed("library_find")).toBe(true)
+    // 1.9M is past the wrap-up point (1.8M): the run stops researching, though it has not reached its limit.
+    expect(stopsModel(status.output.budget)).toBe(false)
+    expect(await run.allowed("library_find")).toBe(false)
+    expect(await run.allowed("evidence_gap")).toBe(true)
+    expect(await run.allowed("library_standing")).toBe(true)
     // The reader's next call reads 100,000 more tokens from the cache: the run reaches its limit and stops.
     sessions.set("session-reader", { parentID: "session-lead", tokens: tokens(100_000, 900_000, 0, 20) })
     expect(await run.allowed("library_find")).toBe(false)
     expect(await run.allowed("library_read", {}, "session-reader")).toBe(false)
     expect(await run.allowed("subagent", { agent: "reader" })).toBe(false)
     expect(await run.allowed("subagent", { agent: "critic" })).toBe(false)
-    expect(await run.allowed("subagent", { agent: "writer" })).toBe(true)
+    // The reserve is spent too: no writer can be sent, since none of its model calls could be made.
+    expect(await run.allowed("subagent", { agent: "writer" })).toBe(false)
     expect(await run.allowed("research_status")).toBe(true)
     const stopped = (await run.execute("status", {})) as { output: any }
     expect(stopped.output.budget.over).toBe(true)
+    expect(stopsModel(stopped.output.budget)).toBe(true)
     expect(stopped.output.unfinished.map((item: { subquestion?: string }) => item.subquestion)).toEqual(["unions"])
   })
 

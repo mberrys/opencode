@@ -2,7 +2,7 @@ import { Effect, Option } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { accept, findings, researcher, terminal } from "./researcher"
-import { openWriter, print } from "./shared"
+import { openWriter, print, scopedReported } from "./shared"
 
 export default Runtime.handler(
   Commands.commands.research.commands.accept,
@@ -42,5 +42,5 @@ export default Runtime.handler(
     yield* print([
       `accepted ${accepted.finding.check} finding ${accepted.finding.key}: decision ${accepted.decision.objectId}`,
     ])
-  }, Effect.scoped),
+  }, scopedReported),
 )

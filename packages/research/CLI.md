@@ -12,24 +12,25 @@ The research record's command line. Every command but `run` works on the record 
 | `1`  | It could not: no record in the directory, an unknown id, a refused or failed call, or no research agent on the server. Nothing was written. |
 | `2`  | It ran, and the record failed a check: `verify` or `export` found problems, or `replay` could not confirm every step.                       |
 
-| Command                           | `0`                                                                                                               | `1`                                                                                                     | `2`                                                                           |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `verify`                          | The record verifies.                                                                                              | No record.                                                                                              | Problems, listed one per line before the count.                               |
-| `export <out>`                    | Bundle written and it verifies; each answer rendered into `answers/`.                                             | No record, or `<out>` is not new or empty.                                                              | Bundle written, but it carries problems that `node verify.mjs` reports too.   |
-| `replay [--run]`                  | Every step confirmed, Code Mode scripts run again from their call logs.                                           | No record.                                                                                              | A mismatch, an unverifiable step, or nothing to replay.                       |
-| `show <id>`                       | The newest revision, as JSON.                                                                                     | No record, or no object has the id.                                                                     | —                                                                             |
-| `add <target>`                    | Added, or declined at the prompt (`nothing was recorded`).                                                        | No record, or the file or URL could not be added.                                                       | —                                                                             |
-| `adopt <claim>`, `reject <claim>` | Ruled, or declined at the prompt (`nothing was recorded`).                                                        | No record, not a claim, or not at a terminal: a ruling counts only when confirmed there.                | —                                                                             |
-| `accept <verdict> [n]`            | Without `n`, the verdict's open findings, numbered. With `n` and `--reason`, accepted, or declined at the prompt. | No record, no such verdict or finding, no reason, or not at a terminal: an agent cannot accept.         | —                                                                             |
-| `run <question>`                  | The run finished, gaps and "no support" included.                                                                 | The server has no research agent (the `research` flag is off), the run failed, or it wrote no protocol. | The run ended without an answer: answered plus disclosed did not equal asked. |
+| Command                           | `0`                                                                                                               | `1`                                                                                                                                                                          | `2`                                                                           |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `verify`                          | The record verifies.                                                                                              | No record.                                                                                                                                                                   | Problems, listed one per line before the count.                               |
+| `export <out>`                    | Bundle written and it verifies; each answer rendered into `answers/`.                                             | No record, or `<out>` is not new or empty.                                                                                                                                   | Bundle written, but it carries problems that `node verify.mjs` reports too.   |
+| `replay [--run]`                  | Every step confirmed, Code Mode scripts run again from their call logs.                                           | No record.                                                                                                                                                                   | A mismatch, an unverifiable step, or nothing to replay.                       |
+| `show <id>`                       | The newest revision, as JSON.                                                                                     | No record, or no object has the id.                                                                                                                                          | —                                                                             |
+| `add <target>`                    | Added, or declined at the prompt (`nothing was recorded`).                                                        | No record, or the file or URL could not be added.                                                                                                                            | —                                                                             |
+| `adopt <claim>`, `reject <claim>` | Ruled, or declined at the prompt (`nothing was recorded`).                                                        | No record, not a claim, or not at a terminal: a ruling counts only when confirmed there.                                                                                     | —                                                                             |
+| `accept <verdict> [n]`            | Without `n`, the verdict's open findings, numbered. With `n` and `--reason`, accepted, or declined at the prompt. | No record, no such verdict or finding, no reason, or not at a terminal: an agent cannot accept.                                                                              | —                                                                             |
+| `run <question>`                  | The run finished, gaps and "no support" included.                                                                 | The server has no research agent after 30 s (the `research` flag is off), the user's config denies the subagent tool or `webfetch`, the run failed, or it wrote no protocol. | The run ended without an answer: answered plus disclosed did not equal asked. |
 
 `research_answer` also runs the integrity check (board #63) before it writes an answer: every number a sentence states
 must be in a quote or computation result of its claim (years in context, page and section labels are skipped); a
 sentence about the run's own method ("we searched X", "a systematic review", "we found N studies") must match the
-protocol and the run's receipts; and the critic (a model, not a rule) must have judged each sub-question's evidence
+protocol and the run's receipts; the critic (a model, not a rule) must have judged each sub-question's evidence
 enough as it now stands (`evidence_thin`, an `integrity` judgment of mode `thin-evidence`), unless a gap recorded after
 a "thin" judgment names the OpenAlex search or fetch that failed to find better (once the budget is spent, unjudged or
-thin evidence is disclosed instead).
+thin evidence is disclosed instead); and no sentence may cite a claim of tier `unsupported` (version 3): a sentence
+the sources do not support is written without a claim, and the answer marks it.
 A refused draft names its verdict (an artifact). `accept <verdict>` lists its open findings, and `accept <verdict> <n>
 --reason "..."` records the researcher's acceptance of one, confirmed at a terminal. An acceptance stands only while
 the finding rests on the same claim and evidence revisions. `replay` reruns each verdict at its recorded fence.
@@ -44,6 +45,34 @@ run without one did not account for what it was asked (#23).
 (`OPENCODE_FLAGS=research` or `experimental.research`; on by default in local and dev builds). With
 the flag off it prints `the server has no research agent; turn the research flag on with OPENCODE_FLAGS=research or
 experimental.research` and exits `1` without starting a session.
+
+`run` never waits on a permission prompt. It creates its session with the metadata `{ "unattended": true }`, which the
+subagents it sends inherit. In such a session:
+
+- Core denies any permission request that would ask (`Permission.Unattended`, settled as `[]`), even with the research
+  plugin missing. Configured denies and allows still apply first.
+- The research plugin keeps each denial in the record as a `research.denied` receipt (what was asked, by which agent).
+  `research_status` lists the run's denials, the answer has a section "Not done: nobody was present to approve these",
+  and `run` prints how many there were. A sub-question a denial leaves unanswered is recorded as a gap.
+- Web access goes only through the library tools' gate: `library_find`, `library_add`, `library_add_many` and
+  `library_standing` may fetch a URL the program worked out (OpenAlex, Crossref, a DOI's resolution, the PDF a landing
+  page links to, redirects), never a URL the model typed or any URL on its host, and never a loopback, link-local or
+  private address (not even when a config allows `webfetch`). A URL a model types asks, so it is denied and kept;
+  add the work by DOI instead. A page that needs JavaScript is not rendered, since a browser follows redirects without
+  asking the gate.
+- Agents are offered the research team's tools only (the `library_`, `evidence_` and `research_` tools, by name, `subagent`,
+  `message_parent`, `todowrite`, `skill`, `read`, `glob`, `grep`, Code Mode's `execute`). Shell, raw `webfetch` and
+  `websearch`, edits, MCP tools and `question` are not offered, and a call to one, from a Code Mode program too, is
+  refused and kept as a denial. A Code Mode program's own `fetch` is denied by the rule above.
+- Researcher acts stay at the terminal: `accept`, `adopt` and `reject` confirm at a TTY, no agent has a tool for them,
+  and nothing in an unattended run allows anything but the library gate.
+
+The mark is never cleared: core keeps it through any later metadata update, and a subagent created with metadata of
+its own still carries it.
+
+Before a fetch is allowed, its host name is resolved, and a name that resolves to a loopback, link-local or private
+address, or that does not resolve within 5 seconds, is denied. A server that answers with another address between that
+lookup and the fetch's own (DNS rebinding) is not caught.
 
 `export` also renders every answer in the record into `<out>/answers/<answer-id>.html` and `.md`, with no model: each
 sentence links to the claim it rests on, with the claim's tier, or shows `unsupported`; each cited claim's quotes and

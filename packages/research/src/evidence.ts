@@ -1,12 +1,13 @@
 export * as Evidence from "./evidence.js"
 
 import { Canonical, Fragment, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
-import { Compute, Receipt, Script, Tree, Workspace } from "@opencode/research-library"
+import { Compute, Receipt, Script, Standing, Tree, Workspace } from "@opencode/research-library"
 import { Replay, type Store } from "@opencode/research-store"
 import { Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
 import { AnswerRender } from "./answer-render.js"
 import { Critic } from "./critic.js"
+import { cutIn, facts } from "./facts.js"
 import { Integrity } from "./integrity.js"
 
 /** One tool call: who acts, in which context, and the call's idempotency key. */
@@ -418,7 +419,12 @@ export function gap(
 /**
  * One setting sets every budget, and it is written into the protocol so two runs can be compared. The deep setting is
  * the run the layer gates were sized for (board #21, #27): 8 sub-questions with 12 sources each, read in full text, in
- * up to 3 loop passes, inside 60 minutes, 500 model calls and 25 million input tokens.
+ * up to 3 loop passes, inside 60 minutes, 500 model calls and 60 million input tokens (Michael, 2026-12-06: every input
+ * token counts, cache reads included, and the 25M first set left a deep run 4 of its 8 sub-questions).
+ *
+ * `reserve` is the share of each limit kept for the wrap-up: once a run has used the rest of any limit, it stops
+ * researching (no searching, no readers, no critics; running readers and critics are stopped) and the lead and writer
+ * compose the answer from what the run holds. At the limit itself, every model call of the run is stopped.
  */
 export function budgets(effort: Effort) {
   if (effort === "fast")
@@ -430,6 +436,7 @@ export function budgets(effort: Effort) {
       minutes: 10,
       modelCalls: 60,
       inputTokens: 2_000_000,
+      reserve: RESERVE,
     }
   if (effort === "deep")
     return {
@@ -439,7 +446,8 @@ export function budgets(effort: Effort) {
       gapRounds: 3,
       minutes: 60,
       modelCalls: 500,
-      inputTokens: 25_000_000,
+      inputTokens: 60_000_000,
+      reserve: RESERVE,
     }
   return {
     subquestions: 4,
@@ -449,8 +457,12 @@ export function budgets(effort: Effort) {
     minutes: 30,
     modelCalls: 200,
     inputTokens: 10_000_000,
+    reserve: RESERVE,
   }
 }
+
+/** The share of each limit a run keeps for its wrap-up: the lead's last calls and one writer composing the answer. */
+export const RESERVE = 0.1
 
 /** Starts a run: the protocol is written under a new run id, which every later call in the run carries. */
 export function protocol(
@@ -742,12 +754,17 @@ function spent(
   )
   const minutes = opened === undefined ? 0 : Math.floor((now.getTime() - Math.min(...first)) / 60_000)
   const limit = { minutes: number("minutes"), modelCalls: number("modelCalls"), inputTokens: number("inputTokens") }
+  // A protocol written before the reserve existed keeps none: its run stopped researching at the limit, as it did then.
+  const reserve = Math.min(Math.max(number("reserve") ?? 0, 0), 0.5)
+  const wrapUp = (value: number | undefined) => (value === undefined ? undefined : Math.floor(value * (1 - reserve)))
+  const at = (value: number | undefined) => (value === undefined ? {} : { wrapUp: wrapUp(value)! })
   const tokens =
     usage === undefined
       ? undefined
       : {
           used: inputOf(usage),
           ...(limit.inputTokens === undefined ? {} : { limit: limit.inputTokens }),
+          ...at(limit.inputTokens),
           fresh: usage.input,
           cacheRead: usage.cacheRead,
           cacheWrite: usage.cacheWrite,
@@ -756,17 +773,27 @@ function spent(
           unread: usage.unread,
         }
   return {
-    minutes: { used: minutes, ...(limit.minutes === undefined ? {} : { limit: limit.minutes }) },
+    minutes: { used: minutes, ...(limit.minutes === undefined ? {} : { limit: limit.minutes }), ...at(limit.minutes) },
     modelCalls: {
       used: models.length,
       ...(limit.modelCalls === undefined ? {} : { limit: limit.modelCalls }),
+      ...at(limit.modelCalls),
       missing: holes(models),
     },
     ...(tokens === undefined ? {} : { inputTokens: tokens }),
+    // Past the wrap-up point of any limit: the run stops researching and discloses what is left.
     over:
-      (limit.minutes !== undefined && minutes >= limit.minutes) ||
-      (limit.modelCalls !== undefined && models.length >= limit.modelCalls) ||
-      (tokens?.limit !== undefined && tokens.used >= tokens.limit),
+      (limit.minutes !== undefined && minutes >= wrapUp(limit.minutes)!) ||
+      (limit.modelCalls !== undefined && models.length >= wrapUp(limit.modelCalls)!) ||
+      (limit.inputTokens !== undefined && tokens !== undefined && tokens.used >= wrapUp(limit.inputTokens)!),
+    // At the limit of model calls or input tokens: no model call of the run may be made, the wrap-up's included.
+    // Minutes are not a stop: they keep counting after a run, and a lead's later chat must not be cut off by them.
+    // A protocol with no reserve leaves nothing for the wrap-up, so its run is never stopped outright: it stops
+    // researching at the limit, as it did before the reserve existed, and the writer may still compose.
+    exhausted:
+      reserve > 0 &&
+      ((limit.modelCalls !== undefined && models.length >= limit.modelCalls) ||
+        (tokens?.limit !== undefined && tokens.used >= tokens.limit)),
   }
 }
 
@@ -899,20 +926,7 @@ export function replay(store: Store.Reader, run: string | undefined) {
   })
 }
 
-/**
- * The facts a tier needs that the record cannot state about itself, from the store and the session's own cuts. A
- * computation counts only when its script runs again here to the recorded result.
- */
-export function facts(store: Store.Reader, graph: Graph.Graph): Tier.Facts {
-  return {
-    verified: (fragment) => verifies(store, graph.get(fragment, "fragment")),
-    shown: (evidence, fragment) => {
-      const link = graph.get(evidence)
-      return cutIn(graph, link.context === "none" ? "none" : link.context.session, fragment, graph.entry(evidence).seq)
-    },
-    replayed: (run) => Replay.receipt(store, run, { script: Compute.replay }).status === "match",
-  }
-}
+export { facts }
 
 export interface Sentence {
   readonly text: string
@@ -1163,6 +1177,36 @@ export function view(
       citedBy: [index + 1],
     })
   }
+  // Notices on the sources each claim quotes (#59), read at the head: shown beside the claim, its tier untouched. One the
+  // answer's integrity check did not see is marked as learned since.
+  const standings = new Map<string, Standing.Read>()
+  const standingOf = (source: string) =>
+    standings.get(source) ?? standings.set(source, Standing.read(store, graph, source)).get(source)!
+  const checked = input.integrity?.verdict.standing
+  const shown = (status: Standing.Status) => Standing.BLOCKING.includes(status) || Standing.DISCLOSED.includes(status)
+  for (const [index, item] of input.claims.entries()) {
+    if (item === undefined) continue
+    const number = order.get(Ref.key(ResearchRecord.refOf(item)))!
+    const claim = built.get(number)!
+    if (claim.citedBy[0] !== index + 1) continue
+    const notices = Integrity.sourcesOf(graph, ResearchRecord.refOf(item), graph.lastSeq).flatMap((source) => {
+      const reference = numbers.get(source.objectId)
+      const standing = standingOf(source.objectId)
+      if (reference === undefined || !shown(standing.status)) return []
+      const recorded = checked?.find((entry) => entry.source === source.objectId)
+      const since =
+        input.integrity !== undefined && (recorded?.status !== standing.status || recorded.key !== standing.key)
+      return [
+        {
+          source: reference,
+          status: standing.status,
+          detail: Standing.describe(standing),
+          ...(since ? { since: true } : {}),
+        },
+      ]
+    })
+    if (notices.length > 0) built.set(number, { ...claim, notices: notices.toSorted((a, b) => a.source - b.source) })
+  }
   const claims = [...built.values()].toSorted((a, b) => a.number - b.number)
   const sentences = input.sentences.map((sentence, index): AnswerRender.Sentence => {
     const item = input.claims[index]
@@ -1184,13 +1228,17 @@ export function view(
       ).map((figure) => figure.written),
     }
   })
-  const references = [...numbers].map(([objectId, number]) => ({
-    number,
-    citation: citationOf(
-      graph,
-      ResearchRecord.refOf(graph.latest(objectId)!.revision as ResearchRecord.Revision<"source">),
-    ),
-  }))
+  const references = [...numbers].map(([objectId, number]) => {
+    const standing = standingOf(objectId).status
+    return {
+      number,
+      citation: citationOf(
+        graph,
+        ResearchRecord.refOf(graph.latest(objectId)!.revision as ResearchRecord.Revision<"source">),
+      ),
+      ...(shown(standing) ? { standing } : {}),
+    }
+  })
   const owed = status(graph, input.run, new Date(), input.usage, input.spent)
   const subquestions = new Map(
     (protocolOf(graph, input.run)?.body.subquestions ?? []).map((item) => [item.id, item.text]),
@@ -1216,6 +1264,9 @@ export function view(
     ),
     open: owed.open.map((item) => ({ detail: item.detail, close: item.close })),
     unfinished: owed.unfinished.map((item) => ({ detail: item.detail })),
+    denied: denials(store, input.run).map((item) => ({
+      detail: `${item.agent}: ${item.action}${item.resources.length === 0 ? "" : ` ${item.resources.join(", ")}`}`,
+    })),
     ...(input.integrity === undefined ? {} : { integrity: integrityView(input.integrity) }),
   }
 }
@@ -1238,6 +1289,9 @@ function integrityView(input: {
     disclosed: input.verdict.disclosed.map((item) => ({ detail: item.detail })),
     // A verdict recorded before judgments were listed has none.
     judged: (input.verdict.judged ?? []).map((item) => ({ detail: item.detail })),
+    ...(input.verdict.standing === undefined
+      ? {}
+      : { unchecked: input.verdict.standing.filter((item) => item.status === "unchecked").length }),
   }
 }
 
@@ -1300,7 +1354,7 @@ function head<K extends ResearchRecord.Kind>(graph: Graph.Graph, objectId: strin
   return found.revision as ResearchRecord.Revision<K>
 }
 
-/** The ids of the run's claims, in the order they were written. */
+/** The ids of the run's claims, in the order of each claim's newest revision. */
 export function claimsOf(graph: Graph.Graph, run: string) {
   return graph
     .inRun(run)
@@ -1315,21 +1369,6 @@ export function protocolOf(graph: Graph.Graph, run: string) {
     .filter((entry) => graph.isHead(entry))
     .map((entry) => entry.revision)
     .findLast((revision): revision is ResearchRecord.Revision<"protocol"> => revision.kind === "protocol")
-}
-
-/** True when the session cut this fragment itself with `evidence.quote`, at or before `asOfSeq`. */
-function cutIn(graph: Graph.Graph, session: string, fragment: Ref.Exact, asOfSeq = graph.lastSeq) {
-  return graph
-    .writers(fragment)
-    .some(
-      (entry) =>
-        entry.seq <= asOfSeq &&
-        entry.revision.kind === "receipt" &&
-        entry.revision.context !== "none" &&
-        entry.revision.context.session === session &&
-        entry.revision.body.step.kind === "tool" &&
-        entry.revision.body.step.tool === "evidence.quote",
-    )
 }
 
 /** The numbers a quote states, such as 35 in "35%" and 1234.5 in "1,234.5". */
@@ -1393,16 +1432,50 @@ function citationOf(graph: Graph.Graph, source: Ref.Exact) {
   return `${first ?? "Anonymous"} (${year ?? "n.d."}). ${title}.`
 }
 
-/** True when the quote equals its stored bytes. A missing or damaged text is a quote that does not verify. */
-function verifies(store: Store.Reader, fragment: ResearchRecord.Revision<"fragment">) {
-  try {
-    Fragment.verify({
-      representationDigest: fragment.body.representationDigest as Canonical.Digest,
-      selector: fragment.body.selector,
-      bytes: store.readBlob(fragment.body.representationDigest as Canonical.Digest),
-    })
-    return true
-  } catch {
-    return false
-  }
+/** The receipt that keeps a request an unattended run denied because nobody was present to approve it (unattended.ts). */
+export const DENIED = "research.denied"
+
+const DenialSchema = Schema.Struct({
+  action: Schema.String,
+  resources: Schema.Array(Schema.String),
+  agent: Schema.String,
+  reason: Schema.String,
+})
+export interface Denial extends Schema.Schema.Type<typeof DenialSchema> {}
+const decodeDenial = Schema.decodeUnknownOption(Schema.fromJsonString(DenialSchema))
+
+/** The denials kept in a run, and in its lead's session before the protocol started it, oldest first. */
+export function denials(store: Store.Reader, run: string): (Denial & { readonly receipt: string })[] {
+  if (run === "none") return []
+  const graph = store.graph()
+  const lead = sessionsOf(graph, run).lead
+  const entries = [
+    ...(lead === undefined
+      ? []
+      : graph
+          .inSession(lead)
+          .filter((entry) => entry.revision.context !== "none" && entry.revision.context.run === "none")),
+    ...graph.inRun(run),
+  ]
+  return entries.flatMap((entry) => {
+    const revision = entry.revision
+    if (revision.kind !== "receipt" || revision.body.step.kind !== "tool" || revision.body.step.tool !== DENIED)
+      return []
+    const step = revision.body.step
+    const input = Option.flatMap(
+      Option.liftThrowable(() => new TextDecoder().decode(store.readBlob(step.input.digest as Canonical.Digest)))(),
+      decodeDenial,
+    )
+    return [
+      {
+        ...Option.getOrElse(input, () => ({
+          action: "unknown",
+          resources: [],
+          agent: "unknown",
+          reason: "unreadable",
+        })),
+        receipt: revision.objectId,
+      },
+    ]
+  })
 }

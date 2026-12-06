@@ -163,6 +163,26 @@ describe("SessionCompaction per-agent buffer", () => {
       expect(yield* due(as(input(60_000), reader))).toBe(true)
     }),
   )
+
+  it.live("an agent's `at` compacts at that many tokens whatever the window, and never later than the buffer", () =>
+    Effect.gen(function* () {
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ agents: { reader: { at: 30_000 } } }))
+      const reader = Agent.ID.make("reader")
+      const as = (input: typeof nearInput, agent: Agent.ID) => ({
+        ...input.context,
+        agent: { id: agent, info: Agent.Info.default(agent) },
+      })
+      const due = (context: ReturnType<typeof as>) =>
+        compaction.compact({ reason: "auto", context }).pipe(Effect.map((outcome) => outcome.status !== "skipped"))
+      expect(yield* due(as(input(25_000), reader))).toBe(false)
+      expect(yield* due(as(input(35_000), reader))).toBe(true)
+      expect(yield* due(as(input(35_000), Agent.defaultID))).toBe(false)
+      // Above the window's own ceiling `at` changes nothing: the lower of the two wins.
+      yield* compaction.transform((editor) => editor.configure({ agents: { reader: { at: 1_000_000 } } }))
+      expect(yield* due(as(input(60_000), reader))).toBe(false)
+    }),
+  )
 })
 
 const session = Session.Info.make({
