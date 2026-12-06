@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { Add, Find } from "@opencode/research-library"
+import { Add, Find, Receipt, Standing } from "@opencode/research-library"
 import { Polite } from "../../research-library/src/polite.js"
 import { Canonical, ResearchRecord } from "@opencode/research-record"
 import { Store } from "@opencode/research-store"
@@ -183,6 +183,7 @@ describe("the integrity check before an answer", () => {
       ["invented-number", "pass"],
       ["method", "pass"],
       ["thin-evidence", "pass"],
+      ["source-standing", "pass"],
     ])
     expect(written.markdown).toContain("## Integrity checks")
     expect(AnswerRender.markdown(view)).toBe(written.markdown)
@@ -355,7 +356,7 @@ describe("the integrity check before an answer", () => {
     const latest = Integrity.latest(lib.store, lib.store.graph(), lib.started.run)!
     const finding = latest.checks.find((item) => item.check === "invented-number")!.findings[0]
     expect(finding.rests.map((ref) => ref.objectId)).toContain(lib.claimed.claim)
-    expect(latest.checks.map((item) => item.status)).toEqual(["fail", "pass", "pass"])
+    expect(latest.checks.map((item) => item.status)).toEqual(["fail", "pass", "pass", "pass"])
     expect(Canonical.isDigest(finding.restsDigest)).toBe(true)
   })
 })
@@ -446,5 +447,185 @@ describe("seeded drafts (#63 done-when, deterministic checks only)", () => {
     )
     expect(flagged).toEqual([])
     expect(caught.length).toBe(SEEDED.length)
+  })
+})
+
+describe("sources with a notice (#59)", () => {
+  const DOI = "10.1093/sf/soaa001"
+  const RETRACTION = {
+    DOI: "10.1093/sf/retraction1",
+    type: "retraction",
+    source: "retraction-watch",
+    "record-id": 20946,
+    updated: { "date-parts": [[2021, 3, 2]] },
+  }
+  const CORRECTION = {
+    DOI: "10.1093/sf/erratum1",
+    type: "erratum",
+    source: "publisher",
+    updated: { "date-parts": [[2019]] },
+  }
+
+  /**
+   * Gives the run's source a confirmed DOI and records what Crossref (and OpenAlex) answered about its standing, as
+   * library.add or library_standing would: the services' answers are local fixtures.
+   */
+  function answered(lib: Awaited<ReturnType<typeof run>>, notices: unknown[], openalex?: boolean) {
+    const graph = lib.store.graph()
+    const id = Find.outline(lib.store, lib.short).source.objectId
+    const head = graph.latest(id)!.revision as ResearchRecord.Revision<"source">
+    const confirmed = head.body.identifiers.some((each) => each.scheme === "doi")
+    const source = confirmed
+      ? head
+      : (ResearchRecord.create({
+          projectId: lib.store.projectId,
+          kind: "source",
+          schema: "source@1",
+          objectId: head.objectId,
+          parent: ResearchRecord.refOf(head),
+          author: head.author,
+          context: head.context,
+          body: { ...head.body, identifiers: [{ scheme: "doi", value: DOI }, ...head.body.identifiers] },
+        }) as ResearchRecord.Revision<"source">)
+    const bytes = (value: unknown) => ({ bytes: new TextEncoder().encode(JSON.stringify(value)) })
+    const made = Standing.revisions(lib.store, call(), source, {
+      doi: DOI,
+      crossref: bytes({ message: { ...WORK, "updated-by": notices } }),
+      openalex:
+        openalex === undefined ? { found: false } : bytes({ doi: `https://doi.org/${DOI}`, is_retracted: openalex }),
+    })
+    Receipt.commit(
+      lib.store,
+      call(),
+      Receipt.now(call()),
+      {
+        tool: Standing.TOOL,
+        version: Standing.VERSION,
+        replay: "stored",
+        input: { sources: [id] },
+        output: {},
+        schema: { input: "library-standing-input@1", output: "library-standing-output@1" },
+      },
+      [...(confirmed ? [] : [source]), ...made.revisions],
+    )
+    return id
+  }
+
+  const DRAFT = "Union density fell from 35% to 11% between 1979 and 2019."
+
+  test("a claim citing a retracted source is refused until the researcher accepts it, and is shown beside the claim", async () => {
+    const lib = await run()
+    const source = answered(lib, [RETRACTION])
+    const draft = refused(() => lib.compose([{ text: DRAFT, claim: lib.claimed.claim }]))
+    expect(draft.message).toContain(
+      `source-standing, sentence 1: claim ${lib.claimed.claim} cites source ${source} (${DOI}), which is retracted (notice 10.1093/sf/retraction1, 2021-03-02, Crossref, from Retraction Watch)`,
+    )
+    const status = Integrity.standing(lib.store, lib.store.graph(), lib.started.run)
+    expect(status.flagged).toEqual([
+      expect.objectContaining({ source, status: "retracted", claims: [lib.claimed.claim] }),
+    ])
+    const finding = Integrity.latest(lib.store, lib.store.graph(), lib.started.run)!.checks.find(
+      (item) => item.check === "source-standing",
+    )!.findings[0]!
+    // It rests on the claim alone: the standing answers are among the verdict's inputs, not what an acceptance binds.
+    expect(finding.rests.map((ref) => ref.objectId)).toEqual([lib.claimed.claim])
+    accept(lib.store, draft.verdict, finding.key, "tty", "The sentence reports the retracted figure as history.")
+    const written = lib.compose([{ text: DRAFT, claim: lib.claimed.claim }])
+    const view = Answer.read(lib.store, written.answer)
+    expect(view.integrity?.checks.find((item) => item.check === "source-standing")?.status).toBe("accepted")
+    expect(view.claims[0]?.notices).toEqual([
+      { source: 1, status: "retracted", detail: expect.stringContaining("retracted (notice 10.1093/sf/retraction1") },
+    ])
+    // The tier is untouched: the notice is shown, never folded into it silently.
+    expect(view.claims[0]?.tier).toBe("quoted")
+    expect(view.references[0]?.standing).toBe("retracted")
+    const markdown = AnswerRender.markdown(view)
+    expect(markdown).toContain("**Retracted.** Source [1] is retracted")
+    expect(markdown).toContain("**[Retracted]**")
+    expect(AnswerRender.html(view)).toContain('<strong class="standing standing-retracted">[Retracted]</strong>')
+    // The verdict names the stored answers it read.
+    const verdict = lib.store.graph().latest(written.answer)!.revision as ResearchRecord.Revision<"artifact">
+    const checked = verdict.body.inputs
+      .map((ref) => lib.store.graph().get(ref))
+      .find((item) => item.kind === "artifact" && item.body.transformation === Integrity.TRANSFORMATION)!
+    const read = Standing.read(lib.store, lib.store.graph(), source).read
+    expect(
+      read.every((ref) =>
+        (checked as ResearchRecord.Revision<"artifact">).body.inputs.some(
+          (input) => input.revisionId === ref.revisionId,
+        ),
+      ),
+    ).toBe(true)
+  })
+
+  test("a re-check with the same notices keeps the acceptance; a new notice reopens it", async () => {
+    const lib = await run()
+    answered(lib, [RETRACTION])
+    const draft = refused(() => lib.compose([{ text: DRAFT, claim: lib.claimed.claim }]))
+    const key = Integrity.latest(lib.store, lib.store.graph(), lib.started.run)!.checks.find(
+      (item) => item.check === "source-standing",
+    )!.findings[0]!.key
+    accept(lib.store, draft.verdict, key)
+    // The publisher reports the same retraction too: still one notice.
+    answered(lib, [RETRACTION, { ...RETRACTION, source: "publisher", "record-id": undefined }])
+    lib.compose([{ text: DRAFT, claim: lib.claimed.claim }])
+    answered(lib, [RETRACTION, CORRECTION])
+    refused(() => lib.compose([{ text: DRAFT, claim: lib.claimed.claim }]))
+  })
+
+  test("OpenAlex alone flagging it holds the claim, and says the flag is OpenAlex's only", async () => {
+    const lib = await run()
+    answered(lib, [], true)
+    const draft = refused(() => lib.compose([{ text: DRAFT, claim: lib.claimed.claim }]))
+    expect(draft.message).toContain("flagged as retracted by OpenAlex only, with no retraction notice in Crossref")
+  })
+
+  test("a corrected source is disclosed, not refused", async () => {
+    const lib = await run()
+    answered(lib, [CORRECTION], false)
+    const written = lib.compose([{ text: DRAFT, claim: lib.claimed.claim }])
+    const view = Answer.read(lib.store, written.answer)
+    expect(view.integrity?.disclosed.map((item) => item.detail)).toEqual([
+      expect.stringContaining("which is corrected (notice 10.1093/sf/erratum1, 2019, Crossref, from publisher)"),
+    ])
+    expect(view.claims[0]?.notices?.[0]?.status).toBe("corrected")
+  })
+
+  test("a source never looked up passes, and the answer says how many were not", async () => {
+    const lib = await run()
+    const written = lib.compose([{ text: DRAFT, claim: lib.claimed.claim }])
+    const view = Answer.read(lib.store, written.answer)
+    expect(view.integrity?.unchecked).toBe(1)
+    expect(written.markdown).toContain("1 cited source was never looked up for retractions or corrections")
+    expect(Integrity.standing(lib.store, lib.store.graph(), lib.started.run).unchecked).toHaveLength(1)
+  })
+
+  test("a notice recorded after the answer was checked is marked as learned since", async () => {
+    const lib = await run()
+    const written = lib.compose([{ text: DRAFT, claim: lib.claimed.claim }])
+    answered(lib, [RETRACTION])
+    const view = Answer.read(lib.store, written.answer)
+    expect(view.claims[0]?.notices?.[0]).toMatchObject({ status: "retracted", since: true })
+    expect(AnswerRender.markdown(view)).toContain("The record learned of this after the answer was checked.")
+  })
+
+  test("a version 1 receipt still replays as version 1, with three checks", async () => {
+    const lib = await run()
+    answered(lib, [RETRACTION])
+    const graph = lib.store.graph()
+    const input: Integrity.Input = {
+      run: lib.started.run,
+      asOfSeq: graph.lastSeq,
+      sentences: [{ text: DRAFT, claim: ResearchRecord.refOf(graph.latest(lib.claimed.claim)!.revision) }],
+      budgetOver: false,
+    }
+    const v1 = Integrity.check(lib.store, graph, input, "1")
+    expect(v1.checks.map((item) => item.check)).toEqual(["invented-number", "method", "thin-evidence"])
+    expect(v1.standing).toBeUndefined()
+    const bytes = new TextEncoder().encode(Canonical.json(input))
+    expect(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "1", bytes)!)).toBe(Canonical.json(v1))
+    const v2 = JSON.parse(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "2", bytes)!))
+    expect(v2.checks.at(-1)).toMatchObject({ check: "source-standing", status: "fail" })
+    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "3", bytes)).toBeUndefined()
   })
 })

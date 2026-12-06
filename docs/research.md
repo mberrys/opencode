@@ -37,12 +37,21 @@ disagree on, or do not support is answered by a claim that says so. Answered plu
 `research_answer` refuses until every sub-question has a claim that cites evidence, a gap, or (once the budget is
 spent) a place among the unfinished, and `opencode research run` exits 2 when its run ended without an answer.
 It then runs the integrity check, with no model: a number no quote or computation result states, a method the record
-does not show ("we searched PubMed", "a systematic review"), or a sub-question resting only on abstracts or secondary
-citations refuses the draft. The writer fixes it, or the researcher accepts the finding with a reason at a terminal
+does not show ("we searched PubMed", "a systematic review"), a sub-question resting only on abstracts or secondary
+citations, or a claim citing a source that was retracted or drew an expression of concern (#59, below) refuses the
+draft. The writer fixes it, or the researcher accepts the finding with a reason at a terminal
 (`opencode research accept`); an agent cannot. Each verdict is recorded as an artifact that replay reruns, and the
 answer lists the checks it passed. Only
 the lead starts a run: `research_protocol` has its own permission, which the reader, critic and writer are not given,
 and it refuses a session that works in its parent's run.
+
+Whether a source was retracted, corrected, or drew an expression of concern is looked up, without a model, when
+`library_add` confirms its DOI, and again on demand with `library_standing`: Crossref's update metadata (`updated-by`,
+which carries Retraction Watch's data) and OpenAlex's `is_retracted`. Each service's answer is stored as it arrived, as
+a program artifact over the source, and the standing is read from the newest answer of each service at the record
+position asked about, so a lookup that later fails never hides a notice. `research_status` lists the cited sources with
+a notice and those never looked up; the answer shows each notice beside the claims that cite the source and marks it in
+the references. The claim's tier is not changed: a retraction is a finding the researcher accepts or the writer fixes.
 
 Every Code Mode program a run's agents execute is kept as a script receipt: its code, each tool call it made in start
 order with its input and what came back, and its result. `opencode research replay` runs it again in Code Mode's

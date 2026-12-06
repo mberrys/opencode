@@ -1,7 +1,7 @@
 export * as Evidence from "./evidence.js"
 
 import { Canonical, Fragment, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
-import { Compute, Receipt, Script, Skill, Tree, Workspace } from "@opencode/research-library"
+import { Compute, Receipt, Script, Skill, Standing, Tree, Workspace } from "@opencode/research-library"
 import { Replay, type Store } from "@opencode/research-store"
 import { Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
@@ -1049,6 +1049,35 @@ export function view(
       citedBy: [index + 1],
     })
   }
+  // Notices on the sources each claim quotes (#59), read at the head: shown beside the claim, its tier untouched. One the
+  // answer's integrity check did not see is marked as learned since.
+  const standings = new Map<string, Standing.Read>()
+  const standingOf = (source: string) =>
+    standings.get(source) ?? standings.set(source, Standing.read(store, graph, source)).get(source)!
+  const checked = input.integrity?.verdict.standing
+  const shown = (status: Standing.Status) => Standing.BLOCKING.includes(status) || Standing.DISCLOSED.includes(status)
+  for (const [index, item] of input.claims.entries()) {
+    if (item === undefined) continue
+    const number = order.get(Ref.key(ResearchRecord.refOf(item)))!
+    const claim = built.get(number)!
+    if (claim.citedBy[0] !== index + 1) continue
+    const notices = Integrity.sourcesOf(graph, ResearchRecord.refOf(item), graph.lastSeq).flatMap((source) => {
+      const reference = numbers.get(source.objectId)
+      const standing = standingOf(source.objectId)
+      if (reference === undefined || !shown(standing.status)) return []
+      const recorded = checked?.find((entry) => entry.source === source.objectId)
+      const since = input.integrity !== undefined && recorded?.status !== standing.status
+      return [
+        {
+          source: reference,
+          status: standing.status,
+          detail: Standing.describe(standing),
+          ...(since ? { since: true } : {}),
+        },
+      ]
+    })
+    if (notices.length > 0) built.set(number, { ...claim, notices: notices.toSorted((a, b) => a.source - b.source) })
+  }
   const claims = [...built.values()].toSorted((a, b) => a.number - b.number)
   const sentences = input.sentences.map((sentence, index): AnswerRender.Sentence => {
     const item = input.claims[index]
@@ -1070,13 +1099,17 @@ export function view(
       ).map((figure) => figure.written),
     }
   })
-  const references = [...numbers].map(([objectId, number]) => ({
-    number,
-    citation: citationOf(
-      graph,
-      ResearchRecord.refOf(graph.latest(objectId)!.revision as ResearchRecord.Revision<"source">),
-    ),
-  }))
+  const references = [...numbers].map(([objectId, number]) => {
+    const standing = standingOf(objectId).status
+    return {
+      number,
+      citation: citationOf(
+        graph,
+        ResearchRecord.refOf(graph.latest(objectId)!.revision as ResearchRecord.Revision<"source">),
+      ),
+      ...(shown(standing) ? { standing } : {}),
+    }
+  })
   const owed = status(graph, input.run, new Date(), input.usage, input.spent)
   const subquestions = new Map(
     (protocolOf(graph, input.run)?.body.subquestions ?? []).map((item) => [item.id, item.text]),
@@ -1122,6 +1155,9 @@ function integrityView(input: {
       })),
     })),
     disclosed: input.verdict.disclosed.map((item) => ({ detail: item.detail })),
+    ...(input.verdict.standing === undefined
+      ? {}
+      : { unchecked: input.verdict.standing.filter((item) => item.status === "unchecked").length }),
   }
 }
 

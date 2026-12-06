@@ -1,7 +1,7 @@
 export * as Tools from "./tools.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Add, Fetch, Find, Receipt, Script } from "@opencode/research-library"
+import { Add, Fetch, Find, Receipt, Script, Standing } from "@opencode/research-library"
 import { Ref } from "@opencode/research-record"
 import type { Store } from "@opencode/research-store"
 import type { Session } from "@opencode/schema/session"
@@ -335,7 +335,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
           return {
             output: added,
             content: [
-              `${added.status}: source ${added.source.objectId}${added.doi?.needsReview === true ? " (needs review: its DOI was not confirmed)" : ""}`,
+              `${added.status}: source ${added.source.objectId}${added.doi?.needsReview === true ? " (needs review: its DOI was not confirmed)" : ""}${added.standing?.needsReview === true ? ` (${added.standing.detail})` : ""}`,
               added.representation === undefined ? "no text extracted" : "text extracted",
               ...added.notes,
             ].join("\n"),
@@ -378,10 +378,48 @@ export const install = Effect.fn("ResearchTools.install")(function* (
             content: works
               .map((work, index) =>
                 work.ok
-                  ? `${index + 1}. ${work.status}: source ${work.source.objectId}${work.doi?.needsReview === true ? " (needs review: its DOI was not confirmed)" : ""}${work.notes.length === 0 ? "" : ` (${work.notes.at(-1)})`}`
+                  ? `${index + 1}. ${work.status}: source ${work.source.objectId}${work.doi?.needsReview === true ? " (needs review: its DOI was not confirmed)" : ""}${work.standing?.needsReview === true ? ` (${work.standing.detail})` : ""}${work.notes.length === 0 ? "" : ` (${work.notes.at(-1)})`}`
                   : `${index + 1}. failed: ${work.error}`,
               )
               .join("\n"),
+          }
+        }),
+    })
+
+    editor.add({
+      name: "standing",
+      description:
+        "Look up again whether works were retracted, corrected, or drew an expression of concern, in Crossref (Retraction Watch's data among it) and OpenAlex. library_add looks it up once; call this before an answer leans on an older source, or when research_status lists cited sources never looked up. Without a source, every source with a confirmed DOI is looked up. A claim citing a retracted source is held by the answer's integrity check until it is fixed or the researcher accepts it.",
+      options: { namespace: "library", permission: "library" },
+      input: Schema.Struct({
+        sources: Schema.optional(
+          Schema.Array(Schema.String).annotate({
+            description: "Short addresses, such as ab12. All sources when left out.",
+          }),
+        ),
+      }),
+      output: StandingOutput,
+      execute: (input, tool) =>
+        Effect.gen(function* () {
+          const call = yield* callOf(tool)
+          const asked = yield* allow(tool)
+          const ids = yield* Effect.try({
+            try: () => input.sources?.map((source) => Find.outline(store(), source).source.objectId),
+            catch: failure,
+          })
+          const result = yield* Effect.tryPromise({
+            try: () => Standing.refresh(store(), ids, { ...call, allow: (url) => asked(url).catch(() => false) }),
+            catch: failure,
+          })
+          return {
+            output: { sources: result.sources, receipt: result.receipt.objectId },
+            content: [
+              ...result.sources.map(
+                (item) =>
+                  `- source ${item.source}${item.doi === undefined ? "" : ` (${item.doi})`}: ${item.detail}${item.notes.length === 0 ? "" : ` (${item.notes.join("; ")})`}`,
+              ),
+              `receipt ${result.receipt.objectId}`,
+            ].join("\n"),
           }
         }),
     })
@@ -736,6 +774,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
               return {
                 ...Evidence.status(graph, call.context.run, new Date(), usage),
                 ...(integrity === undefined ? {} : { integrity }),
+                standing: Integrity.standing(store(), graph, call.context.run),
               }
             }),
           ),
@@ -756,6 +795,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
                           ...result.unfinished.map((item) => `- ${item.detail}`),
                         ]),
                     ...integrityLines(result.integrity),
+                    ...standingLines(result.standing),
                     budgetLine(result.budget),
                   ]
                     .filter((line) => line !== "")
@@ -826,9 +866,32 @@ const AddOutput = Schema.Struct({
       artifact: Ref.Exact,
     }),
   ),
+  standing: Schema.optional(
+    Schema.Struct({
+      doi: Schema.String,
+      status: Schema.String,
+      needsReview: Schema.Boolean,
+      detail: Schema.String,
+      artifacts: Schema.Array(Ref.Exact),
+    }),
+  ),
   receipt: Ref.Exact,
   seq: Schema.Number,
   notes: Schema.Array(Schema.String),
+})
+
+const StandingOutput = Schema.Struct({
+  sources: Schema.Array(
+    Schema.Struct({
+      source: Schema.String,
+      doi: Schema.optional(Schema.String),
+      asked: Schema.Boolean,
+      status: Schema.String,
+      detail: Schema.String,
+      notes: Schema.Array(Schema.String),
+    }),
+  ),
+  receipt: Schema.String,
 })
 
 const OutlineOutput = Schema.Struct({
@@ -1021,7 +1084,39 @@ const StatusOutput = Schema.Struct({
       disclosed: Schema.Array(Schema.Struct({ key: Schema.String, detail: Schema.String })),
     }),
   ),
+  standing: Schema.Struct({
+    flagged: Schema.Array(
+      Schema.Struct({
+        source: Schema.String,
+        doi: Schema.optional(Schema.String),
+        status: Schema.String,
+        detail: Schema.String,
+        claims: Schema.Array(Schema.String),
+      }),
+    ),
+    unchecked: Schema.Array(Schema.String),
+  }),
 })
+
+/** The notices on sources the run's claims cite, as `research_status` prints them. */
+function standingLines(standing: ReturnType<typeof Integrity.standing>) {
+  return [
+    ...(standing.flagged.length === 0
+      ? []
+      : [
+          "sources with a notice (an answer citing a retracted one is held until it is fixed or the researcher accepts it):",
+          ...standing.flagged.map(
+            (item) =>
+              `- source ${item.source}: ${item.detail}; cited by ${item.claims.map((claim) => `claim ${claim}`).join(", ")}`,
+          ),
+        ]),
+    ...(standing.unchecked.length === 0
+      ? []
+      : [
+          `${standing.unchecked.length} cited ${standing.unchecked.length === 1 ? "source was" : "sources were"} never looked up for retractions (library_standing looks them up): ${standing.unchecked.join(", ")}`,
+        ]),
+  ]
+}
 
 /** The last draft's integrity verdict as `research_status` prints it. */
 function integrityLines(integrity: ReturnType<typeof Integrity.latest>) {

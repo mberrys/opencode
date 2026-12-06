@@ -65,6 +65,37 @@ Known limits: a translated title, a title in a script without spaces, and an err
 repeats the title) are not told apart. A claim citing a flagged source does not carry a tier flag yet; that needs a
 contract revision.
 
+### A source's standing (`standing.ts`, #59)
+
+When `library.add` confirms a DOI (as the source's `doi`, never a `doi-unverified` one, which may be another work's),
+it asks Crossref and OpenAlex whether the work was retracted, corrected or drew an expression of concern. The Crossref
+answer the citation came from, and the OpenAlex answer asked for an open-access copy, are reused rather than asked for
+again. `library_standing` (`Standing.refresh`) looks sources up again on demand.
+
+Each answer is stored as it arrived, as a program artifact over the source (`library.standing.crossref@1`, output
+`crossref-works-response@1`; `library.standing.openalex@1`, output `openalex-work-response@1`). An answer that names
+another DOI (OpenAlex merges versions) is not stored; one that failed or did not know the DOI stores nothing. The
+standing is derived when read (`Standing.read`): for each service, its newest answer for one of the source's confirmed
+DOIs at the fence. Crossref's `updated-by` notices (with who reported each: `publisher` or `retraction-watch`, and the
+Retraction Watch record id) and OpenAlex's flag give one status:
+
+| Status                  | When                                                                              | In an answer         |
+| ----------------------- | --------------------------------------------------------------------------------- | -------------------- |
+| `retracted`             | A retraction, withdrawal or removal notice, with no reinstatement                 | finding              |
+| `needs-review`          | A partial retraction, a reinstatement, or an update type the rules do not know    | finding              |
+| `retracted-unconfirmed` | Only OpenAlex's `is_retracted`, with no notice behind it                          | finding              |
+| `concern`               | An expression of concern                                                          | finding              |
+| `corrected`             | A correction, erratum, corrigendum, addendum, clarification or new version        | disclosed            |
+| `no-notice`             | The services that answered record none (OpenAlex alone knows nothing of concerns) | nothing              |
+| `unchecked`             | No answer for the source's DOI, or no confirmed DOI: never a failing grade        | counted as unchecked |
+
+A finding is the integrity check's `source-standing` check (research `integrity.ts`, version 2). Its key names the
+claim, the source and a digest of the notices, and it rests on the claim alone, so a re-check that finds the same
+notices keeps the researcher's acceptance and a new notice reopens it. A Crossref record that is itself a notice
+(`update-to`) is read as `noticeOf`. Crossref's documentation shows its Retraction Watch fields inconsistently
+(`update-to` and `updated-by`, record ids as numbers and strings); the tests use fixtures of both, and a live answer has
+not been checked from a cloud session.
+
 ### Finding the full text (`resolve.ts`)
 
 A URL may be a paper's landing page. The PDF is found from, in order: the page's citation tags (OJS, Highwire, Atypon,

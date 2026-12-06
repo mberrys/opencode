@@ -41,17 +41,56 @@ export interface Integrity {
       readonly accepted?: string
     }[]
   }[]
-  /** Thin evidence the answer discloses rather than refuses: a gap was recorded, or the budget was spent. */
+  /** What the answer discloses rather than refuses: thin evidence a gap names, or a spent budget; a corrected source. */
   readonly disclosed: readonly { readonly detail: string }[]
+  /** How many cited sources were never looked up for retractions when the answer was checked (#59). */
+  readonly unchecked?: number
+}
+
+/**
+ * A notice on a source a claim cites (#59): a retraction, an expression of concern, a notice that needs review, or a
+ * correction. It is shown beside the claim and never changes its tier.
+ */
+export interface Notice {
+  /** The reference number of the source. */
+  readonly source: number
+  /** `retracted`, `retracted-unconfirmed`, `concern`, `needs-review` or `corrected`. */
+  readonly status: string
+  readonly detail: string
+  /** True when the record learned of it after the answer's integrity check, which did not see it. */
+  readonly since?: boolean
+}
+
+const STANDING_LABELS: Record<string, string> = {
+  retracted: "Retracted",
+  "retracted-unconfirmed": "Flagged as retracted (OpenAlex only)",
+  concern: "Expression of concern",
+  "needs-review": "Notice needs review",
+  corrected: "Corrected",
+}
+
+export const standingLabel = (status: string) => STANDING_LABELS[status] ?? status
+
+function noticeText(notice: Notice) {
+  return `Source [${notice.source}] is ${notice.detail}.${notice.since ? " The record learned of this after the answer was checked." : ""}`
 }
 
 const CHECK_NAMES: Record<string, string> = {
   "invented-number": "Every number is in a quote or a computation result",
   method: "The method is described as the record shows it",
   "thin-evidence": "No sub-question rests only on abstracts or secondary citations",
+  "source-standing": "No claim rests on a retracted source or one under an expression of concern",
 }
 
 const checkName = (check: string) => CHECK_NAMES[check] ?? check
+
+function uncheckedLine(integrity: Integrity) {
+  const count = integrity.unchecked ?? 0
+  if (count === 0) return []
+  return [
+    `${count} cited ${count === 1 ? "source was" : "sources were"} never looked up for retractions or corrections (library_standing looks them up).`,
+  ]
+}
 
 function integrityLines(integrity: Integrity) {
   return integrity.checks.flatMap((item) => [
@@ -87,6 +126,8 @@ export interface Claim {
   readonly computations: readonly Computation[]
   /** The sentences that cite it, numbered from 1. */
   readonly citedBy: readonly number[]
+  /** Notices on the sources it cites. Absent when there are none. */
+  readonly notices?: readonly Notice[]
 }
 
 export interface Quote {
@@ -113,6 +154,8 @@ export interface Computation {
 export interface Reference {
   readonly number: number
   readonly citation: string
+  /** The source's standing, when a notice is recorded on it: `retracted`, `concern` and the like. */
+  readonly standing?: string
 }
 
 /** What follows a sentence in Markdown: its source numbers, its claim and tier, and any number its evidence lacks. */
@@ -140,6 +183,7 @@ export function markdown(view: View) {
     `Tier: **${claim.tier}**${claim.flags.length > 0 ? ` (${claim.flags.join(", ")})` : ""}. Cited by ${sentencesNote(claim.citedBy)}.`,
     "",
     ...(claim.superseded ? ["_The claim has been revised since; the answer cites this revision._", ""] : []),
+    ...(claim.notices ?? []).flatMap((notice) => [`**${standingLabel(notice.status)}.** ${noticeText(notice)}`, ""]),
     ...claim.quotes.flatMap((quote) => [
       `> ${quote.quote}`,
       "",
@@ -164,7 +208,10 @@ export function markdown(view: View) {
     ...evidence,
     "## References",
     "",
-    ...view.references.map((reference) => `${reference.number}. ${reference.citation}`),
+    ...view.references.map(
+      (reference) =>
+        `${reference.number}. ${reference.citation}${reference.standing === undefined ? "" : ` **[${standingLabel(reference.standing)}]**`}`,
+    ),
     ...(view.gaps.length === 0
       ? []
       : [
@@ -187,6 +234,7 @@ export function markdown(view: View) {
           "",
           ...integrityLines(view.integrity),
           ...view.integrity.disclosed.map((item) => `- Disclosed: ${item.detail}.`),
+          ...uncheckedLine(view.integrity).map((line) => `- ${line}`),
         ]),
     "",
   ].join("\n")
@@ -237,6 +285,10 @@ function htmlClaim(claim: Claim) {
     ...(claim.superseded
       ? [`<p class="note">The claim has been revised since; the answer cites this revision.</p>`]
       : []),
+    ...(claim.notices ?? []).map(
+      (notice) =>
+        `<p class="notice notice-${escape(notice.status)}"><strong>${escape(standingLabel(notice.status))}.</strong> ${escape(noticeText(notice)).replace(`[${notice.source}]`, `<a href="#ref-${notice.source}">[${notice.source}]</a>`)}</p>`,
+    ),
     ...quotes,
     ...(claim.critic === "stands" ? [`<p class="note">The critic's search found no published detractor.</p>`] : []),
     ...computations,
@@ -273,7 +325,8 @@ export function fragment(view: View) {
     `<section class="references"><h2>References</h2>`,
     `<ol>`,
     ...view.references.map(
-      (reference) => `<li id="ref-${reference.number}" value="${reference.number}">${escape(reference.citation)}</li>`,
+      (reference) =>
+        `<li id="ref-${reference.number}" value="${reference.number}">${escape(reference.citation)}${reference.standing === undefined ? "" : ` <strong class="standing standing-${escape(reference.standing)}">[${escape(standingLabel(reference.standing))}]</strong>`}</li>`,
     ),
     `</ol>`,
     `</section>`,
@@ -309,6 +362,7 @@ export function fragment(view: View) {
               }`,
           ),
           ...view.integrity.disclosed.map((item) => `Disclosed: ${escape(item.detail)}.`),
+          ...uncheckedLine(view.integrity).map(escape),
         ])),
     `</article>`,
   ].join("\n")
@@ -339,6 +393,8 @@ blockquote { margin: 0; padding-left: .75rem; border-left: 3px solid var(--rule)
 .detractor blockquote { border-left-color: #f59e0b; }
 .warning, .check-fail { color: #b91c1c; }
 .check-accepted { color: #92400e; }
+.notice, .standing { font: .85rem system-ui, sans-serif; color: #b91c1c; }
+.notice-corrected, .standing-corrected { color: #92400e; }
 pre { white-space: pre-wrap; margin: 0; }
 `.trim()
 
