@@ -11,7 +11,15 @@ import { Metadata } from "../src/metadata.js"
 import { Polite } from "../src/polite.js"
 import { Render } from "../src/render.js"
 import { Resolve } from "../src/resolve.js"
-import { PAPER as PDF } from "./fixture/pdf.js"
+import { makePdf, PAPER as PDF } from "./fixture/pdf.js"
+
+/** A PDF of another work, as a landing page or shadow source sometimes serves for a DOI. */
+const WRONG = makePdf([
+  [
+    { size: 18, x: 72, y: 700, text: "Collective bargaining and the welfare state" },
+    { size: 11, x: 72, y: 660, text: "Bargaining coverage fell in most rich democracies after 1980." },
+  ],
+])
 
 setDefaultTimeout(30_000)
 
@@ -87,6 +95,15 @@ const server = Bun.serve({
         })
       case "/oa/paper.pdf":
         return pdf()
+      case "/works/10.1093%2Fsf%2Fwrongpdf":
+        return Response.json({ message: { ...WORK, DOI: "10.1093/sf/wrongpdf" } })
+      case "/openalex/doi:10.1093%2Fsf%2Fwrongpdf":
+        return Response.json({
+          best_oa_location: { pdf_url: `${origin}/oa/wrong.pdf`, is_oa: true },
+          locations: [{ pdf_url: `${origin}/oa/paper.pdf`, is_oa: true }],
+        })
+      case "/oa/wrong.pdf":
+        return new Response(new Blob([new Uint8Array(WRONG)]), { headers: { "content-type": "application/pdf" } })
       case "/busy":
         busy += 1
         return busy === 1
@@ -240,6 +257,18 @@ describe("adding by DOI", () => {
     expect(copy.body.content).toBe("full-text")
     expect(copy.body.retrieved.from).toBe(`${origin}/oa/paper.pdf`)
     expect(graph.get(added.source, "source").body.fields.title.origin).toMatchObject({ service: "crossref" })
+    expect(added.doi).toMatchObject({ verdict: "match", review: false })
+  })
+
+  test("an open-access PDF of another work is turned away, and the next one is tried (#55)", async () => {
+    const store = library()
+    const added = await Add.add(store, { doi: "10.1093/sf/wrongpdf" }, agent())
+    expect(added.status).toBe("added")
+    expect(store.graph().get(added.copy!, "copy").body.retrieved.from).toBe(`${origin}/oa/paper.pdf`)
+    expect(added.notes.some((note) => note.includes("/oa/wrong.pdf") && note.includes("turned away"))).toBe(true)
+    expect(store.graph().get(added.source, "source").body.identifiers).toEqual([
+      { scheme: "doi", value: "10.1093/sf/wrongpdf" },
+    ])
   })
 })
 
