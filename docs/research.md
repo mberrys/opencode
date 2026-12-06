@@ -79,9 +79,10 @@ reader or critic still running is interrupted at its next model call (its lead i
 still read the status, record a claim or a gap, look up a source's standing and send the writer, which composes from
 what the run holds; what is left is listed as unfinished in the answer. At the limit of model calls or input tokens
 itself, every session of the run is interrupted at its next model call, the lead's and the writer's too, so a run cannot
-pass its limit by more than the calls already in flight. Minutes start the wrap-up but never interrupt: they keep
-counting after a run. None of this binds once the run has an answer. A protocol written before the reserve existed
-keeps none. The deep run's input-token limit is 60M (Michael, 2026-12-06; it was 25M, which left a deep run with 4 of
+pass its limit by more than the calls already in flight. Each session is interrupted once per run, so a lead the
+researcher prompts again afterwards carries on. Minutes start the wrap-up but never interrupt: they keep counting after
+a run. None of this binds once the run has an answer. A protocol written before the reserve existed keeps none, and is
+never interrupted at its limit: it stops researching there, as before, and the writer may still compose. The deep run's input-token limit is 60M (Michael, 2026-12-06; it was 25M, which left a deep run with 4 of
 its 8 sub-questions because cache reads count in full).
 
 `research run` checks the agents' permissions before it starts. If the user's config denies the subagent tool

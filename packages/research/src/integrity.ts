@@ -673,8 +673,11 @@ function unsupportedFindings(store: Store.Reader, graph: Graph.Graph, input: Inp
   const at = input.asOfSeq
   const known = facts(store, graph)
   const findings: Draft[] = []
+  const seen = new Set<string>()
   claims.forEach((claim, index) => {
-    if (claim === undefined) return
+    // One finding per claim, at the first sentence citing it.
+    if (claim === undefined || seen.has(claim.objectId)) return
+    seen.add(claim.objectId)
     const ref = ResearchRecord.refOf(claim)
     if (Tier.derive({ graph, claim: ref, asOfSeq: at, facts: known }).tier !== "unsupported") return
     const evidence = Tier.counting(graph, ref, at)

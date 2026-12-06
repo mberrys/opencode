@@ -32,16 +32,26 @@ export default Runtime.handler(
     const client = OpenCode.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
     yield* waitForPlugins(client, process.cwd())
     // A server that has just started lists its agents before the research plugin has added its own: wait for them.
-    const agents = yield* Effect.tryPromise((signal) =>
+    // Each request is bounded, and the last failure is kept, so a server that cannot answer is not reported as one
+    // with the research flag off.
+    let failed: string | undefined
+    const listed = yield* Effect.tryPromise((signal) =>
       client.agent.list({ location: { directory: process.cwd() } }, { signal }),
     ).pipe(
+      Effect.timeout(Duration.seconds(5)),
+      Effect.tapError((error) => Effect.sync(() => void (failed = error.message))),
+      Effect.option,
       Effect.repeat({
-        until: (listed) => listed.data.some((agent) => agent.id === "research"),
+        until: (result) => Option.isSome(result) && result.value.data.some((agent) => agent.id === "research"),
         schedule: Schedule.spaced("100 millis").pipe(Schedule.upTo({ duration: AGENT_WAIT })),
       }),
-      Effect.orElseSucceed(() => undefined),
     )
-    if (agents === undefined || !agents.data.some((agent) => agent.id === "research"))
+    if (Option.isNone(listed))
+      return yield* report(
+        `the server did not list its agents within ${Duration.format(AGENT_WAIT)}: ${failed ?? "no answer"}`,
+      )
+    const agents = listed.value
+    if (!agents.data.some((agent) => agent.id === "research"))
       return yield* report(
         `the server has no research agent after ${Duration.format(AGENT_WAIT)}; turn the research flag on with OPENCODE_FLAGS=research or experimental.research`,
       )

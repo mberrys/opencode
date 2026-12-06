@@ -677,9 +677,12 @@ function spent(
       (limit.inputTokens !== undefined && tokens !== undefined && tokens.used >= wrapUp(limit.inputTokens)!),
     // At the limit of model calls or input tokens: no model call of the run may be made, the wrap-up's included.
     // Minutes are not a stop: they keep counting after a run, and a lead's later chat must not be cut off by them.
+    // A protocol with no reserve leaves nothing for the wrap-up, so its run is never stopped outright: it stops
+    // researching at the limit, as it did before the reserve existed, and the writer may still compose.
     exhausted:
-      (limit.modelCalls !== undefined && models.length >= limit.modelCalls) ||
-      (tokens?.limit !== undefined && tokens.used >= tokens.limit),
+      reserve > 0 &&
+      ((limit.modelCalls !== undefined && models.length >= limit.modelCalls) ||
+        (tokens?.limit !== undefined && tokens.used >= tokens.limit)),
   }
 }
 

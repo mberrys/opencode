@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test"
 import { Receipt, Script } from "@opencode/research-library"
 import { Replay, Store } from "@opencode/research-store"
-import { Effect, Exit, Scope } from "effect"
+import { Effect, Exit, Option, Scope } from "effect"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -130,7 +130,8 @@ describe("budget enforcement", () => {
         ),
       )
     expect(await allowed("library_find")).toBe(true)
-    for (let n = 0; n < 60; n += 1)
+    // 54 of 60 calls: the wrap-up point.
+    for (let n = 0; n < 54; n += 1)
       Receipt.model(store, call("session-lead", started.run), new Date().toISOString(), model(`r${n}`, `a${n}`))
     expect(await allowed("library_find")).toBe(false)
     expect(await allowed("library_read")).toBe(false)
@@ -145,7 +146,11 @@ describe("budget enforcement", () => {
 
 describe("budget stop", () => {
   /** The research plugin's hooks against a fake host whose sessions record what was interrupted. */
-  async function host(store: Store.Store, sessions: Map<string, { parentID?: string; tokens: unknown }>) {
+  async function host(
+    store: Store.Store | undefined,
+    sessions: Map<string, { parentID?: string; tokens: unknown }>,
+    open: () => Store.Store = () => store!,
+  ) {
     const hooks: Record<string, (event: any) => Effect.Effect<void, unknown>> = {}
     const interrupted: string[] = []
     const ctx = {
@@ -160,11 +165,11 @@ describe("budget stop", () => {
           Effect.sync(() => {
             hooks[`session.${name}`] = callback
           }),
-        // As core does: the interrupt is accepted, and lands on the session's fiber a moment later.
+        // As core does: the interrupt is accepted at once, and lands on the session's turn a moment later.
         interrupt: ({ sessionID }: { sessionID: string }) =>
           Effect.sync(() => {
             interrupted.push(sessionID)
-            return { interrupted: false }
+            return { interrupted: true }
           }),
       },
       tool: {
@@ -175,16 +180,23 @@ describe("budget stop", () => {
         transform: () => Effect.void,
       },
     }
-    await Effect.runPromise(Tools.install(ctx as never, () => store) as Effect.Effect<unknown>)
-    const request = (sessionID: string, agent: string, kind = "primary") =>
-      Effect.runPromise(
-        hooks["session.http.request"]!({
-          sessionID,
-          agent,
-          kind,
-          model: { id: "fake-1", providerID: "fake" },
-          request: new Request("https://model.test/v1", { method: "POST", body: "{}" }),
-        }) as Effect.Effect<void>,
+    await Effect.runPromise(Tools.install(ctx as never, open, () => store) as Effect.Effect<unknown>)
+    /** True when the model call would be sent; false when the hook holds it until its turn is interrupted. */
+    const request = async (sessionID: string, agent: string, kind = "primary", hook = "session.http.request") =>
+      Option.isSome(
+        await Effect.runPromise(
+          Effect.timeoutOption(
+            hooks[hook]!({
+              sessionID,
+              agent,
+              kind,
+              model: { id: "fake-1", providerID: "fake" },
+              request: new Request("https://model.test/v1", { method: "POST", body: "{}" }),
+              frame: "{}",
+            }) as Effect.Effect<void>,
+            "200 millis",
+          ),
+        ),
       )
     const allowed = (tool: string, input: unknown, sessionID: string) =>
       Effect.runPromise(
@@ -196,56 +208,80 @@ describe("budget stop", () => {
     return { request, allowed, interrupted }
   }
 
-  test("past the wrap-up point readers and critics are stopped; at the limit every session is; an answer frees the lead", async () => {
-    const store = Store.open(directory(), { projectId: "project-1" })
-    opened.push(store)
-    const started = Evidence.protocol(store, call("session-lead"), plan("fast"))
-    const sessions = new Map<string, { parentID?: string; tokens: unknown }>([
+  const team = () =>
+    new Map<string, { parentID?: string; tokens: unknown }>([
       ["session-lead", { tokens: none }],
       ["session-reader", { parentID: "session-lead", tokens: none }],
       ["session-writer", { parentID: "session-lead", tokens: none }],
     ])
+
+  test("past the wrap-up point readers and critics are stopped; at the limit every session is, once; an answer frees the lead", async () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    const started = Evidence.protocol(store, call("session-lead"), plan("fast"))
+    const sessions = team()
     for (const id of sessions.keys())
       Receipt.model(store, call(id, started.run), new Date().toISOString(), model(id, "ok"))
     const run = await host(store, sessions)
-    await run.request("session-reader", "reader")
-    expect(run.interrupted).toEqual([])
+    expect(await run.request("session-reader", "reader")).toBe(true)
     // 1.8M of 2M input tokens: the wrap-up point.
     sessions.set("session-reader", { parentID: "session-lead", tokens: tokens(100_000, 1_700_000) })
-    await run.request("session-reader", "reader")
-    await run.request("session-writer", "writer")
-    await run.request("session-lead", "research")
+    expect(await run.request("session-reader", "reader")).toBe(false)
+    expect(await run.request("session-writer", "writer")).toBe(true)
+    expect(await run.request("session-lead", "research")).toBe(true)
     // A title or compaction call runs outside the session's turn: it is counted, never interrupted.
-    await run.request("session-reader", "reader", "title")
+    expect(await run.request("session-reader", "reader", "title")).toBe(true)
     expect(run.interrupted).toEqual(["session-reader"])
-    // The limit: no model call of the run, the writer's and the lead's included.
+    // The limit: no model call of the run, the writer's and the lead's included, over HTTP or a WebSocket.
     sessions.set("session-reader", { parentID: "session-lead", tokens: tokens(100_000, 1_900_000) })
-    await run.request("session-writer", "writer")
-    await run.request("session-lead", "research")
+    expect(await run.request("session-writer", "writer", "primary", "session.experimental.ws.send")).toBe(false)
+    expect(await run.request("session-lead", "research")).toBe(false)
     expect(run.interrupted).toEqual(["session-reader", "session-writer", "session-lead"])
+    expect(await run.allowed("subagent", { agent: "writer" }, "session-lead")).toBe(false)
+    // Each session is stopped once: a lead the researcher prompts again is theirs to continue.
+    expect(await run.request("session-lead", "research")).toBe(true)
+    expect(run.interrupted).toHaveLength(3)
     // Once the run has an answer, its budget no longer binds the lead's chat.
     Evidence.answer(
       store,
       call("session-writer", started.run),
       { sentences: [{ text: "Nothing yet." }] },
-      {
-        input: 100_000,
-        cacheRead: 1_900_000,
-        cacheWrite: 0,
-        output: 0,
-        sessions: 3,
-        unread: 0,
-      },
+      { input: 100_000, cacheRead: 1_900_000, cacheWrite: 0, output: 0, sessions: 3, unread: 0 },
     )
-    await run.request("session-lead", "research")
-    expect(run.interrupted).toHaveLength(3)
     expect(await run.allowed("library_find", {}, "session-lead")).toBe(true)
+  })
+
+  test("minutes start the wrap-up but never interrupt", async () => {
+    const store = Store.open(directory(), { projectId: "project-1" })
+    opened.push(store)
+    Evidence.protocol(store, call("session-lead"), plan("fast"))
+    const run = await host(store, team())
+    const minute = Date.parse(store.graph().ofKind("receipt").at(-1)!.revision.body.at.started)
+    setSystemTime(new Date(minute + 9 * 60_000))
+    try {
+      expect(await run.allowed("library_find", {}, "session-reader")).toBe(false)
+      expect(await run.request("session-reader", "reader")).toBe(true)
+    } finally {
+      setSystemTime()
+    }
+    expect(run.interrupted).toEqual([])
+  })
+
+  test("a project with no record gets none from the budget checks", async () => {
+    const dir = directory()
+    const sessions = team()
+    const run = await host(undefined, sessions, () => {
+      throw new Error("the record was created")
+    })
+    expect(await run.request("session-reader", "reader")).toBe(true)
+    expect(await run.allowed("subagent", { agent: "writer" }, "session-lead")).toBe(true)
+    expect(fs.existsSync(path.join(dir, ".research"))).toBe(false)
   })
 
   test("the lead cannot send the writer while a sub-question is neither answered nor disclosed", async () => {
     const store = Store.open(directory(), { projectId: "project-1" })
     opened.push(store)
-    const started = Evidence.protocol(store, call("session-lead"), plan("fast"))
+    Evidence.protocol(store, call("session-lead"), plan("fast"))
     const sessions = new Map<string, { parentID?: string; tokens: unknown }>([["session-lead", { tokens: none }]])
     const run = await host(store, sessions)
     expect(await run.allowed("subagent", { agent: "writer" }, "session-lead")).toBe(false)
@@ -253,7 +289,6 @@ describe("budget stop", () => {
     // Past the wrap-up point what is left is disclosed as unfinished, so the writer may go.
     sessions.set("session-lead", { tokens: tokens(1_900_000) })
     expect(await run.allowed("subagent", { agent: "writer" }, "session-lead")).toBe(true)
-    expect(started.run).toMatch(/^run-/)
   })
 })
 
@@ -660,7 +695,8 @@ describe("input-token budget", () => {
     expect(await run.allowed("library_read", {}, "session-reader")).toBe(false)
     expect(await run.allowed("subagent", { agent: "reader" })).toBe(false)
     expect(await run.allowed("subagent", { agent: "critic" })).toBe(false)
-    expect(await run.allowed("subagent", { agent: "writer" })).toBe(true)
+    // The reserve is spent too: no writer can be sent, since none of its model calls could be made.
+    expect(await run.allowed("subagent", { agent: "writer" })).toBe(false)
     expect(await run.allowed("research_status")).toBe(true)
     const stopped = (await run.execute("status", {})) as { output: any }
     expect(stopped.output.budget.over).toBe(true)

@@ -18,10 +18,11 @@ export function selfCommand() {
  */
 function bunConfig(entry: string) {
   if (!/\.tsx?$/.test(entry)) return []
+  // Up to the entrypoint's own package, never past it into an unrelated project.
   for (let dir = path.dirname(entry); ; dir = path.dirname(dir)) {
     const file = path.join(dir, "bunfig.toml")
     if (existsSync(file)) return [`--config=${file}`]
-    if (path.dirname(dir) === dir) return []
+    if (existsSync(path.join(dir, "package.json")) || path.dirname(dir) === dir) return []
   }
 }
 

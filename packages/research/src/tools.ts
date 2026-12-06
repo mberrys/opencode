@@ -16,8 +16,14 @@ import { sources } from "./skills.js"
 
 export const PROGRAM = "research@2.3.0"
 
+/** True once a count has reached the point where its run's wrap-up starts. */
+const reached = (spent: { readonly used: number; readonly wrapUp?: number; readonly limit?: number }) => {
+  const at = spent.wrapUp ?? spent.limit
+  return at !== undefined && spent.used >= at
+}
+
 /** How long a model call the budget stopped waits for its session's interruption to land, so it is never sent. */
-const STOP_WAIT = Duration.seconds(5)
+const STOP_WAIT = Duration.seconds(10)
 
 /** The permission that starts a run, apart from the rest of `research`: only a lead is given it. */
 export const PROTOCOL = "research_protocol"
@@ -34,6 +40,11 @@ const passage = (item: { readonly address: string; readonly text: string; readon
 export const install = Effect.fn("ResearchTools.install")(function* (
   ctx: Pick<Context, "tool" | "permission" | "session" | "location">,
   store: () => Store.Store,
+  /**
+   * The record if it already exists, without creating it: the budget checks run on every model call and every writer
+   * dispatch in every project, and a project that never researches must not get a `.research/` from them.
+   */
+  existing: () => Store.Store | undefined = store,
 ) {
   const runOf = (sessionID: Session.ID) =>
     resolveRun(store, sessionID, (id) =>
@@ -199,7 +210,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
 
   /** What the session's unanswered run has spent, or none when it is in no run, is answered, or cannot be counted. */
   const spentBy = (sessionID: Session.ID) =>
-    runOf(sessionID).pipe(
+    (existing() === undefined ? Effect.succeed("none") : runOf(sessionID)).pipe(
       Effect.flatMap((run) =>
         run === "none" || answered(run)
           ? Effect.succeed(undefined)
@@ -233,7 +244,16 @@ export const install = Effect.fn("ResearchTools.install")(function* (
             : Effect.void,
         )
       : sendsWriter(event)
-        ? accounted(event.sessionID)
+        ? Effect.flatMap(spentBy(event.sessionID), (spent) =>
+            spent?.exhausted === true
+              ? Effect.fail(
+                  new Tool.Error({
+                    message:
+                      "This run's budget is spent, its wrap-up reserve too: no model call of the run may be made, so no writer can be sent. research_status shows what it holds.",
+                  }),
+                )
+              : accounted(event.sessionID),
+          )
         : Effect.void,
   )
 
@@ -248,6 +268,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     (event.input as { agent?: unknown }).agent === "writer"
   const accounted = (sessionID: Session.ID) =>
     Effect.gen(function* () {
+      if (existing() === undefined) return
       const run = yield* runOf(sessionID).pipe(Effect.orElseSucceed(() => "none"))
       if (run === "none") return
       const usage = yield* usageFor(run)
@@ -259,34 +280,45 @@ export const install = Effect.fn("ResearchTools.install")(function* (
 
   // A refused tool does not stop a model call already under way: a reader or critic sent before the wrap-up point keeps
   // calling the model, and so does everyone once the limit itself is reached (gate #27: 15 calls ran past it). So the
-  // model call is stopped where it starts. Past the wrap-up point a reader's or critic's session is interrupted, and its
-  // lead hears that it was cancelled; at the limit of model calls or input tokens every session of the run is. Only a
-  // session's own turn is interrupted: a title or compaction call runs in another fiber and is counted, not stopped.
-  yield* ctx.session.hook("http.request", (event) =>
+  // model call is stopped where it starts. Once a run is past the wrap-up point of its model calls or input tokens, a
+  // reader's or critic's session is interrupted, and its lead hears that it was cancelled. Minutes start the wrap-up but
+  // never interrupt. At the limit itself every session of the run is interrupted. Each session is stopped once per run:
+  // a lead the researcher prompts again afterwards is theirs to continue, and never cut off for good. Only a session's
+  // own turn is interrupted: a title or compaction call runs in another fiber and is counted, not stopped.
+  const stopped = new Set<string>()
+  const stop = (event: { readonly sessionID: Session.ID; readonly agent: string; readonly kind: string }) =>
     event.kind !== "primary"
       ? Effect.void
       : Effect.gen(function* () {
           const spent = yield* spentBy(event.sessionID)
           if (spent === undefined) return
-          if (!spent.exhausted && !(spent.over && SPENDS.has(String(event.agent)))) return
-          const stopped = yield* ctx.session
-            .interrupt({ sessionID: event.sessionID } as never)
-            .pipe(Effect.orElseSucceed(() => ({ interrupted: false })))
-          yield* Effect.logWarning("research stopped a model call: the run's budget is spent", {
+          const researching =
+            reached(spent.modelCalls) || (spent.inputTokens !== undefined && reached(spent.inputTokens))
+          if (!spent.exhausted && !(researching && SPENDS.has(String(event.agent)))) return
+          const run = yield* runOf(event.sessionID).pipe(Effect.orElseSucceed(() => "none"))
+          const key = `${run}:${event.sessionID}`
+          if (stopped.has(key)) return
+          stopped.add(key)
+          if (stopped.size > 1024) stopped.delete(stopped.values().next().value!)
+          yield* ctx.session.interrupt({ sessionID: event.sessionID } as never).pipe(Effect.ignore)
+          yield* Effect.logWarning("research stopped a model call: the run reached its budget", {
             sessionID: event.sessionID,
             agent: event.agent,
             exhausted: spent.exhausted,
           })
-          // The interrupt is forked; wait here so this call is never sent. Without one under way, nothing waits.
-          if ((stopped as { interrupted?: unknown }).interrupted === true) yield* Effect.sleep(STOP_WAIT)
+          // The interrupt is forked onto the session's turn, which runs this hook: wait for it, so this call is never
+          // sent. Should it not land (the turn was already settling), the call goes after the wait.
+          yield* Effect.sleep(STOP_WAIT)
         }).pipe(
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.interrupt
               : Effect.logWarning("research could not check a model call against its run's budget", { cause }),
           ),
-        ),
-  )
+        )
+  yield* ctx.session.hook("http.request", stop)
+  // A model call over a provider's WebSocket starts with its first frame.
+  yield* ctx.session.hook("experimental.ws.send", stop)
 
   /**
    * The run a session joined through its parent, when it wrote no protocol of its own: a subagent sent by a lead. Such a
