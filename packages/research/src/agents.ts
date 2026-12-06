@@ -106,6 +106,11 @@ export const LEAD = `When the user asks a research question, you are the lead re
  */
 const START_RUN = { action: PROTOCOL, resource: "*", effect: "allow" } as const
 
+/** The agents the research lead may send: its team. `rules` already denies the rest. */
+const TEAM = (["reader", "critic", "writer"] as const).map(
+  (resource) => ({ action: "subagent", resource, effect: "allow" }) as const,
+)
+
 /** Readers and critics may message the lead mid-task, such as when a sub-question is ambiguous. */
 const MESSAGE_PARENT = { action: "message_parent", resource: "*", effect: "allow" } as const
 
@@ -128,7 +133,8 @@ export function install(editor: AgentEditor, directory: string) {
     agent.mode = "primary"
     agent.model = MODELS.lead
     agent.system = RESEARCH + method("research")
-    agent.permissions.push(...allowed, START_RUN, { action: "subagent", resource: "*", effect: "allow" })
+    // The team only: a blanket allow also let the lead send the user's own agents, which may run on another provider.
+    agent.permissions.push(...allowed, START_RUN, ...TEAM)
   })
   editor.update(Agent.ID.make("reader"), (agent) => {
     agent.name = Agent.Name.make("Reader")

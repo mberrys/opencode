@@ -509,3 +509,36 @@ describe("preprint servers", () => {
     ])
   })
 })
+
+describe("OpenAlex API key", () => {
+  // A stand-in fetch records the URL each request was sent to; no request leaves the process.
+  const recording = () => {
+    const sent: string[] = []
+    const fetch = (async (input: URL | RequestInfo) => {
+      sent.push(String(input))
+      return new Response('{"results":[]}', { headers: { "content-type": "application/json" } })
+    }) as typeof globalThis.fetch
+    return { sent, fetch }
+  }
+
+  test("an OpenAlex request is sent with the key, and the key is nowhere in what the caller sees", async () => {
+    const seen: string[] = []
+    const stub = recording()
+    const fetched = await Fetch.get("https://api.openalex.org/works?search=sleep", {
+      allow: (url) => (seen.push(url.href), true),
+      fetch: stub.fetch,
+      openalexKey: "k-123",
+    })
+    expect(stub.sent).toEqual(["https://api.openalex.org/works?search=sleep&api_key=k-123"])
+    expect(fetched.url.href).toBe("https://api.openalex.org/works?search=sleep")
+    expect(seen).toEqual(["https://api.openalex.org/works?search=sleep"])
+  })
+
+  test("no key, a blank key, or another host leaves the URL as it is", async () => {
+    const stub = recording()
+    const allow = () => true
+    await Fetch.get("https://api.openalex.org/works/doi:10.1/x", { allow, fetch: stub.fetch, openalexKey: " " })
+    await Fetch.get("https://api.crossref.org/works/10.1/x", { allow, fetch: stub.fetch, openalexKey: "k-123" })
+    expect(stub.sent).toEqual(["https://api.openalex.org/works/doi:10.1/x", "https://api.crossref.org/works/10.1/x"])
+  })
+})

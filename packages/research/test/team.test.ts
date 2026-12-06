@@ -413,3 +413,15 @@ async function harness() {
       ),
   }
 }
+
+describe("the lead's subagents", () => {
+  test("the research lead may send its team and no other agent, such as one from the user's own config", () => {
+    const lead = agents().all.get("research")!.permissions
+    const sends = (agent: string) =>
+      lead.findLast(
+        (rule) => (rule.action === "*" || rule.action === "subagent") && (rule.resource === "*" || rule.resource === agent),
+      )?.effect
+    expect(["reader", "critic", "writer"].map(sends)).toEqual(["allow", "allow", "allow"])
+    expect(["researcher", "general", "explore"].map(sends)).toEqual(["deny", "deny", "deny"])
+  })
+})
