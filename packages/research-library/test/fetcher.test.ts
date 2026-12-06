@@ -392,6 +392,19 @@ describe("platforms known by their URLs", () => {
     ])
   })
 
+  test("a page that describes no work keeps its own text: its links to .pdf files are references, not its full text", () => {
+    const base = new URL("https://wiki.example/wiki/OCR")
+    const article = `<head><title>OCR</title></head><body><p>Text.</p><a href="https://charts.example/U2440.pdf">Unicode chart</a></body>`
+    expect(Resolve.candidates(article, base)).toEqual([])
+    // A link that says it is the PDF still counts, as on a repository's viewer page.
+    expect(Resolve.candidates(`<a href="/real.pdf">Download PDF</a>`, base).map((each) => each.url.href)).toEqual([
+      "https://wiki.example/real.pdf",
+    ])
+    // A landing page's bare .pdf links still count.
+    const landing = `<head><meta name="dc.title" content="A paper"></head><a href="/files/paper.pdf">paper</a>`
+    expect(Resolve.candidates(landing, base).map((each) => each.url.href)).toEqual(["https://wiki.example/files/paper.pdf"])
+  })
+
   test("a served page that is an empty shell is told from a real one", () => {
     expect(Render.needsScripts('<body><div id="root"></div></body>')).toBe(true)
     expect(
