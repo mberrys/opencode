@@ -335,7 +335,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
           return {
             output: added,
             content: [
-              `${added.status}: source ${added.source.objectId}${added.doi?.review === true ? " (needs review: its DOI was not confirmed)" : ""}`,
+              `${added.status}: source ${added.source.objectId}${added.doi?.needsReview === true ? " (needs review: its DOI was not confirmed)" : ""}`,
               added.representation === undefined ? "no text extracted" : "text extracted",
               ...added.notes,
             ].join("\n"),
@@ -378,7 +378,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
             content: works
               .map((work, index) =>
                 work.ok
-                  ? `${index + 1}. ${work.status}: source ${work.source.objectId}${work.doi?.review === true ? " (needs review: its DOI was not confirmed)" : ""}${work.notes.length === 0 ? "" : ` (${work.notes.at(-1)})`}`
+                  ? `${index + 1}. ${work.status}: source ${work.source.objectId}${work.doi?.needsReview === true ? " (needs review: its DOI was not confirmed)" : ""}${work.notes.length === 0 ? "" : ` (${work.notes.at(-1)})`}`
                   : `${index + 1}. failed: ${work.error}`,
               )
               .join("\n"),
@@ -821,7 +821,7 @@ const AddOutput = Schema.Struct({
     Schema.Struct({
       doi: Schema.String,
       verdict: Schema.String,
-      review: Schema.Boolean,
+      needsReview: Schema.Boolean,
       fields: Schema.Array(Schema.String),
       artifact: Ref.Exact,
     }),

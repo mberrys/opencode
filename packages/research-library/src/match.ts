@@ -116,14 +116,23 @@ function sameTitle(claimed: string, stored: string, citation: boolean): Result {
 function titleInText(claimed: string, text: readonly string[]): Result {
   const all = words(claimed)
   const main = words(claimed.split(/:|\s[-–—]\s/)[0]!)
-  const joined = ` ${text.join(" ")} `
-  if (all.length > 0 && joined.includes(` ${all.join(" ")} `)) return "match"
-  if (content(main).length >= RULES.mainTitleWords && joined.includes(` ${main.join(" ")} `)) return "match"
   const wanted = content(all)
-  if (wanted.length === 0) return "unchecked"
+  // A one- or two-word title ("Introduction") is found in any paper's opening, so finding it proves nothing.
+  if (wanted.length < RULES.mainTitleWords) return "unchecked"
+  if (phrase(all, text)) return "match"
+  if (content(main).length >= RULES.mainTitleWords && phrase(main, text)) return "match"
   const present = new Set(text)
   const found = wanted.filter((word) => present.has(word)).length / wanted.length
   return found >= RULES.title.claimed ? "unchecked" : "mismatch"
+}
+
+/**
+ * The words in order, with or without the spaces between them: a title hyphenated at a line's end ("Self-
+ * supervised") is one word in the text and two in the citation.
+ */
+function phrase(wanted: readonly string[], text: readonly string[]) {
+  if (` ${text.join(" ")} `.includes(` ${wanted.join(" ")} `)) return true
+  return text.join("").includes(wanted.join(""))
 }
 
 function authors(
@@ -198,19 +207,24 @@ function sameVenue(claimed: string, stored: string): Result {
   const a = words(claimed)
   const b = words(stored)
   if (a.join(" ") === b.join(" ")) return "match"
-  // An abbreviation: every word of the shorter starts a content word of the longer, in order ("J Am Chem Soc").
   const [short, long] = a.length <= b.length ? [a, content(b)] : [b, content(a)]
-  let at = 0
-  const abbreviated = short.every((word) => {
-    while (at < long.length && !long[at]!.startsWith(word)) at += 1
-    at += 1
-    return at <= long.length
-  })
-  if (abbreviated && content(short).length > 0) return "match"
+  if (abbreviates(short, long)) return "match"
   const ca = new Set(content(a))
   const cb = new Set(content(b))
   const shared = [...ca].filter((word) => cb.has(word)).length
-  return ca.size > 0 && cb.size > 0 && shared / Math.min(ca.size, cb.size) >= RULES.venue ? "match" : "mismatch"
+  // Measured against the longer name, so "Nature" is not "Nature Communications".
+  return ca.size > 0 && cb.size > 0 && shared / Math.max(ca.size, cb.size) >= RULES.venue ? "match" : "mismatch"
+}
+
+/**
+ * Whether `short` abbreviates `long` ("J Am Chem Soc", "Journal of the American Chemical Society"): every word of it
+ * starts a word of the long name, in order, as many words as the long name has, and at least one is cut short.
+ */
+function abbreviates(short: readonly string[], long: readonly string[]) {
+  if (short.length < 2 || short.length !== long.length) return false
+  return (
+    short.every((word, index) => long[index]!.startsWith(word)) && short.some((word, index) => word !== long[index])
+  )
 }
 
 /** The copy's own DOI tag naming another DOI is a mismatch; the DOI printed in its opening text is a match. */
@@ -218,7 +232,9 @@ function doiOf(doi: string, tagged: Metadata.Fields[string] | undefined, text: s
   const wanted = normalDoi(doi)
   if (typeof tagged === "string")
     return checked("DOI", normalDoi(tagged) === wanted ? "match" : "mismatch", "field", doi, tagged)
-  if (text === undefined || !text.toLowerCase().includes(wanted)) return undefined
+  const escaped = wanted.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  // Not inside a longer DOI: 10.1000/abc1 is not 10.1000/abc12.
+  if (text === undefined || !new RegExp(`${escaped}(?![\\w/-]|\\.\\w)`).test(text.toLowerCase())) return undefined
   return checked("DOI", "match", "text", doi)
 }
 

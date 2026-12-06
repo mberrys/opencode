@@ -473,7 +473,7 @@ describe("a DOI given with a copy (#55)", () => {
       { file: file(lib.directory, "paper.pdf", PDF_PAPER), doi: "10.1093/sf/soaa001" },
       agent(),
     )
-    expect(added.doi).toMatchObject({ verdict: "match", review: false, fields: [] })
+    expect(added.doi).toMatchObject({ verdict: "match", needsReview: false, fields: [] })
     const source = lib.store.graph().get(added.source, "source")
     expect(source.body.identifiers).toContainEqual({ scheme: "doi", value: "10.1093/sf/soaa001" })
     expect(source.body.fields.title.origin).toMatchObject({ by: "service", service: "crossref" })
@@ -493,7 +493,7 @@ describe("a DOI given with a copy (#55)", () => {
       agent(),
     )
     expect(added.status).toBe("added")
-    expect(added.doi).toMatchObject({ verdict: "mismatch", review: true, fields: ["title"] })
+    expect(added.doi).toMatchObject({ verdict: "mismatch", needsReview: true, fields: ["title"] })
     const source = lib.store.graph().get(added.source, "source")
     expect(source.body.identifiers).toEqual([{ scheme: "doi-unverified", value: "10.1093/sf/other" }])
     expect(source.body.fields.title).toBeUndefined()
@@ -513,7 +513,7 @@ describe("a DOI given with a copy (#55)", () => {
       { file: file(lib.directory, "paper.html", HTML), doi: "10.9999/nope" },
       agent(),
     )
-    expect(added.doi).toMatchObject({ verdict: "unknown", review: true })
+    expect(added.doi).toMatchObject({ verdict: "unknown", needsReview: true })
     const source = lib.store.graph().get(added.source, "source")
     expect(source.body.identifiers).toContainEqual({ scheme: "doi-unverified", value: "10.9999/nope" })
     expect(source.body.identifiers).toContainEqual({ scheme: "doi", value: "10.1093/sf/soaa001" })
@@ -543,7 +543,7 @@ describe("a DOI given with a copy (#55)", () => {
       { file: file(lib.directory, "paper.pdf", PDF_PAPER), doi: "10.1093/sf/down" },
       agent(),
     )
-    expect(added.doi).toMatchObject({ verdict: "unchecked", review: true })
+    expect(added.doi).toMatchObject({ verdict: "unchecked", needsReview: true })
     expect(lib.store.graph().get(added.source, "source").body.identifiers).toEqual([
       { scheme: "doi-unverified", value: "10.1093/sf/down" },
     ])
@@ -561,28 +561,63 @@ describe("a DOI given with a copy (#55)", () => {
     expect(other.doi).toMatchObject({ verdict: "mismatch", fields: ["title", "year", "DOI"] })
   })
 
-  test("adding the same bytes with the right DOI confirms it, and a wrong DOI never demotes a confirmed one", async () => {
+  test("adding the same bytes with the right DOI confirms it and clears the flag, and a wrong DOI never demotes it", async () => {
     const lib = library()
     const at = file(lib.directory, "paper.pdf", PDF_PAPER)
-    const first = await Add.add(lib.store, { file: at, doi: "10.9999/nope" }, agent())
+    const first = await Add.add(lib.store, { file: at, doi: "10.1093/sf/other" }, agent())
+    expect(Find.outline(lib.store, first.source).note).toContain("needs review")
     const fixed = await Add.add(lib.store, { file: at, doi: "10.1093/sf/soaa001" }, agent())
     expect(fixed.status).toBe("existing")
     expect(fixed.source.objectId).toBe(first.source.objectId)
     expect(fixed.doi?.verdict).toBe("match")
     const revised = lib.store.graph().get(fixed.source, "source")
     expect(revised.parent).toEqual(first.source)
-    expect(revised.body.identifiers).toEqual([
-      { scheme: "doi", value: "10.1093/sf/soaa001" },
-      { scheme: "doi-unverified", value: "10.9999/nope" },
-    ])
+    expect(revised.body.identifiers).toEqual([{ scheme: "doi", value: "10.1093/sf/soaa001" }])
     expect(revised.body.fields.title.origin).toMatchObject({ service: "crossref" })
+    expect(Find.outline(lib.store, fixed.source).note).toBe("")
     const wrong = await Add.add(lib.store, { file: at, doi: "10.1093/sf/other" }, agent())
-    expect(wrong.doi?.verdict).toBe("mismatch")
-    expect(lib.store.graph().get(wrong.source, "source").body.identifiers).toContainEqual({
-      scheme: "doi",
-      value: "10.1093/sf/soaa001",
-    })
+    expect(wrong.doi).toMatchObject({ verdict: "mismatch", needsReview: true })
+    expect(wrong.source).toEqual(fixed.source)
+    expect(wrong.notes.at(-1)).toContain("keeps its DOI 10.1093/sf/soaa001 and was not changed")
     expect(lib.store.verify().ok).toBe(true)
+  })
+
+  test("a title found only in the reference list does not confirm a DOI", async () => {
+    const lib = library()
+    const citing = [
+      "# Bargaining coverage after 1980",
+      "",
+      "Coverage fell in most rich democracies.",
+      "",
+      "# References",
+      "",
+      "Western, B. (2011). Union decline and wage inequality. Social Forces. https://doi.org/10.1093/sf/soaa001",
+    ].join("\n")
+    const added = await Add.add(
+      lib.store,
+      { file: file(lib.directory, "citing.md", citing), doi: "10.1093/sf/soaa001" },
+      agent(),
+    )
+    expect(added.doi).toMatchObject({ verdict: "mismatch", fields: ["title"] })
+  })
+
+  test("a title hyphenated across a line still matches", async () => {
+    const lib = library()
+    const paper = "Union decline and wage in- equality\n\nUnion decline explains about a fifth of the rise."
+    const added = await Add.add(
+      lib.store,
+      { file: file(lib.directory, "paper.txt", paper), doi: "10.1093/sf/soaa001" },
+      agent(),
+    )
+    expect(added.doi?.verdict).toBe("match")
+  })
+
+  test("a URL already held is checked again when it comes with a DOI", async () => {
+    const lib = library()
+    await Add.add(lib.store, { url: `${origin}/paper` }, agent())
+    const again = await Add.add(lib.store, { url: `${origin}/paper`, doi: "10.1093/sf/other" }, agent())
+    expect(again.status).toBe("existing")
+    expect(again.doi?.verdict).toBe("mismatch")
   })
 })
 

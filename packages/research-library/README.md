@@ -31,15 +31,15 @@ tags (Highwire `citation_*`, Open Graph, `<title>`) are read too. Fields are sto
 A DOI given with a file or a URL is looked up (Crossref, then DataCite) and its citation is matched, field by field and
 without a model, against the copy it came with (#55). A real DOI for another work passes a link check; it does not
 pass this. The copy's own citation tags are compared first; failing those, the opening of its text (a PDF's first two
-pages, otherwise its first 8,000 characters).
+pages, otherwise its first 8,000 characters, stopping at a reference list, which names other works).
 
-| Field  | Against the copy's tags                                     | Against its text                               |
-| ------ | ----------------------------------------------------------- | ---------------------------------------------- |
-| title  | the same words (75% each way; a page `<title>` 50% its way) | the title as a phrase, in order                |
-| author | half the shorter list share a family name                   | a family name found; none found proves nothing |
-| year   | within one year                                             | the year found; not found proves nothing       |
-| venue  | the same, or one abbreviates the other                      | its words found; not found proves nothing      |
-| DOI    | the copy's own `citation_doi`                               | the DOI printed in the text                    |
+| Field  | Against the copy's tags                                     | Against its text                                      |
+| ------ | ----------------------------------------------------------- | ----------------------------------------------------- |
+| title  | the same words (75% each way; a page `<title>` 50% its way) | the title as a phrase, in order (three or more words) |
+| author | half the shorter list share a family name                   | a family name found; none found proves nothing        |
+| year   | within one year                                             | the year found; not found proves nothing              |
+| venue  | the same, or one abbreviates the other                      | its words found; not found proves nothing             |
+| DOI    | the copy's own `citation_doi`                               | the DOI printed in the text                           |
 
 Names are compared without accents, case or hyphens, particles aside ("van der Berg" is "Berg"), and a name written in
 the other order matches only when both of its words do.
@@ -56,9 +56,10 @@ Every verdict is a program artifact (`library.doi-match@1`, output `library-doi-
 its text, holding the DOI's citation fields, each field's result and the thresholds used, so it can be checked again
 from the record alone. `library_add` returns it as `doi`, and anything but `match` says the source needs review, as do
 `library_outline` and `library_read` for a source with a `doi-unverified` identifier. Adding the same bytes again with
-a DOI checks it again: a DOI confirmed then becomes the source's `doi`, in a new revision of the source, and a confirmed
-DOI is never demoted by a later call. For a DOI alone, an open-access PDF whose opening does not carry the DOI's title is
-turned away and the next one tried.
+a DOI checks it again: a DOI confirmed then becomes the source's `doi`, in a new revision of the source that drops the
+unconfirmed ones, and a source holding a `doi` is never given an unconfirmed one by a later call. For a DOI alone, the
+DOI stays the source's: an open-access PDF whose opening names another title is turned away and the next one tried, and
+a scan that cannot be checked is kept with an `unchecked` verdict.
 
 Known limits: a translated title, a title in a script without spaces, and an erratum or "Correction to" record (which
 repeats the title) are not told apart. A claim citing a flagged source does not carry a tier flag yet; that needs a

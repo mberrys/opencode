@@ -13,6 +13,9 @@ import { Render } from "../src/render.js"
 import { Resolve } from "../src/resolve.js"
 import { makePdf, PAPER as PDF } from "./fixture/pdf.js"
 
+/** A scan: a page with no text layer. */
+const SCAN = makePdf([[]])
+
 /** A PDF of another work, as a landing page or shadow source sometimes serves for a DOI. */
 const WRONG = makePdf([
   [
@@ -102,6 +105,12 @@ const server = Bun.serve({
           best_oa_location: { pdf_url: `${origin}/oa/wrong.pdf`, is_oa: true },
           locations: [{ pdf_url: `${origin}/oa/paper.pdf`, is_oa: true }],
         })
+      case "/works/10.1093%2Fsf%2Fscan":
+        return Response.json({ message: { ...WORK, DOI: "10.1093/sf/scan" } })
+      case "/openalex/doi:10.1093%2Fsf%2Fscan":
+        return Response.json({ best_oa_location: { pdf_url: `${origin}/oa/scan.pdf`, is_oa: true }, locations: [] })
+      case "/oa/scan.pdf":
+        return new Response(new Blob([new Uint8Array(SCAN)]), { headers: { "content-type": "application/pdf" } })
       case "/oa/wrong.pdf":
         return new Response(new Blob([new Uint8Array(WRONG)]), { headers: { "content-type": "application/pdf" } })
       case "/busy":
@@ -257,7 +266,17 @@ describe("adding by DOI", () => {
     expect(copy.body.content).toBe("full-text")
     expect(copy.body.retrieved.from).toBe(`${origin}/oa/paper.pdf`)
     expect(graph.get(added.source, "source").body.fields.title.origin).toMatchObject({ service: "crossref" })
-    expect(added.doi).toMatchObject({ verdict: "match", review: false })
+    expect(added.doi).toMatchObject({ verdict: "match", needsReview: false })
+  })
+
+  test("a scanned open-access PDF is kept, and the verdict says it could not be checked (#55)", async () => {
+    const store = library()
+    const added = await Add.add(store, { doi: "10.1093/sf/scan" }, agent())
+    expect(added.status).toBe("no-text")
+    expect(added.doi).toMatchObject({ verdict: "unchecked", needsReview: true })
+    expect(store.graph().get(added.source, "source").body.identifiers).toEqual([
+      { scheme: "doi", value: "10.1093/sf/scan" },
+    ])
   })
 
   test("an open-access PDF of another work is turned away, and the next one is tried (#55)", async () => {
