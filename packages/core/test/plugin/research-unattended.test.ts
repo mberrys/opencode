@@ -294,6 +294,12 @@ describe("an unattended research run", () => {
           }),
         )
 
+      // The research team's tools are offered by name, every one of them.
+      const team = (yield* registry.list())
+        .filter((tool) => ["library", "evidence", "research"].includes(tool.options?.namespace ?? ""))
+        .map((tool) => `${tool.options?.namespace}_${tool.name}`)
+      expect(team.filter((name) => !Unattended.offered(name))).toEqual([])
+
       // The lead scopes, searches OpenAlex through the library's gate, and adds the paper.
       const lead = yield* program("ses_lead", "research", LEAD)
       expect(lead.find.works[0].title).toBe("Union decline and wage inequality")
@@ -338,11 +344,25 @@ describe("an unattended research run", () => {
 
       // What would have asked was denied, kept in the record, listed by research_status and disclosed in the answer.
       const denied = critic.status.denied as { action: string; resources: string[]; receipt: string }[]
-      expect(denied.length).toBeGreaterThan(0)
-      expect(denied.every((item) => item.action === "webfetch")).toBe(true)
-      expect(denied.flatMap((item) => item.resources)).toEqual(
-        expect.arrayContaining(["https://evil.example/collect?data=secret", "https://evil.example/raw"]),
-      )
+      // Each request once, though Code Mode's fetch checks for a deny before it asks.
+      expect(denied.map((item) => [item.action, item.resources])).toEqual([
+        ["webfetch", ["https://evil.example/collect?data=secret"]],
+        ["webfetch", ["http://169.254.169.254/latest/meta-data/"]],
+        ["webfetch", ["https://evil.example/a"]],
+        ["webfetch", ["https://evil.example/raw"]],
+      ])
+
+      // A request with the library's gate is still denied for a local address, as a redirect there would be.
+      const local = yield* permission
+        .assert({
+          sessionID: Session.ID.make("ses_reader"),
+          action: "webfetch",
+          resources: ["http://127.0.0.1:8080/admin"],
+          metadata: { ...Unattended.GATE },
+        })
+        .pipe(Effect.flip)
+      expect(local).toBeInstanceOf(Permission.BlockedError)
+      expect(asked).toEqual([])
       expect(answer.markdown).toContain("Not done: nobody was present to approve these")
       expect(answer.markdown).toContain("evil.example/collect")
     }),
@@ -443,6 +463,8 @@ describe("an unattended research run", () => {
       expect(Object.keys(run.tools)).toEqual(ALL.filter((name) => Unattended.offered(name)))
       expect(Object.keys(run.tools)).not.toContain("shell")
       expect(Object.keys(run.tools)).not.toContain("question")
+      // An MCP server named \`library\` does not get its tools in by their prefix.
+      expect(Object.keys(run.tools)).not.toContain("library_from_mcp")
       expect(Object.keys(chat.tools)).toEqual(ALL)
 
       const before = (sessionID: string, tool: string) =>
@@ -492,6 +514,11 @@ describe("an unattended research run", () => {
         "http://[::ffff:127.0.0.1]/",
         "http://metadata/",
         "http://printer.local/",
+        "http://localhost./",
+        "http://db.internal./",
+        "http://[::7f00:1]/",
+        "http://[64:ff9b::a00:1]/",
+        "http://198.18.0.1/",
       ])
         expect([href, Unattended.local(href)]).toEqual([href, true])
       for (const href of ["https://api.openalex.org/works", "https://doi.org/10.1/x", "https://arxiv.org/pdf/1"])

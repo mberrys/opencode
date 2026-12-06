@@ -54,8 +54,10 @@ subagents it sends inherit. In such a session:
 - Web access goes only through the library tools' gate: `library_find`, `library_add`, `library_add_many` and
   `library_standing` may fetch a URL the program worked out (OpenAlex, Crossref, a DOI's resolution, the PDF a landing
   page links to, redirects), never a URL the model typed or any URL on its host, and never a loopback, link-local or
-  private address. A URL a model types is denied and kept; add the work by DOI instead.
-- Agents are offered the research team's tools only (`library_*`, `evidence_*`, `research_*`, `subagent`,
+  private address (not even when a config allows `webfetch`). A URL a model types asks, so it is denied and kept;
+  add the work by DOI instead. A page that needs JavaScript is not rendered, since a browser follows redirects without
+  asking the gate.
+- Agents are offered the research team's tools only (the `library_`, `evidence_` and `research_` tools, by name, `subagent`,
   `message_parent`, `todowrite`, `skill`, `read`, `glob`, `grep`, Code Mode's `execute`). Shell, raw `webfetch` and
   `websearch`, edits, MCP tools and `question` are not offered, and a call to one, from a Code Mode program too, is
   refused and kept as a denial. A Code Mode program's own `fetch` is denied by the rule above.

@@ -1332,12 +1332,14 @@ function verifies(store: Store.Reader, fragment: ResearchRecord.Revision<"fragme
 /** The receipt that keeps a request an unattended run denied because nobody was present to approve it (unattended.ts). */
 export const DENIED = "research.denied"
 
-export interface Denial {
-  readonly action: string
-  readonly resources: readonly string[]
-  readonly agent: string
-  readonly reason: string
-}
+const DenialSchema = Schema.Struct({
+  action: Schema.String,
+  resources: Schema.Array(Schema.String),
+  agent: Schema.String,
+  reason: Schema.String,
+})
+export interface Denial extends Schema.Schema.Type<typeof DenialSchema> {}
+const decodeDenial = Schema.decodeUnknownOption(Schema.fromJsonString(DenialSchema))
 
 /** The denials kept in a run, and in its lead's session before the protocol started it, oldest first. */
 export function denials(store: Store.Reader, run: string): (Denial & { readonly receipt: string })[] {
@@ -1357,13 +1359,20 @@ export function denials(store: Store.Reader, run: string): (Denial & { readonly 
     if (revision.kind !== "receipt" || revision.body.step.kind !== "tool" || revision.body.step.tool !== DENIED)
       return []
     const step = revision.body.step
-    try {
-      const input = JSON.parse(
-        new TextDecoder().decode(store.readBlob(step.input.digest as Canonical.Digest)),
-      ) as Denial
-      return [{ ...input, receipt: revision.objectId }]
-    } catch {
-      return [{ action: "unknown", resources: [], agent: "unknown", reason: "unreadable", receipt: revision.objectId }]
-    }
+    const input = Option.flatMap(
+      Option.liftThrowable(() => new TextDecoder().decode(store.readBlob(step.input.digest as Canonical.Digest)))(),
+      decodeDenial,
+    )
+    return [
+      {
+        ...Option.getOrElse(input, () => ({
+          action: "unknown",
+          resources: [],
+          agent: "unknown",
+          reason: "unreadable",
+        })),
+        receipt: revision.objectId,
+      },
+    ]
   })
 }

@@ -5,6 +5,7 @@ import { Add, Fetch, Find, Receipt, Script, Standing } from "@opencode/research-
 import { Ref } from "@opencode/research-record"
 import type { Store } from "@opencode/research-store"
 import type { Session } from "@opencode/schema/session"
+import { unattended } from "@opencode/schema/session-metadata"
 import { Tool } from "@opencode/schema/tool"
 import { Effect, Option, Schema } from "effect"
 import path from "node:path"
@@ -72,10 +73,11 @@ export const install = Effect.fn("ResearchTools.install")(function* (
    * Asks the session's rules before each request, redirects included. A refusal is the tool's error. A request for a URL
    * the program worked out carries the library's gate, which an unattended run allows; one for a URL the model typed
    * (`typed`) does not, so in an unattended run it is denied and kept as a denial. Neither does any request to a typed
-   * URL's host, so a URL the program rewrites from a typed one, such as an arXiv abstract's PDF, cannot carry the gate.
+   * URL's site (its last two host labels, any subdomain or port), so a URL the program rewrites from a typed one, such
+   * as an arXiv abstract's PDF, cannot carry the gate.
    */
   const allow = (tool: Tool.Context, typed: readonly (string | undefined)[] = []) => {
-    const named = new Set(typed.flatMap((value) => (value === undefined ? [] : [hostOf(value)])))
+    const named = new Set(typed.flatMap((value) => (value === undefined ? [] : [siteOf(value)])))
     return Effect.map(
       Effect.context<never>(),
       (context) => (url: URL) =>
@@ -87,12 +89,23 @@ export const install = Effect.fn("ResearchTools.install")(function* (
               action: "webfetch",
               resources: [url.href],
               save: ["*"],
-              ...(named.has(url.host.toLowerCase()) ? {} : { metadata: { ...GATE } }),
+              source: { type: "tool", messageID: tool.messageID, id: tool.id },
+              ...(named.has(siteOf(url.href)) ? {} : { metadata: { ...GATE } }),
             })
             .pipe(Effect.as(true)),
         ),
     )
   }
+
+  /**
+   * True for a session nobody is present in (`opencode research run`'s). Its library calls never render a page in
+   * Chromium: a browser follows redirects without asking the gate. A session that cannot be read counts as unattended.
+   */
+  const unattendedSession = (sessionID: Session.ID) =>
+    ctx.session.get({ sessionID }).pipe(
+      Effect.map((session) => unattended(session.metadata)),
+      Effect.orElseSucceed(() => true),
+    )
 
   /** A session's usage so far, as OpenCode keeps it; none when the session cannot be read. */
   const tokensOf = (sessionID: Session.ID) =>
@@ -332,12 +345,17 @@ export const install = Effect.fn("ResearchTools.install")(function* (
             })
           const call = yield* callOf(tool)
           const asked = yield* allow(tool, [input.url])
+          const quiet = yield* unattendedSession(tool.sessionID)
           const added = yield* Effect.tryPromise({
             try: () =>
               Add.add(
                 store(),
                 { ...input, ...(file === undefined ? {} : { file }) },
-                { ...call, allow: (url) => asked(url).catch(() => false) },
+                {
+                  ...call,
+                  allow: (url) => asked(url).catch(() => false),
+                  ...(quiet ? { render: false as const } : {}),
+                },
               ),
             catch: failure,
           })
@@ -381,8 +399,14 @@ export const install = Effect.fn("ResearchTools.install")(function* (
             tool,
             input.works.map((work) => work.url),
           )
+          const quiet = yield* unattendedSession(tool.sessionID)
           const works = yield* Effect.tryPromise({
-            try: () => Add.addMany(store(), input.works, { ...call, allow: (url) => asked(url).catch(() => false) }),
+            try: () =>
+              Add.addMany(store(), input.works, {
+                ...call,
+                allow: (url) => asked(url).catch(() => false),
+                ...(quiet ? { render: false as const } : {}),
+              }),
             catch: failure,
           })
           return {
@@ -1224,10 +1248,13 @@ export function resolveRun<E>(
   })
 }
 
-/** A typed URL's host, lower case; the text itself when it is no URL, which then matches no request. */
-const hostOf = (value: string) => {
+/**
+ * A URL's site: its host name's last two labels, lower case, without a trailing dot. Two hosts of one site share it,
+ * such as export.arxiv.org and arxiv.org. Text that is no URL is its own site, which then matches no request.
+ */
+const siteOf = (value: string) => {
   try {
-    return new URL(value.trim()).host.toLowerCase()
+    return new URL(value.trim()).hostname.toLowerCase().replace(/\.$/, "").split(".").slice(-2).join(".")
   } catch {
     return value
   }

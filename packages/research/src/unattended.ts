@@ -41,8 +41,16 @@ const DENIED = Evidence.DENIED
 export { DENIED }
 export const denials = Evidence.denials
 
-/** The tools an unattended session is offered, by name, besides the research team's own (`library_`, `evidence_`, `research_`). */
+/**
+ * The tools an unattended session is offered, by name: the research team's own, and core's that ask nobody. Named one
+ * by one, so an MCP server called `library` cannot slip its tools in by prefix.
+ */
 export const OFFERED: ReadonlySet<string> = new Set([
+  ...["find", "add", "add_many", "standing", "outline", "read", "grep", "search", "cites"].map(
+    (name) => `library_${name}`,
+  ),
+  ...["quote", "compute", "claim", "gap", "dispute", "stands", "check"].map((name) => `evidence_${name}`),
+  ...["protocol", "claims", "status", "answer"].map((name) => `research_${name}`),
   "subagent",
   "message_parent",
   "todowrite",
@@ -54,9 +62,7 @@ export const OFFERED: ReadonlySet<string> = new Set([
   "execute",
 ])
 
-const TEAM = ["library_", "evidence_", "research_"]
-
-export const offered = (tool: string) => OFFERED.has(tool) || TEAM.some((prefix) => tool.startsWith(prefix))
+export const offered = (tool: string) => OFFERED.has(tool)
 
 export type Denial = Evidence.Denial
 
@@ -75,38 +81,47 @@ const record = (value: unknown): value is Record<string, unknown> => typeof valu
  * local IPv6, and names that resolve only locally. Names are not resolved, so a public name that resolves to a private
  * address is not caught here.
  */
-export function local(href: string) {
-  let host: string
-  try {
-    host = new URL(href).hostname.toLowerCase().replace(/^\[|\]$/g, "")
-  } catch {
-    return true
-  }
+export function local(href: string): boolean {
+  const host = hostnameOf(href)
+  if (host === undefined) return true
   if (host === "" || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true
   if (host.endsWith(".internal") || (!host.includes(".") && isIP(host) === 0)) return true
   if (isIP(host) === 4) {
-    const [a, b] = host.split(".").map(Number)
+    const [a, b] = host.split(".").map(Number) as [number, number]
     return (
       a === 0 ||
       a === 10 ||
       a === 127 ||
-      (a === 100 && b! >= 64 && b! < 128) ||
+      (a === 100 && b >= 64 && b < 128) ||
       (a === 169 && b === 254) ||
-      (a === 172 && b! >= 16 && b! < 32) ||
+      (a === 172 && b >= 16 && b < 32) ||
       (a === 192 && b === 168) ||
-      a! >= 224
+      (a === 198 && (b === 18 || b === 19)) ||
+      a >= 224
     )
   }
   if (isIP(host) === 6) {
-    // An IPv4-mapped address, which URL writes in hex: ::ffff:7f00:1 is 127.0.0.1.
-    const mapped = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
-    if (mapped) {
-      const [high, low] = [parseInt(mapped[1]!, 16), parseInt(mapped[2]!, 16)]
+    // An IPv4-mapped or -compatible address, or NAT64's, which URL writes in hex: ::ffff:7f00:1 is 127.0.0.1.
+    const embedded = host.match(/^(?:::ffff:|::|64:ff9b::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
+    if (embedded) {
+      const [high, low] = [parseInt(embedded[1]!, 16), parseInt(embedded[2]!, 16)]
       return local(`http://${high >> 8}.${high & 255}.${low >> 8}.${low & 255}/`)
     }
     return host === "::" || host === "::1" || /^f[cd]/.test(host) || /^fe[89ab]/.test(host)
   }
   return false
+}
+
+/** A URL's host name, lower case, without brackets or a trailing dot; undefined when it is no URL. */
+function hostnameOf(href: string) {
+  try {
+    return new URL(href).hostname
+      .toLowerCase()
+      .replace(/^\[|\]$/g, "")
+      .replace(/\.$/, "")
+  } catch {
+    return undefined
+  }
 }
 
 export const install = Effect.fn("ResearchUnattended.install")(function* (
@@ -128,8 +143,6 @@ export const install = Effect.fn("ResearchUnattended.install")(function* (
     Effect.gen(function* () {
       const key = JSON.stringify([sessionID, call ?? randomBytes(8).toString("hex"), denial.action, denial.resources])
       if (kept.has(key)) return
-      kept.add(key)
-      if (kept.size > 4096) kept.delete(kept.values().next().value!)
       const run = yield* resolveRun(store, sessionID, (id) => Effect.map(get(id), (session) => session.parentID))
       const actor: Receipt.Actor = {
         program: PROGRAM,
@@ -143,18 +156,22 @@ export const install = Effect.fn("ResearchUnattended.install")(function* (
           initiator: { voice: "agent", id: denial.agent },
         },
       }
-      yield* Effect.sync(() =>
-        Receipt.commit(store(), actor, Receipt.now(actor), stored(DENIED, denial, { denied: true }), []),
-      )
+      yield* Effect.sync(() => {
+        Receipt.commit(store(), actor, Receipt.now(actor), stored(DENIED, denial, { denied: true }), [])
+        kept.add(key)
+        if (kept.size > 4096) kept.delete(kept.values().next().value!)
+      })
     }).pipe(
       Effect.catchCause((cause) => Effect.logWarning("research could not keep a denial in the record", { cause })),
     )
 
   yield* ctx.permission.hook("evaluate", (event) =>
-    event.effect !== "ask"
+    event.effect === "deny" || (event.effect === "allow" && event.action !== "webfetch")
       ? Effect.void
       : Effect.gen(function* () {
           if (!(yield* isMarked(event.sessionID))) return
+          // A config that allows every fetch still does not reach this machine or its network from an unattended run.
+          if (event.effect === "allow" && !event.resources.some(local)) return
           if (
             event.action === "webfetch" &&
             record(event.metadata) &&

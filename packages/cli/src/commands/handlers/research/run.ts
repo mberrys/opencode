@@ -70,7 +70,11 @@ export default Runtime.handler(
     const found = yield* Effect.scoped(
       Effect.map(open(Option.none()), (reader) => {
         const runs = runsSince(reader.graph(), since)
-        return { runs, denied: runs.reduce((sum, item) => sum + Evidence.denials(reader, item.run).length, 0) }
+        // A lead's denials before its protocol belong to each run it starts: count each receipt once.
+        const receipts = new Set(
+          runs.flatMap((item) => Evidence.denials(reader, item.run).map((denial) => denial.receipt)),
+        )
+        return { runs, denied: receipts.size }
       }),
     ).pipe(Effect.catch((error) => Effect.as(report(error.message), undefined)))
     if (found === undefined) return
