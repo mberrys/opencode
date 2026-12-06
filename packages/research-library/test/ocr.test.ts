@@ -60,9 +60,9 @@ describe("reading hOCR", () => {
       ...Array<number>(15).fill(255),
       0,
     ])
-    expect([...Ocr.grey({ width: 2, height: 1, kind: 2, data: new Uint8Array([255, 255, 255, 0, 0, 0]) }).data]).toEqual([
-      255, 0,
-    ])
+    expect([
+      ...Ocr.grey({ width: 2, height: 1, kind: 2, data: new Uint8Array([255, 255, 255, 0, 0, 0]) }).data,
+    ]).toEqual([255, 0])
   })
 })
 
@@ -193,7 +193,9 @@ describe.skipIf(tesseract === undefined)("Tesseract on this machine", () => {
     expect(text).toContain("Union decline explains about a fifth of the rise in wage inequality.")
     expect(text).toContain("1 Introduction")
     // The OCR line sits where the text layer printed it: PAPER draws it at x 72, baseline 620, in 11 pt type.
-    const line = read.blocks.flatMap((block) => block.layout ?? []).find((placed) => placed.box[1] > 615 && placed.box[1] < 625)
+    const line = read.blocks
+      .flatMap((block) => block.layout ?? [])
+      .find((placed) => placed.box[1] > 615 && placed.box[1] < 625)
     expect(line?.box[0]).toBeCloseTo(72, -0.5)
     expect(line!.box[3] - line!.box[1]).toBeGreaterThan(8)
     expect(line!.box[3] - line!.box[1]).toBeLessThan(14)

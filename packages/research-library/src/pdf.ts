@@ -208,7 +208,13 @@ async function scans(
 function isPixels(value: unknown): value is Parameters<typeof Ocr.grey>[0] {
   if (value === null || typeof value !== "object") return false
   const { width, height, data } = value as { width?: unknown; height?: unknown; data?: unknown }
-  return typeof width === "number" && typeof height === "number" && (data instanceof Uint8Array || data instanceof Uint8ClampedArray) && width > 0 && height > 0
+  return (
+    typeof width === "number" &&
+    typeof height === "number" &&
+    (data instanceof Uint8Array || data instanceof Uint8ClampedArray) &&
+    width > 0 &&
+    height > 0
+  )
 }
 
 /**

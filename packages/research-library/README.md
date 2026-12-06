@@ -11,13 +11,13 @@ works on one site still wait their turn, and one failing does not stop the rest.
 source, a copy of the bytes, and the text extracted from them, as far as each could be had. Identical bytes resolve to
 the source that already holds them.
 
-| Result          | Meaning                                                                         |
-| --------------- | ------------------------------------------------------------------------------- |
-| `added`         | Full-text copy and its text.                                                    |
-| `abstract-only` | Only the abstract could be had.                                                 |
-| `metadata-only` | No copy could be had; the citation is kept.                                     |
-| `no-text`       | The copy is stored but has no text: a scanned PDF with no OCR engine at hand.   |
-| `existing`      | These bytes were already in the library.                                        |
+| Result          | Meaning                                                                       |
+| --------------- | ----------------------------------------------------------------------------- |
+| `added`         | Full-text copy and its text.                                                  |
+| `abstract-only` | Only the abstract could be had.                                               |
+| `metadata-only` | No copy could be had; the citation is kept.                                   |
+| `no-text`       | The copy is stored but has no text: a scanned PDF with no OCR engine at hand. |
+| `existing`      | These bytes were already in the library.                                      |
 
 A work held only as an abstract or without text is fetched again on a later add, since a fuller copy may now exist.
 

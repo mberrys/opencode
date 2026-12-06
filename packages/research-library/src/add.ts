@@ -862,7 +862,11 @@ async function extractPdf(bytes: Uint8Array, options: Options): Promise<Extracti
     (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
   )
   if ("error" in read)
-    return { blocks: [], extractor: { id: Pdf.ID, version: Pdf.VERSION }, notes: [`the PDF could not be read: ${read.error}`] }
+    return {
+      blocks: [],
+      extractor: { id: Pdf.ID, version: Pdf.VERSION },
+      notes: [`the PDF could not be read: ${read.error}`],
+    }
   return {
     blocks: read.blocks,
     extractor: { id: Pdf.ID, version: read.ocr === undefined ? Pdf.VERSION : `${Pdf.VERSION}+ocr-${read.ocr.engine}` },
@@ -871,7 +875,9 @@ async function extractPdf(bytes: Uint8Array, options: Options): Promise<Extracti
       ...(read.dropped > 0 ? [`${read.dropped} running header, footer and page-number lines were left out`] : []),
       ...(read.ocr === undefined
         ? []
-        : [`${pages(read.ocr.pages)} had no text layer and ${read.ocr.pages.length === 1 ? "was" : "were"} read by OCR (${read.ocr.engine})`]),
+        : [
+            `${pages(read.ocr.pages)} had no text layer and ${read.ocr.pages.length === 1 ? "was" : "were"} read by OCR (${read.ocr.engine})`,
+          ]),
       ...(read.unread === undefined
         ? []
         : [

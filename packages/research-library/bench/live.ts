@@ -67,11 +67,12 @@ for (const [index, target] of positionals.entries()) {
   const headings = Tree.nodesOf(located.tree, "heading")
   console.log(`  title: ${entry!.title}`)
   console.log(`  copy: ${located.copy.body.mediaType}, ${copy.length} bytes`)
-  console.log(`  extractor: ${located.representation.body.extractor.id} ${located.representation.body.extractor.version}`)
+  console.log(
+    `  extractor: ${located.representation.body.extractor.id} ${located.representation.body.extractor.version}`,
+  )
   console.log(`  text: ${text.length} chars, ${Tree.nodesOf(located.tree, "sentence").length} sentences`)
   console.log(`  outline: ${headings.length} headings`)
-  for (const heading of headings.slice(0, 8))
-    console.log(`    ${heading.text.slice(0, 80)}`)
+  for (const heading of headings.slice(0, 8)) console.log(`    ${heading.text.slice(0, 80)}`)
   console.log(`  opens: ${JSON.stringify(text.slice(0, 160))}`)
 }
 store.close()

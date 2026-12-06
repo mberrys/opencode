@@ -404,7 +404,9 @@ describe("platforms known by their URLs", () => {
     ])
     // A landing page's bare .pdf links still count.
     const landing = `<head><meta name="dc.title" content="A paper"></head><a href="/files/paper.pdf">paper</a>`
-    expect(Resolve.candidates(landing, base).map((each) => each.url.href)).toEqual(["https://wiki.example/files/paper.pdf"])
+    expect(Resolve.candidates(landing, base).map((each) => each.url.href)).toEqual([
+      "https://wiki.example/files/paper.pdf",
+    ])
   })
 
   test("a served page that is an empty shell is told from a real one", () => {
