@@ -413,7 +413,12 @@ async function harness() {
     )
     await execute(
       "thin",
-      { subquestion: "unions", verdict: "enough", reason: "The full text states the decomposition." },
+      {
+        subquestion: "unions",
+        claims: [claim.output.claim],
+        verdict: "enough",
+        reason: "The full text states the decomposition.",
+      },
       "ses-critic",
       "critic",
     )

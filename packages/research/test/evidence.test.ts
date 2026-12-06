@@ -63,6 +63,7 @@ const enough = (store: Store.Store, run: string) => {
         ...(group.key.startsWith("subquestion:")
           ? { subquestion: group.key.slice("subquestion:".length) }
           : { claim: group.key.slice("claim:".length) }),
+        claims: group.claims.map((claim) => claim.objectId),
         verdict: "enough",
         reason: "The full text of the study states it directly.",
       })
@@ -220,12 +221,21 @@ describe("a run", () => {
       reason: "No replication of the decomposition disputes it.",
     })
     // Only the critic judges the evidence, and it names a sub-question the protocol asks.
-    const judge = { subquestion: "unions", verdict: "enough", reason: "A full-text decomposition." } as const
+    const judge = {
+      subquestion: "unions",
+      claims: [claimed.claim],
+      verdict: "enough",
+      reason: "A full-text decomposition.",
+    } as const
     expect(() => Evidence.thin(lib.store, reader(), judge)).toThrow("only the critic")
     expect(() => Evidence.thin(lib.store, critic(started.run), { ...judge, subquestion: "trade" })).toThrow(
       "no sub-question trade",
     )
     expect(() => Evidence.thin(lib.store, critic(started.run), { ...judge, reason: " " })).toThrow("say why")
+    // It judges the claims it read: all of the sub-question's, as they stand.
+    expect(() => Evidence.thin(lib.store, critic(started.run), { ...judge, claims: [] })).toThrow(
+      `rests on claims ${claimed.claim} now`,
+    )
     Evidence.thin(lib.store, critic(started.run), judge)
     expect(Evidence.status(lib.store.graph(), started.run)).toMatchObject({ claims: 1, gaps: 1, open: [] })
     expect(lib.store.verify().ok).toBe(true)

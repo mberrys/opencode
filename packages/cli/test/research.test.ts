@@ -155,7 +155,12 @@ describe("opencode research", () => {
         skills: sources("critic"),
         context: { ...critic.context, initiator: { voice: "agent", id: "critic" } },
       },
-      { subquestion: "density", verdict: "enough", reason: "The full text states both figures." },
+      {
+        subquestion: "density",
+        claims: [claimed.claim],
+        verdict: "enough",
+        reason: "The full text states both figures.",
+      },
     )
     const answered = Evidence.answer(store, actor("session-writer", started.run), {
       sentences: [{ text: "Density fell from 35% to 11%.", claim: claimed.claim }, { text: "Unions will recover." }],

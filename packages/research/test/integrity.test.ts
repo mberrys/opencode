@@ -104,7 +104,13 @@ async function run() {
     verdict: "enough" | "thin",
     reason = "The full text states the figures directly.",
     skills = true,
-  ) => Evidence.thin(store, critic(started.run, skills), { ...target, verdict, reason })
+  ) => {
+    // The critic names every claim it read: the sub-question's claims as they stand.
+    const key = "claim" in target ? `claim:${target.claim}` : `subquestion:${target.subquestion}`
+    const group = Integrity.thinGroups(store.graph(), started.run).find((item) => item.key === key)
+    const claims = group?.claims.map((claim) => claim.objectId) ?? []
+    return Evidence.thin(store, critic(started.run, skills), { ...target, claims, verdict, reason })
+  }
   judge({ subquestion: "unions" }, "enough")
   return { directory, store, short, started, reader, quoted, claimed, compose, judge }
 }
@@ -337,6 +343,11 @@ describe("the integrity check before an answer", () => {
     expect(refused(() => lib.compose(draft)).message).toContain(
       "thin-evidence, sentence 1: the critic judged the evidence on sub-question unions thin: The causal share rests on one abstract",
     )
+    // research_status owes it too, so the lead sends a reader back before the writer.
+    const owed = () => Evidence.status(lib.store.graph(), lib.started.run).open.map((item) => item.detail)
+    expect(owed()).toContain(
+      "the critic judged the evidence on sub-question unions thin: The causal share rests on one abstract; the full decomposition is not read.",
+    )
     // The gap must name a search or fetch made after the judgment: the first add found only the abstract.
     const tool = (name: string) => (entry: { revision: ResearchRecord.Revision }) =>
       entry.revision.kind === "receipt" &&
@@ -368,6 +379,7 @@ describe("the integrity check before an answer", () => {
     const fetched = lib.store.graph().inRun(lib.started.run).findLast(tool("library.add"))!
     expect(fetched.revision.objectId).not.toBe(early.revision.objectId)
     gap(fetched.revision.objectId)
+    expect(owed().filter((detail) => detail.includes("thin"))).toEqual([])
     const written = lib.compose(draft)
     expect(written.markdown).toContain(
       "- Disclosed: the critic judged the evidence on sub-question unions thin: The causal share rests on one abstract; the full decomposition is not read.",

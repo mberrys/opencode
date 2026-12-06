@@ -644,6 +644,10 @@ export const install = Effect.fn("ResearchTools.install")(function* (
         claim: Schema.optional(Schema.String).annotate({
           description: "Only for a claim that answers no sub-question: its id.",
         }),
+        claims: Schema.Array(Schema.String).annotate({
+          description:
+            "The ids of every claim you judge, as research_claims gave them: all of the sub-question's claims. Refused if a reader has added one since.",
+        }),
         verdict: Schema.Literals(["enough", "thin"]),
         reason: Schema.String.annotate({
           description:

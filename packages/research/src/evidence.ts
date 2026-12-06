@@ -324,6 +324,8 @@ export function thin(
   input: {
     readonly subquestion?: string
     readonly claim?: string
+    /** The claims the critic read and judges, by id: refused when the sub-question's claims have changed since. */
+    readonly claims: readonly string[]
     readonly verdict: "enough" | "thin"
     readonly reason: string
   },
@@ -349,14 +351,22 @@ export function thin(
         })()
       : (() => {
           const claim = claimInRun(graph, call, input.claim ?? "")
-          if (claim.body.addresses !== "none" && claim.body.addresses.protocol.objectId === protocol.objectId)
+          const target = Integrity.thinTarget(graph, claim, protocol)
+          if ("subquestion" in target)
             throw new Error(
-              `claim ${claim.objectId} answers sub-question ${claim.body.addresses.subquestion}: judge the sub-question`,
+              `claim ${claim.objectId} answers sub-question ${target.subquestion}: judge the sub-question`,
             )
-          return { claim }
+          return target
         })()
   const group = Integrity.thinGroup(graph, call.context.run, target, graph.lastSeq)
   if (group === undefined) throw new Error("nothing supports it yet, so there is no evidence to judge")
+  // The judgment covers exactly the claims the critic read: a claim a reader added meanwhile asks for a fresh read.
+  const now = group.claims.map((claim) => claim.objectId).toSorted()
+  const read = [...new Set(input.claims)].toSorted()
+  if (now.join(",") !== read.join(","))
+    throw new Error(
+      `the ${group.subject} rests on claims ${now.join(", ")} now; read them with research_claims and judge them all`,
+    )
   const judgment = authored(store, call, "judgment", Receipt.objectId("judgment"), {
     type: "integrity",
     reason,
@@ -651,18 +661,28 @@ export function status(graph: Graph.Graph, run: string, now = new Date(), usage?
       close:
         "send the critic with the claim's id; it attaches each detractor to the claim, or records that its searches found none",
     }))
-  // Whether each sub-question's evidence is enough is the critic's call, made once its evidence is in.
-  const unjudged = Integrity.thinGroups(graph, run).flatMap((group) =>
-    group.judgment !== undefined
-      ? []
-      : [
-          {
-            ...(group.key.startsWith("subquestion:") ? { subquestion: group.key.slice("subquestion:".length) } : {}),
-            detail: `the evidence on ${group.subject} has no critic's judgment of whether it is enough as it now stands (${group.hint})`,
-            close: `send the critic with ${group.subject}; it judges whether the evidence is enough with evidence_thin`,
-          },
-        ],
-  )
+  // Whether each sub-question's evidence is enough is the critic's call, made once its evidence is in. Evidence it
+  // judged thin is owed stronger evidence, or a gap naming the search for it.
+  const unjudged = Integrity.thinGroups(graph, run).flatMap((group) => {
+    const subquestion = group.subquestion === undefined ? {} : { subquestion: group.subquestion }
+    if (group.judgment === undefined)
+      return [
+        {
+          ...subquestion,
+          detail: `the evidence on ${group.subject} has no critic's judgment of whether it is enough as it now stands (${group.hint})`,
+          close: `send the critic with ${group.subject} and its claims; it judges whether the evidence is enough with evidence_thin`,
+        },
+      ]
+    if (group.judgment.body.verdict === "fail" && group.gap === undefined)
+      return [
+        {
+          ...subquestion,
+          detail: `the critic judged the evidence on ${group.subject} thin: ${group.judgment.body.reason}`,
+          close: Integrity.THIN_CLOSE,
+        },
+      ]
+    return []
+  })
   const bare = claims.flatMap((item) =>
     evidenced.has(item.objectId)
       ? []
@@ -923,7 +943,8 @@ export function answer(
   )
   // What the run had spent when it answered, kept with the answer: a later read has no session usage to recount.
   const spentThen = budget(graph, call.context.run, new Date(), usage)
-  // The integrity check (#63): deterministic, recorded whether it passes or not, and refusing while a finding is open.
+  // The integrity check (#63): recorded whether it passes or not, and refusing while a finding is open. It reads the
+  // critic's thin-evidence judgments by this build's critic pin, which the input records for replay.
   const checked: Integrity.Input = {
     run: call.context.run,
     asOfSeq: graph.lastSeq,
@@ -932,6 +953,7 @@ export function answer(
       claim: claims[index] === undefined ? ("none" as const) : ResearchRecord.refOf(claims[index]),
     })),
     budgetOver: spentThen.over,
+    critic: Critic.PIN.digest,
   }
   const verdict = Integrity.check(store, graph, checked)
   const verdictArtifact = recordVerdict(store, call, checked, verdict)
@@ -1214,7 +1236,8 @@ function integrityView(input: {
       })),
     })),
     disclosed: input.verdict.disclosed.map((item) => ({ detail: item.detail })),
-    judged: input.verdict.judged.map((item) => ({ detail: item.detail })),
+    // A verdict recorded before judgments were listed has none.
+    judged: (input.verdict.judged ?? []).map((item) => ({ detail: item.detail })),
   }
 }
 
