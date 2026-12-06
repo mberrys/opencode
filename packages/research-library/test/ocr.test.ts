@@ -9,7 +9,7 @@ import { Ocr } from "../src/ocr.js"
 import { Pdf } from "../src/pdf.js"
 import { Tree } from "../src/tree.js"
 import { Workspace } from "../src/workspace.js"
-import { PAPER } from "./fixture/pdf.js"
+import { makeScanPdf, PAPER } from "./fixture/pdf.js"
 
 /**
  * `fixture/paper-scan.pdf` is page 1 of `PAPER` with no text layer: a 150 dpi greyscale image of it, made with
@@ -104,6 +104,45 @@ describe("OCR in the PDF extractor", () => {
     expect(Tree.encode(Tree.build(offered.blocks, offered.ocr?.pages).tree)).toEqual(
       Tree.encode(Tree.build(plain.blocks).tree),
     )
+  })
+
+  test.each([
+    ["a 1-bit image", {}, 1],
+    ["an image mask", { mask: true }, 1],
+    ["an image inside a form", { form: true }, 1],
+    ["eight strips", { strips: 8 }, 8],
+  ] as const)(
+    "a scan drawn as %s reaches the engine as paper with ink on top, placed over the whole page",
+    async (_, layout, images) => {
+      const { engine, seen } = stub((image) => [
+        // The bar across the top twentieth of the image.
+        {
+          text: "bar",
+          box: [0, 0, image.width, image.height / 20],
+          baseline: image.height / 20,
+          size: image.height / 20,
+        },
+      ])
+      const read = await Pdf.blocks(makeScanPdf(64, 80, layout), { ocr: engine })
+      expect(read.ocr?.pages).toEqual([1])
+      const first = seen[0]!
+      // Ink is dark and paper light, however the PDF stored them.
+      expect(first.data[0]).toBe(0)
+      expect(first.data.at(-1)).toBe(255)
+      // The first image's bar lies along the top of the page, whatever matrices put it there.
+      const placed = read.blocks[0]!.layout![0]!
+      expect(placed.box[0]).toBeCloseTo(0)
+      expect(placed.box[2]).toBeCloseTo(612)
+      expect(placed.box[3]).toBeLessThanOrEqual(792.01)
+      expect(seen).toHaveLength(images)
+    },
+  )
+
+  test("a page tiled from more images than are read is left unread, not half read", async () => {
+    const { engine, seen } = stub(() => [])
+    const read = await Pdf.blocks(makeScanPdf(64, 160, { strips: 20 }), { ocr: engine })
+    expect(seen).toHaveLength(0)
+    expect(read).toMatchObject({ blocks: [], unread: [1] })
   })
 
   test("without an engine a scanned page is named as unread; an engine that fails leaves it unread too", async () => {

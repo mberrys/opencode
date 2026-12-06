@@ -777,9 +777,8 @@ async function fromDoi(doi: string, options: Options): Promise<Draft> {
     })
     if (pdf === undefined) continue
     const extraction = await extractPdf(pdf.bytes, options)
-    const text = opening(extraction.blocks)
-    // A scan has no text to compare: it is kept, and the verdict says it could not be checked.
-    const compared = Match.compare(doi, service.work.fields, { fields: {}, ...(text.trim() === "" ? {} : { text }) })
+    // A scan with no text to compare is kept, and the verdict says it could not be checked.
+    const compared = compareCopy(doi, service.work.fields, { fields: {} }, extraction)
     if (compared.verdict === "mismatch") {
       notes.push(
         `${pdf.url.href} (${candidate.how}) was turned away: ${failedOf(compared).join(", ")} did not match the DOI's`,
@@ -1023,21 +1022,40 @@ interface Checked {
   readonly keep: boolean
 }
 
+/**
+ * A DOI's citation compared with a copy's fields and the opening of its text. OCR can misread a title, so where the
+ * text is OCR-made and does not match, the copy is judged as a scan without text was: on its fields alone.
+ */
+function compareCopy(
+  doi: string,
+  fields: Parameters<typeof Match.compare>[1],
+  stored: Parameters<typeof Match.compare>[2],
+  extraction: Extraction | undefined,
+) {
+  const text = extraction === undefined ? "" : opening(extraction.blocks)
+  const compared = Match.compare(doi, fields, { ...stored, ...(text.trim() === "" ? {} : { text }) })
+  if (compared.verdict !== "mismatch" || extraction?.ocr === undefined) return compared
+  return Match.compare(doi, fields, stored)
+}
+
 /** A given DOI's citation compared with the copy. Undefined when no DOI was given, or the copy is the DOI's abstract. */
 function check(draft: Draft, extraction: Extraction | undefined): Checked | undefined {
   const claimed = draft.claimed
   if (claimed === undefined) return undefined
   const lookup = claimed.lookup
   const cited = lookup === "unknown" || "error" in lookup ? undefined : lookup
-  const text = extraction === undefined ? "" : opening(extraction.blocks)
   const compared =
     cited === undefined
       ? undefined
-      : Match.compare(claimed.doi, cited.fields, {
-          fields: draft.landing?.fields ?? draft.page,
-          ...(draft.titleTagged === undefined ? {} : { citationTitle: draft.titleTagged }),
-          ...(text.trim() === "" ? {} : { text }),
-        })
+      : compareCopy(
+          claimed.doi,
+          cited.fields,
+          {
+            fields: draft.landing?.fields ?? draft.page,
+            ...(draft.titleTagged === undefined ? {} : { citationTitle: draft.titleTagged }),
+          },
+          extraction,
+        )
   const verdict = lookup === "unknown" ? "unknown" : (compared?.verdict ?? "unchecked")
   const trusted = claimed.anchored === true || verdict === "match" || verdict === "differs"
   return {

@@ -8,6 +8,7 @@ import { Add } from "../src/add.js"
 import { Extract } from "../src/extract.js"
 import { Fetch } from "../src/fetch.js"
 import { Metadata } from "../src/metadata.js"
+import type { Ocr } from "../src/ocr.js"
 import { Polite } from "../src/polite.js"
 import { Render } from "../src/render.js"
 import { Resolve } from "../src/resolve.js"
@@ -15,6 +16,9 @@ import { makePdf, PAPER as PDF } from "./fixture/pdf.js"
 
 /** A scan: a page with no text layer. */
 const SCAN = makePdf([[]])
+
+/** Page 1 of `PDF` as a scanned image with no text layer (see ocr.test.ts). */
+const IMAGE_SCAN = new Uint8Array(fs.readFileSync(path.join(import.meta.dir, "fixture", "paper-scan.pdf")))
 
 /** A PDF of another work, as a landing page or shadow source sometimes serves for a DOI. */
 const WRONG = makePdf([
@@ -109,6 +113,15 @@ const server = Bun.serve({
         return Response.json({ message: { ...WORK, DOI: "10.1093/sf/scan" } })
       case "/openalex/doi:10.1093%2Fsf%2Fscan":
         return Response.json({ best_oa_location: { pdf_url: `${origin}/oa/scan.pdf`, is_oa: true }, locations: [] })
+      case "/works/10.1093%2Fsf%2Focr":
+        return Response.json({ message: { ...WORK, DOI: "10.1093/sf/ocr" } })
+      case "/openalex/doi:10.1093%2Fsf%2Focr":
+        return Response.json({
+          best_oa_location: { pdf_url: `${origin}/oa/image-scan.pdf`, is_oa: true },
+          locations: [],
+        })
+      case "/oa/image-scan.pdf":
+        return new Response(new Blob([IMAGE_SCAN]), { headers: { "content-type": "application/pdf" } })
       case "/oa/scan.pdf":
         return new Response(new Blob([new Uint8Array(SCAN)]), { headers: { "content-type": "application/pdf" } })
       case "/oa/wrong.pdf":
@@ -269,6 +282,29 @@ describe("adding by DOI", () => {
     expect(copy.body.retrieved.from).toBe(`${origin}/oa/paper.pdf`)
     expect(graph.get(added.source, "source").body.fields.title.origin).toMatchObject({ service: "crossref" })
     expect(added.doi).toMatchObject({ verdict: "match", needsReview: false })
+  })
+
+  test("an OCR-read scan is checked against the DOI by its text; a misread title does not turn it away", async () => {
+    const reading = (title: string): Ocr.Engine => ({
+      id: "stub",
+      version: "1",
+      language: "eng",
+      read: async () => [
+        { text: title, box: [150, 160, 800, 200], baseline: 195, size: 36 },
+        { text: "Western and Rosenfeld", box: [150, 260, 600, 290], baseline: 285, size: 24 },
+      ],
+    })
+    const read = await Add.add(library(), { doi: "10.1093/sf/ocr" }, agent({ ocr: reading(WORK.title[0]!) }))
+    expect(read.status).toBe("added")
+    expect(read.doi).toMatchObject({ verdict: "match", needsReview: false })
+    // Misread past recognition, it is judged as a scan without text was: kept, and unchecked.
+    const misread = await Add.add(
+      library(),
+      { doi: "10.1093/sf/ocr" },
+      agent({ ocr: reading("Unlon dccline amd wagc incqnality") }),
+    )
+    expect(misread.status).toBe("added")
+    expect(misread.doi).toMatchObject({ verdict: "unchecked", needsReview: true })
   })
 
   test("a scanned open-access PDF is kept, and the verdict says it could not be checked (#55)", async () => {

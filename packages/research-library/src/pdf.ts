@@ -101,7 +101,7 @@ export async function blocks(bytes: Uint8Array, options: Options = {}): Promise<
       const engine = options.ocr
       const images = engine === undefined ? [] : await scans(page, OPS)
       page.cleanup()
-      if (engine === undefined) {
+      if (engine === undefined || images === "unreadable") {
         scanned.push(number)
         continue
       }
@@ -158,14 +158,20 @@ interface Scan {
   readonly matrix: Matrix
 }
 
-/** The least share of a page an image must cover to be read as a scan of it, not a figure or a logo. */
+/** The least share of a page its images must cover together to be read as a scan of it, not a logo or a rule. */
 const SCAN_SHARE = 0.1
-/** The most images of one page that are read, so a page tiled from many small images is not read tile by tile. */
-const MAX_SCANS = 4
+/** Images smaller than this share of the page are left out: ornaments, initials, a seal. */
+const PIECE_SHARE = 0.01
+/** The most images of one page that are read. A page tiled from more is not half read: it is left unread. */
+const MAX_SCANS = 16
 
 /**
- * The images a page paints that cover a tenth of it or more, with where each sits. The current matrix is followed
- * through `save`, `restore` and `transform`, which is all pdf.js leaves of the content stream's geometry.
+ * The images a page paints, with where each sits, when together they cover a tenth of it or more: a scan, or a scan
+ * cut into strips. `unreadable` when the page is a scan that cannot be read whole: tiled from more than `MAX_SCANS`
+ * images, or with an image whose pixels pdf.js did not hand over. The current matrix is followed through `save`,
+ * `restore`, `transform` and form XObjects, which is all pdf.js leaves of the content stream's geometry.
+ *
+ * GUESS: strips are read one by one, so a line that a strip's edge cuts through is misread or lost.
  */
 async function scans(
   page: {
@@ -174,35 +180,51 @@ async function scans(
     readonly objs: { get(id: string, callback: (value: unknown) => void): void }
   },
   OPS: Record<string, number>,
-): Promise<Scan[]> {
+): Promise<Scan[] | "unreadable"> {
   const list = await page.getOperatorList()
   const [x0 = 0, y0 = 0, x1 = 612, y1 = 792] = page.view
   const area = Math.abs((x1 - x0) * (y1 - y0)) || 612 * 792
   const stack: Matrix[] = []
   let matrix = IDENTITY
-  const found: { image: Parameters<typeof Ocr.grey>[0]; matrix: Matrix; share: number }[] = []
+  const placed: { image: unknown; mask: boolean; matrix: Matrix; share: number }[] = []
   for (let index = 0; index < list.fnArray.length; index++) {
     const op = list.fnArray[index]
     const args = list.argsArray[index] ?? []
     if (op === OPS.save) stack.push(matrix)
     else if (op === OPS.restore) matrix = stack.pop() ?? IDENTITY
     else if (op === OPS.transform) matrix = multiply(args as unknown as Matrix, matrix)
+    else if (op === OPS.paintFormXObjectBegin) {
+      stack.push(matrix)
+      // The form's own matrix, which pdf.js may hand over as a typed array.
+      const form = args[0] as ArrayLike<number> | null | undefined
+      if (form?.length === 6) matrix = multiply(Array.from(form) as unknown as Matrix, matrix)
+    } else if (op === OPS.paintFormXObjectEnd) matrix = stack.pop() ?? IDENTITY
     else if (op === OPS.paintImageXObject || op === OPS.paintInlineImageXObject || op === OPS.paintImageMaskXObject) {
       // The unit square's area on the page is the determinant of the matrix.
       const share = Math.abs(matrix[0] * matrix[3] - matrix[1] * matrix[2]) / area
-      if (share < SCAN_SHARE) continue
-      const image =
-        op === OPS.paintImageXObject
-          ? await new Promise<unknown>((resolve) => page.objs.get(args[0] as string, resolve))
-          : args[0]
-      if (!isPixels(image)) continue
-      found.push({ image: op === OPS.paintImageMaskXObject ? { ...image, kind: 1 } : image, matrix, share })
+      if (share >= PIECE_SHARE) placed.push({ image: args[0], mask: op === OPS.paintImageMaskXObject, matrix, share })
     }
   }
+  if (placed.reduce((sum, each) => sum + each.share, 0) < SCAN_SHARE) return []
+  if (placed.length > MAX_SCANS) return "unreadable"
+  const found: Scan[] = []
+  for (const each of placed) {
+    // An image XObject, and a mask's data, are held by id in the page's objects; an inline image is in the operator.
+    const held = typeof each.image === "string" ? await objectOf(page, each.image) : each.image
+    const data = isPixels(held) ? held : undefined
+    const masked =
+      data === undefined && held !== null && typeof held === "object" && "data" in held && typeof held.data === "string"
+        ? await objectOf(page, held.data)
+        : undefined
+    const pixels = data ?? (isPixels(masked) ? masked : undefined)
+    if (pixels === undefined) return "unreadable"
+    found.push({ image: Ocr.grey(each.mask ? { ...pixels, kind: 1 } : pixels), matrix: each.matrix })
+  }
   return found
-    .toSorted((a, b) => b.share - a.share)
-    .slice(0, MAX_SCANS)
-    .map(({ image, matrix }) => ({ image: Ocr.grey(image), matrix }))
+}
+
+function objectOf(page: { readonly objs: { get(id: string, callback: (value: unknown) => void): void } }, id: string) {
+  return new Promise<unknown>((resolve) => page.objs.get(id, resolve))
 }
 
 function isPixels(value: unknown): value is Parameters<typeof Ocr.grey>[0] {
