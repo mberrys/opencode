@@ -19,6 +19,11 @@ import { Resolve } from "./resolve.js"
  * never a failing grade.
  */
 
+/*
+ * `kindOf`, `statusOf`, the notice key and `describe` are read by the research integrity check (version 2), whose
+ * verdicts replay: changing what they answer for a stored answer changes recorded verdicts, so such a change needs a
+ * new integrity check version, as `research/src/integrity.ts` dispatches them.
+ */
 export const CROSSREF = "library.standing.crossref@1"
 export const OPENALEX = "library.standing.openalex@1"
 export const CROSSREF_SCHEMA = "crossref-works-response@1"
@@ -209,10 +214,10 @@ export const CROSSREF_API = "https://api.crossref.org/works/"
 export async function lookup(
   doi: string,
   options: LookupOptions,
-  had: { readonly crossref?: Uint8Array; readonly openalex?: Uint8Array } = {},
+  had: { readonly crossref?: Answer; readonly openalex?: Answer } = {},
 ): Promise<Asked> {
-  const ask = async (url: string, have: Uint8Array | undefined): Promise<Answer> => {
-    if (have !== undefined) return { bytes: have }
+  const ask = async (url: string, have: Answer | undefined): Promise<Answer> => {
+    if (have !== undefined) return have
     return Fetch.get(url, options).then(
       (fetched): Answer => ({ bytes: fetched.bytes }),
       (error: unknown): Answer =>
@@ -230,8 +235,10 @@ export async function lookup(
 
 /**
  * The revisions that record what the services answered for `source`: one artifact per answer whose DOI is the one
- * asked about, holding the answer's bytes. A service that could not be asked, did not know the DOI, or answered for
- * another work writes nothing; the notes say so.
+ * asked about, holding the answer's bytes. A service that could not be asked, did not know the DOI, answered for
+ * another work, or (OpenAlex) said nothing of retraction writes nothing; the notes say so. An answer byte for byte the
+ * same as the newest one stored for the source is not stored again. The standing is read back with `read` once the
+ * revisions are committed, so it is the record's, not only this lookup's.
  */
 export function revisions(
   store: Store.Store,
@@ -242,6 +249,8 @@ export function revisions(
   const notes: string[] = []
   const written: ResearchRecord.Revision<"artifact">[] = []
   const wanted = Match.normalDoi(asked.doi)
+  const graph = store.graph()
+  const stored = newest(store, graph, source.objectId, new Set([wanted]), graph.lastSeq)
   const each = (service: "crossref" | "openalex", answer: Answer) => {
     const name = service === "crossref" ? "Crossref" : "OpenAlex"
     if ("error" in answer)
@@ -254,6 +263,9 @@ export function revisions(
     // OpenAlex merges versions and Crossref has aliases: an answer for another DOI is another work's standing.
     if (Match.normalDoi(doi) !== wanted)
       return notes.push(`${name} answered for ${doi}, not ${asked.doi}, so its answer was not used`)
+    if (service === "openalex" && openalex(text)?.retracted === undefined)
+      return notes.push(`OpenAlex's answer about ${asked.doi} says nothing of retraction, so it was not used`)
+    if (stored[service]?.artifact.body.output.digest === Canonical.blobDigest(answer.bytes)) return
     written.push(
       Receipt.program(store, actor, "artifact", {
         inputs: [ResearchRecord.refOf(source)],
@@ -268,22 +280,7 @@ export function revisions(
   }
   each("crossref", asked.crossref)
   each("openalex", asked.openalex)
-  const answered = (transformation: string) => {
-    const artifact = written.find((item) => item.body.transformation === transformation)
-    const answer = transformation === CROSSREF ? asked.crossref : asked.openalex
-    return artifact === undefined || !("bytes" in answer)
-      ? undefined
-      : { artifact, text: new TextDecoder().decode(answer.bytes) }
-  }
-  const fromCrossref = answered(CROSSREF)
-  const fromOpenAlex = answered(OPENALEX)
-  const standing = derive(
-    source.objectId,
-    [asked.doi],
-    fromCrossref === undefined ? undefined : { artifact: fromCrossref.artifact, parsed: crossref(fromCrossref.text)! },
-    fromOpenAlex === undefined ? undefined : { artifact: fromOpenAlex.artifact, parsed: openalex(fromOpenAlex.text)! },
-  )
-  return { revisions: written, notes, standing }
+  return { revisions: written, notes }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -302,28 +299,45 @@ export function doisOf(graph: Graph.Graph, sourceObjectId: string, asOfSeq = gra
  */
 export function read(store: Store.Reader, graph: Graph.Graph, sourceObjectId: string, asOfSeq = graph.lastSeq): Read {
   const dois = doisOf(graph, sourceObjectId, asOfSeq)
-  const wanted = new Set(dois.map(Match.normalDoi))
+  const latest = newest(store, graph, sourceObjectId, new Set(dois.map(Match.normalDoi)), asOfSeq)
+  return derive(sourceObjectId, dois, latest.crossref, latest.openalex)
+}
+
+/** Each service's newest stored answer about the source for one of `wanted`, newest first so the walk stops early. */
+function newest(
+  store: Store.Reader,
+  graph: Graph.Graph,
+  sourceObjectId: string,
+  wanted: ReadonlySet<string>,
+  asOfSeq: number,
+) {
   const latest = { crossref: undefined, openalex: undefined } as {
     crossref?: { artifact: ResearchRecord.Revision<"artifact">; parsed: Parsed }
     openalex?: { artifact: ResearchRecord.Revision<"artifact">; parsed: { doi: string; retracted?: boolean } }
   }
-  if (wanted.size > 0)
-    for (const entry of graph.referrers(sourceObjectId)) {
-      if (entry.seq > asOfSeq || entry.revision.kind !== "artifact") continue
-      const artifact = entry.revision as ResearchRecord.Revision<"artifact">
-      const transformation = artifact.body.transformation
-      if (transformation !== CROSSREF && transformation !== OPENALEX) continue
-      const text = blob(store, artifact.body.output.digest)
-      if (text === undefined) continue
-      if (transformation === CROSSREF) {
-        const parsed = crossref(text)
-        if (parsed !== undefined && wanted.has(Match.normalDoi(parsed.doi))) latest.crossref = { artifact, parsed }
-      } else {
-        const parsed = openalex(text)
-        if (parsed !== undefined && wanted.has(Match.normalDoi(parsed.doi))) latest.openalex = { artifact, parsed }
-      }
+  if (wanted.size === 0) return latest
+  const entries = graph.referrers(sourceObjectId)
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    if (latest.crossref !== undefined && latest.openalex !== undefined) break
+    const entry = entries[index]!
+    if (entry.seq > asOfSeq || entry.revision.kind !== "artifact") continue
+    const artifact = entry.revision as ResearchRecord.Revision<"artifact">
+    const transformation = artifact.body.transformation
+    if (transformation === CROSSREF && latest.crossref === undefined) {
+      const parsed = parse(store, artifact, crossref)
+      if (parsed !== undefined && wanted.has(Match.normalDoi(parsed.doi))) latest.crossref = { artifact, parsed }
     }
-  return derive(sourceObjectId, dois, latest.crossref, latest.openalex)
+    if (transformation === OPENALEX && latest.openalex === undefined) {
+      const parsed = parse(store, artifact, openalex)
+      if (parsed !== undefined && wanted.has(Match.normalDoi(parsed.doi))) latest.openalex = { artifact, parsed }
+    }
+  }
+  return latest
+}
+
+function parse<T>(store: Store.Reader, artifact: ResearchRecord.Revision<"artifact">, read: (text: string) => T) {
+  const text = blob(store, artifact.body.output.digest)
+  return text === undefined ? undefined : read(text)
 }
 
 function derive(
@@ -423,14 +437,17 @@ export async function refresh(
 ) {
   const started = Receipt.now(options)
   const graph = store.graph()
-  const ids = sources ?? [
-    ...new Set(
-      graph
-        .ofKind("source")
-        .filter((entry) => graph.isHead(entry))
-        .map((entry) => entry.revision.objectId),
-    ),
-  ]
+  const ids =
+    sources !== undefined
+      ? [...new Set(sources)]
+      : [
+          ...new Set(
+            graph
+              .ofKind("source")
+              .filter((entry) => graph.isHead(entry))
+              .map((entry) => entry.revision.objectId),
+          ),
+        ]
   const results: { source: string; doi?: string; asked: boolean; notes: readonly string[] }[] = []
   const written: ResearchRecord.Revision<"artifact">[] = []
   for (const id of ids) {
@@ -451,7 +468,12 @@ export async function refresh(
     results.push({ source: id, doi, asked: true, notes: made.notes })
   }
   const output = {
-    sources: results.map(({ source, doi, asked }) => ({ source, ...(doi === undefined ? {} : { doi }), asked })),
+    sources: results.map(({ source, doi, asked, notes }) => ({
+      source,
+      ...(doi === undefined ? {} : { doi }),
+      asked,
+      notes,
+    })),
   }
   const committed = Receipt.commit(
     store,

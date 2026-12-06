@@ -609,6 +609,17 @@ describe("sources with a notice (#59)", () => {
     expect(AnswerRender.markdown(view)).toContain("The record learned of this after the answer was checked.")
   })
 
+  test("recorded verdicts replay to the same digest after later answers land past their fence", async () => {
+    const lib = await run()
+    answered(lib, [RETRACTION])
+    refused(() => lib.compose([{ text: DRAFT, claim: lib.claimed.claim }]))
+    answered(lib, [RETRACTION, CORRECTION], true)
+    const checked = await Evidence.check(lib.store, lib.started.run)
+    const integrity = checked.replay.entries.filter((entry) => entry.step === `tool ${Integrity.TOOL}`)
+    expect(integrity.map((entry) => entry.status)).toEqual(["match"])
+    expect(checked.record.ok).toBe(true)
+  })
+
   test("a version 1 receipt still replays as version 1, with three checks", async () => {
     const lib = await run()
     answered(lib, [RETRACTION])

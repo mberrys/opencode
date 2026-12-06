@@ -119,7 +119,7 @@ interface Draft {
   /** The copy's text, when it was already extracted to check it. */
   readonly extraction?: Extraction
   /** What OpenAlex answered for the DOI, when it was asked for an open-access copy: its standing reads the same answer. */
-  readonly openalex?: Uint8Array
+  readonly openalex?: Standing.Answer
   /** What Crossref and OpenAlex answered about the DOI's standing. Recorded only if the DOI is confirmed. */
   readonly standing?: Standing.Asked
   readonly notes: readonly string[]
@@ -307,7 +307,6 @@ async function commit(store: Store.Store, input: Input, options: Options, starte
       copy: existing.copy,
       ...(representation === undefined ? {} : { representation: ResearchRecord.refOf(representation) }),
       ...(rechecked === undefined ? {} : { doi: rechecked.doi }),
-      ...(standing?.check === undefined ? {} : { standing: standing.check }),
     }
     // A proposed title still counts: it is recorded against the source that already holds the bytes.
     const metadata =
@@ -320,14 +319,15 @@ async function commit(store: Store.Store, input: Input, options: Options, starte
     ])
     return {
       ...output,
+      ...(standing === undefined ? {} : { standing: checkOf(store, standing) }),
       receipt: committed.receipt,
       seq: committed.seq,
       notes: [
         "these bytes were already in the library",
         ...(representation === undefined ? [] : ["their text had not been extracted, and now is"]),
         ...(extracted?.notes ?? []),
-        ...(rechecked === undefined ? [] : [rechecked.note]),
         ...(standing?.notes ?? []),
+        ...(rechecked === undefined ? [] : [rechecked.note]),
       ],
     }
   }
@@ -340,10 +340,15 @@ async function commit(store: Store.Store, input: Input, options: Options, starte
       ? {}
       : { representation: ResearchRecord.refOf(revisions.representation) }),
     ...(revisions.doi === undefined ? {} : { doi: revisions.doi }),
-    ...(revisions.standing === undefined ? {} : { standing: revisions.standing }),
   }
   const committed = Receipt.commit(store, options, started, tool(input, output), revisions.all)
-  return { ...output, receipt: committed.receipt, seq: committed.seq, notes: [...draft.notes, ...revisions.notes] }
+  return {
+    ...output,
+    ...(revisions.standing === undefined ? {} : { standing: checkOf(store, revisions.standing) }),
+    receipt: committed.receipt,
+    seq: committed.seq,
+    notes: [...draft.notes, ...revisions.notes],
+  }
 }
 
 /**
@@ -444,7 +449,7 @@ async function acquire(input: Input, options: Options): Promise<Draft> {
     .filter((item) => item !== undefined)
     .find((item) => item.name === "crossref" && Match.normalDoi(stringField(item.fields.DOI) ?? "") === wanted)
   const standing = await Standing.lookup(doi, options, {
-    ...(fromCrossref === undefined ? {} : { crossref: fromCrossref.response }),
+    ...(fromCrossref === undefined ? {} : { crossref: { bytes: fromCrossref.response } }),
     ...(draft.openalex === undefined ? {} : { openalex: draft.openalex }),
   })
   return { ...draft, standing }
@@ -630,7 +635,7 @@ interface Followed {
   readonly bytes: Uint8Array
   readonly pdf?: Fetch.Fetched
   /** OpenAlex's answer, when it was asked for an open-access copy. */
-  readonly openalex?: Uint8Array
+  readonly openalex?: Standing.Answer
   readonly notes: readonly string[]
 }
 
@@ -646,7 +651,7 @@ async function follow(
   before: readonly string[],
 ): Promise<Followed> {
   const notes: string[] = [...before]
-  const sink: { openalex?: Uint8Array } = {}
+  const sink: { openalex?: Standing.Answer } = {}
   let url = page.url
   let bytes = page.bytes
   let html = new TextDecoder().decode(bytes)
@@ -735,17 +740,19 @@ async function pdfAt(url: URL, options: Options, tried: Set<string>): Promise<Fe
 }
 
 /** The open-access copies OpenAlex lists for a DOI. Not finding the work, or not reaching OpenAlex, is a note. */
-async function openAccess(doi: string, options: Options, notes: string[], sink?: { openalex?: Uint8Array }) {
+async function openAccess(doi: string, options: Options, notes: string[], sink?: { openalex?: Standing.Answer }) {
   const url = `${options.openalex ?? Resolve.OPENALEX}doi:${encodeURIComponent(doi)}`
   // OpenAlex answers a DOI it does not hold with 404, which is an answer: it lists no copy.
   const fetched = await Fetch.get(url, options).catch((error: unknown) => {
     if (error instanceof Fetch.FetchError && error.status === 404) return null
     notes.push(`OpenAlex could not be asked for an open-access copy of ${doi}: ${message(error)}`)
+    if (sink !== undefined) sink.openalex = { error: message(error) }
     return undefined
   })
+  if (fetched === null && sink !== undefined) sink.openalex = { found: false }
   if (fetched === null) notes.push(`OpenAlex lists no open-access copy of ${doi}`)
   if (fetched === undefined || fetched === null) return []
-  if (sink !== undefined) sink.openalex = fetched.bytes
+  if (sink !== undefined) sink.openalex = { bytes: fetched.bytes }
   const found = Resolve.openAlexLocations(new TextDecoder().decode(fetched.bytes))
   if (found.length === 0) notes.push(`OpenAlex lists no open-access copy of ${doi}`)
   return found
@@ -754,7 +761,7 @@ async function openAccess(doi: string, options: Options, notes: string[], sink?:
 async function fromDoi(doi: string, options: Options): Promise<Draft> {
   const notes: string[] = []
   // Crossref gives the citation and OpenAlex the open-access copies; they are different hosts, so both are asked at once.
-  const sink: { openalex?: Uint8Array } = {}
+  const sink: { openalex?: Standing.Answer } = {}
   const [service, located] = await Promise.all([crossref(doi, options), openAccess(doi, options, notes, sink)])
   if (service === undefined) throw new Error(`Crossref does not know the DOI ${doi}`)
   const cited = { name: "crossref", type: service.work.type, fields: service.work.fields, response: service.response }
@@ -878,7 +885,7 @@ function build(store: Store.Store, input: Input, options: Options, draft: Draft,
   const built = assemble(store, options, draft, extraction, source, copyBlob)
   const standing = standingOf(store, options, draft, source)
   const extra = { all: standing?.revisions ?? [], notes: standing?.notes ?? [] }
-  const withStanding = standing?.check === undefined ? {} : { standing: standing.check }
+  const withStanding = standing === undefined ? {} : { standing }
   if (checked === undefined)
     return {
       ...built,
@@ -893,7 +900,7 @@ function build(store: Store.Store, input: Input, options: Options, draft: Draft,
     ...withStanding,
     doi: verdict.doi,
     all: [...built.all, verdict.artifact, ...extra.all, ...metadata],
-    notes: [...built.notes, verdict.note, ...extra.notes],
+    notes: [...built.notes, ...extra.notes, verdict.note],
   }
 }
 
@@ -911,20 +918,22 @@ function standingOf(store: Store.Store, options: Options, draft: Draft, source: 
   // The DOI's own verdict already says it needs review; its standing waits until it is confirmed.
   if (!confirmed) return undefined
   const made = Standing.revisions(store, options, source, asked)
-  const check: StandingCheck = {
-    doi: asked.doi,
-    status: made.standing.status,
-    needsReview: [...Standing.BLOCKING, ...Standing.DISCLOSED].includes(made.standing.status),
-    detail: Standing.describe(made.standing),
-    artifacts: made.standing.read,
+  return { revisions: made.revisions, notes: made.notes, doi: asked.doi, source: source.objectId }
+}
+
+/**
+ * What `library_add` reports of a source's standing, read from the record once the answers are committed: an earlier
+ * notice still counts when this lookup could not be made.
+ */
+function checkOf(store: Store.Store, standing: { readonly doi: string; readonly source: string }): StandingCheck {
+  const read = Standing.read(store, store.graph(), standing.source)
+  return {
+    doi: standing.doi,
+    status: read.status,
+    needsReview: [...Standing.BLOCKING, ...Standing.DISCLOSED].includes(read.status),
+    detail: Standing.describe(read),
+    artifacts: read.read,
   }
-  const said =
-    check.status === "unchecked" || check.status === "no-notice"
-      ? []
-      : [
-          `the work's standing: ${check.detail}; claims citing it ${Standing.BLOCKING.includes(check.status) ? "are held until the researcher reviews it" : "disclose it"}`,
-        ]
-  return { revisions: made.revisions, notes: [...made.notes, ...said], check }
 }
 
 /** The source's copy and its text, as far as each could be had. */

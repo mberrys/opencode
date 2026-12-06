@@ -79,6 +79,8 @@ export interface Verdict {
 export interface StandingRead {
   readonly source: string
   readonly status: Standing.Status
+  /** The notices' digest: a later read with another key learned something this verdict did not see. */
+  readonly key: string
   readonly detail: string
   readonly read: readonly Ref.Exact[]
 }
@@ -694,7 +696,13 @@ function standingFindings(store: Store.Reader, graph: Graph.Graph, input: Input,
     // One per disclosure: a corrected source cited by two sentences of one claim is disclosed once.
     disclosed: [...new Map(disclosed.map((item) => [item.key, item])).values()],
     read: [...read.values()]
-      .map((item) => ({ source: item.source, status: item.status, detail: Standing.describe(item), read: item.read }))
+      .map((item) => ({
+        source: item.source,
+        status: item.status,
+        key: item.key,
+        detail: Standing.describe(item),
+        read: item.read,
+      }))
       .toSorted((a, b) => a.source.localeCompare(b.source)),
   }
 }

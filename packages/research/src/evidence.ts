@@ -1066,7 +1066,8 @@ export function view(
       const standing = standingOf(source.objectId)
       if (reference === undefined || !shown(standing.status)) return []
       const recorded = checked?.find((entry) => entry.source === source.objectId)
-      const since = input.integrity !== undefined && recorded?.status !== standing.status
+      const since =
+        input.integrity !== undefined && (recorded?.status !== standing.status || recorded.key !== standing.key)
       return [
         {
           source: reference,

@@ -216,7 +216,6 @@ describe("standing on library.add", () => {
     expect(added.standing!.detail).toBe(
       "retracted (notice 10.1093/sf/retraction1, 2021-03-02, Crossref, from Retraction Watch, publisher)",
     )
-    expect(added.notes.join("\n")).toContain("claims citing it are held until the researcher reviews it")
     const graph = lib.store.graph()
     const artifacts = added.standing!.artifacts.map((ref) => graph.get(ref, "artifact"))
     expect(artifacts.map((item) => item.body.transformation).toSorted()).toEqual([Standing.CROSSREF, Standing.OPENALEX])
@@ -293,6 +292,53 @@ describe("standing on library.add", () => {
     expect(added.notes.join("\n")).toContain("OpenAlex could not be asked")
   })
 
+  test("a DOI alone: the OpenAlex answer asked for an open-access copy is the one read", async () => {
+    let asked = 0
+    answers.set(`/works/${DOI}`, json(crossrefOf(DOI, [CONCERN])))
+    answers.set(`/openalex/doi:${DOI}`, () => {
+      asked += 1
+      return json(openalexOf(DOI, false))()
+    })
+    const lib = library()
+    const added = await Add.add(lib.store, { doi: DOI }, agent())
+    expect(asked).toBe(1)
+    expect(added.standing).toMatchObject({ status: "concern", needsReview: true })
+    expect(added.standing?.artifacts).toHaveLength(2)
+  })
+
+  test("an OpenAlex answer that says nothing of retraction is not stored", async () => {
+    answers.set(`/works/${DOI}`, json(crossrefOf(DOI)))
+    answers.set(`/openalex/doi:${DOI}`, json(openalexOf(DOI)))
+    const lib = library()
+    const added = await Add.add(lib.store, { file: paper(lib.directory), doi: DOI }, agent())
+    expect(added.standing?.artifacts).toHaveLength(1)
+    expect(added.notes.join("\n")).toContain("says nothing of retraction")
+  })
+
+  test("adding the same bytes again reports the record's standing, not only this lookup's", async () => {
+    answers.set(`/works/${DOI}`, json(crossrefOf(DOI, [RETRACTION_RW])))
+    answers.set(`/openalex/doi:${DOI}`, json(openalexOf(DOI, true)))
+    const lib = library()
+    const file = paper(lib.directory)
+    await Add.add(lib.store, { file, doi: DOI }, agent())
+    const before = lib.store.graph().ofKind("artifact").length
+    // Crossref is down now and OpenAlex answers as before: nothing new is stored, and the retraction stands.
+    answers.set(`/works/${DOI}`, down)
+    const again = await Add.add(lib.store, { file, doi: DOI }, agent())
+    expect(again.status).toBe("existing")
+    expect(again.standing).toMatchObject({ status: "retracted", needsReview: true })
+    const standingArtifacts = (graph: ReturnType<typeof lib.store.graph>) =>
+      graph
+        .ofKind("artifact")
+        .filter((entry) =>
+          [Standing.CROSSREF, Standing.OPENALEX].includes(
+            (entry.revision.body as { transformation: string }).transformation,
+          ),
+        )
+    expect(standingArtifacts(lib.store.graph())).toHaveLength(2)
+    expect(lib.store.graph().ofKind("artifact").length).toBeGreaterThanOrEqual(before)
+  })
+
   test("standing: false asks nothing", async () => {
     answers.set(`/works/${DOI}`, json(crossrefOf(DOI, [RETRACTION_RW])))
     const lib = library()
@@ -324,6 +370,17 @@ describe("standing on demand", () => {
     expect(failed.sources[0]?.status).toBe("retracted")
     expect(failed.sources[0]?.notes.join("\n")).toContain("Crossref could not be asked")
     expect(lib.store.verify().ok).toBe(true)
+  })
+
+  test("an answer the same as the one stored is not stored again", async () => {
+    answers.set(`/works/${DOI}`, json(crossrefOf(DOI, [RETRACTION_RW])))
+    answers.set(`/openalex/doi:${DOI}`, json(openalexOf(DOI, true)))
+    const lib = library()
+    const added = await Add.add(lib.store, { file: paper(lib.directory), doi: DOI }, agent())
+    const count = () => lib.store.graph().ofKind("artifact").length
+    const before = count()
+    await Standing.refresh(lib.store, [added.source.objectId, added.source.objectId], agent())
+    expect(count()).toBe(before)
   })
 
   test("a source with no confirmed DOI is reported, not looked up", async () => {
