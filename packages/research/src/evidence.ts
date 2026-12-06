@@ -1,13 +1,13 @@
 export * as Evidence from "./evidence.js"
 
 import { Canonical, Fragment, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
-import { Compute, Receipt, Script, Skill, Tree, Workspace } from "@opencode/research-library"
+import { Compute, Receipt, Script, Tree, Workspace } from "@opencode/research-library"
 import { Replay, type Store } from "@opencode/research-store"
 import { Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
 import { AnswerRender } from "./answer-render.js"
+import { Critic } from "./critic.js"
 import { Integrity } from "./integrity.js"
-import { sources } from "./skills.js"
 
 /** One tool call: who acts, in which context, and the call's idempotency key. */
 export type Call = Receipt.Actor
@@ -249,6 +249,8 @@ export function dispute(
     readonly fragment: string
     readonly role: "challenges" | "qualifies"
     readonly note: string
+    /** The words of the claim the quote disputes, copied exactly from the claim, hedges included. */
+    readonly part: string
   },
 ) {
   const started = Receipt.now(call)
@@ -256,14 +258,26 @@ export function dispute(
   if (note === "") throw new Error("say in the note what the quote disputes in the claim")
   const graph = store.graph()
   const target = claimInRun(graph, call, input.claim)
+  // A detractor disputes the claim as it was made: the part it names must be the claim's own words.
+  const part = input.part.trim()
+  if (part === "" || !target.body.text.includes(part))
+    throw new Error(
+      `copy the words you dispute exactly from the claim, hedges included; the claim says: "${target.body.text}"`,
+    )
   const link = authored(store, call, "evidence", Receipt.objectId("evidence"), {
     claim: ResearchRecord.refOf(target),
     role: input.role,
     basis: quoted(graph, call, input.fragment, "dispute"),
     note,
   })
+  const disputed = authored(store, call, "judgment", Receipt.objectId("judgment"), {
+    type: "disputed-part",
+    reason: note,
+    evidence: ResearchRecord.refOf(link),
+    part,
+  })
   const result = { evidence: link.objectId }
-  const written = Receipt.commit(store, call, started, stored("evidence.dispute", input, result), [link])
+  const written = Receipt.commit(store, call, started, stored("evidence.dispute", input, result), [link, disputed])
   return { ...result, receipt: written.receipt.objectId }
 }
 
@@ -294,6 +308,64 @@ export function stands(
   )
   const result = { judgments: judgments.map((item) => item.objectId) }
   const written = Receipt.commit(store, call, started, stored("evidence.stands", input, result), judgments)
+  return { ...result, receipt: written.receipt.objectId }
+}
+
+/**
+ * The critic's judgment on whether a sub-question's evidence is enough for an academic answer: an `integrity`
+ * judgment, mode `thin-evidence`, resting on the sub-question's claims and the evidence that counts for them as they
+ * stand. A model decides it, not a rule: one abstract may be enough for a narrow factual point and three full texts
+ * too little for a causal one. The integrity check refuses an answer on a sub-question judged thin, or not judged as
+ * its evidence now stands. Only the critic may judge.
+ */
+export function thin(
+  store: Store.Store,
+  call: Call,
+  input: {
+    readonly subquestion?: string
+    readonly claim?: string
+    readonly verdict: "enough" | "thin"
+    readonly reason: string
+  },
+) {
+  const started = Receipt.now(call)
+  if (call.context.initiator.id !== CRITIC)
+    throw new Error("only the critic judges whether evidence is enough; send the critic with the sub-question")
+  const reason = input.reason.trim()
+  if (reason === "") throw new Error("say why the evidence is enough or thin, in one or two sentences")
+  if ((input.subquestion === undefined) === (input.claim === undefined))
+    throw new Error("name either the sub-question or, for a claim that answers none, the claim")
+  const graph = store.graph()
+  const protocol = protocolOf(graph, call.context.run)
+  if (protocol === undefined) throw new Error("this run has no protocol")
+  const target =
+    input.subquestion !== undefined
+      ? (() => {
+          if (!protocol.body.subquestions.some((item) => item.id === input.subquestion))
+            throw new Error(
+              `the protocol has no sub-question ${input.subquestion}; it asks ${protocol.body.subquestions.map((item) => item.id).join(", ")}`,
+            )
+          return { subquestion: input.subquestion }
+        })()
+      : (() => {
+          const claim = claimInRun(graph, call, input.claim ?? "")
+          if (claim.body.addresses !== "none" && claim.body.addresses.protocol.objectId === protocol.objectId)
+            throw new Error(
+              `claim ${claim.objectId} answers sub-question ${claim.body.addresses.subquestion}: judge the sub-question`,
+            )
+          return { claim }
+        })()
+  const group = Integrity.thinGroup(graph, call.context.run, target, graph.lastSeq)
+  if (group === undefined) throw new Error("nothing supports it yet, so there is no evidence to judge")
+  const judgment = authored(store, call, "judgment", Receipt.objectId("judgment"), {
+    type: "integrity",
+    reason,
+    mode: Integrity.THIN,
+    verdict: input.verdict === "enough" ? "pass" : "fail",
+    rests: group.rests,
+  })
+  const result = { judgment: judgment.objectId, verdict: input.verdict, rests: group.rests.length }
+  const written = Receipt.commit(store, call, started, stored("evidence.thin", input, result), [judgment])
   return { ...result, receipt: written.receipt.objectId }
 }
 
@@ -476,29 +548,13 @@ export interface Open {
 }
 
 /** The anti reader's agent id. */
-export const CRITIC = "critic"
+export const CRITIC = Critic.ID
 
 /** The call id prefix of a captured model call: `model:<process>#<n>`, numbered per run in each process. */
 export const MODEL_CALL = "model:"
 
-/** The skill every critic receipt pins. A revision is the critic's only when the receipt that wrote it pins it. */
-const DETRACTORS = (() => {
-  const source = sources(CRITIC).find((item) => item.name === "find-detractors")
-  if (source === undefined) throw new Error("the critic is not given the find-detractors skill")
-  return Skill.prepare(source).pin
-})()
-
 /** True when the critic wrote `revision`: its initiator is the critic, and its receipt pins the critic's skill. */
-export function byCritic(graph: Graph.Graph, revision: ResearchRecord.Revision) {
-  if (revision.context === "none" || revision.context.initiator.id !== CRITIC) return false
-  return graph
-    .writers(ResearchRecord.refOf(revision))
-    .some(
-      (entry) =>
-        entry.revision.kind === "receipt" &&
-        entry.revision.body.skills.some((pin) => pin.name === DETRACTORS.name && pin.digest === DETRACTORS.digest),
-    )
-}
+export const byCritic = Critic.wrote
 
 /**
  * The critic's pass over one claim: `disputed` when it attached a detractor to the claim, `stands` when it recorded
@@ -506,7 +562,12 @@ export function byCritic(graph: Graph.Graph, revision: ResearchRecord.Revision) 
  */
 export function criticOf(graph: Graph.Graph, claim: ResearchRecord.Revision<"claim">) {
   const links = evidenceOf(graph, ResearchRecord.refOf(claim))
-  if (links.some((link) => link.body.role !== "supports" && byCritic(graph, link))) return "disputed" as const
+  if (
+    links.some(
+      (link) => link.body.role !== "supports" && byCritic(graph, link) && disputedPart(graph, link) !== undefined,
+    )
+  )
+    return "disputed" as const
   const judged = links.some((link) =>
     graph
       .referrers(link.objectId)
@@ -519,6 +580,24 @@ export function criticOf(graph: Graph.Graph, claim: ResearchRecord.Revision<"cla
       ),
   )
   return judged ? ("stands" as const) : ("none" as const)
+}
+
+/**
+ * The words of its claim a detractor disputes, as the critic recorded them with it; undefined for a detractor that names
+ * none, which is not counted as the critic's pass: a detractor is held to the claim as it was made.
+ */
+export function disputedPart(graph: Graph.Graph, link: ResearchRecord.Revision<"evidence">) {
+  const found = graph
+    .referrers(link.objectId)
+    .map((entry) => entry.revision)
+    .findLast(
+      (revision) =>
+        revision.kind === "judgment" &&
+        revision.body.type === "disputed-part" &&
+        Ref.equals(revision.body.evidence, ResearchRecord.refOf(link)) &&
+        byCritic(graph, revision),
+    )
+  return found?.kind === "judgment" && found.body.type === "disputed-part" ? found.body.part : undefined
 }
 
 /**
@@ -572,12 +651,24 @@ export function status(graph: Graph.Graph, run: string, now = new Date(), usage?
       close:
         "send the critic with the claim's id; it attaches each detractor to the claim, or records that its searches found none",
     }))
+  // Whether each sub-question's evidence is enough is the critic's call, made once its evidence is in.
+  const unjudged = Integrity.thinGroups(graph, run).flatMap((group) =>
+    group.judgment !== undefined
+      ? []
+      : [
+          {
+            ...(group.key.startsWith("subquestion:") ? { subquestion: group.key.slice("subquestion:".length) } : {}),
+            detail: `the evidence on ${group.subject} has no critic's judgment of whether it is enough as it now stands (${group.hint})`,
+            close: `send the critic with ${group.subject}; it judges whether the evidence is enough with evidence_thin`,
+          },
+        ],
+  )
   const bare = claims.flatMap((item) =>
     evidenced.has(item.objectId)
       ? []
       : [{ detail: `the claim "${item.body.text}" has no evidence`, close: "cite a fragment, or drop the claim" }],
   )
-  const owed = [...unanswered, ...unchecked]
+  const owed = [...unanswered, ...unchecked, ...unjudged]
   const asked = (protocol?.body.subquestions ?? []).map((item) => item.id)
   const unfinished = budget.over ? new Set(unanswered.map((item) => item.subquestion)) : new Set<string>()
   return {
@@ -1018,6 +1109,7 @@ export function view(
               quote: fragment.body.selector.quote,
               role: link.body.role,
               detractor: link.body.role !== "supports" && byCritic(graph, link),
+              ...(link.body.role === "supports" ? {} : withPart(disputedPart(graph, link))),
               note: link.body.note,
               verified: known.verified(ResearchRecord.refOf(fragment)),
             }
@@ -1122,6 +1214,7 @@ function integrityView(input: {
       })),
     })),
     disclosed: input.verdict.disclosed.map((item) => ({ detail: item.detail })),
+    judged: input.verdict.judged.map((item) => ({ detail: item.detail })),
   }
 }
 
@@ -1154,6 +1247,8 @@ export function unbacked(text: string, stated: readonly number[]) {
     ),
   ]
 }
+
+const withPart = (part: string | undefined) => (part === undefined ? {} : { disputes: part })
 
 /** A revision written by the call's initiator, the agent or the researcher, in the call's context. */
 function authored<K extends ResearchRecord.Kind>(

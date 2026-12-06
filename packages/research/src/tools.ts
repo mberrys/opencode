@@ -603,6 +603,10 @@ export const install = Effect.fn("ResearchTools.install")(function* (
         fragment: Schema.String,
         role: Schema.Literals(["challenges", "qualifies"]),
         note: Schema.String.annotate({ description: "What the quote disputes in the claim, in one sentence." }),
+        part: Schema.String.annotate({
+          description:
+            "The words of the claim the quote disputes, copied exactly from the claim, hedges included. A detractor disputes the claim as it was made, not a stronger one.",
+        }),
       }),
       output: Schema.Struct({ evidence: Schema.String, receipt: Schema.String }),
       execute: (input, tool) =>
@@ -625,6 +629,39 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       execute: (input, tool) =>
         run(tool, (call) => Evidence.stands(store(), call, input)).pipe(
           Effect.map((result) => ({ output: result, content: `claim ${input.claim} stands` })),
+        ),
+    })
+
+    editor.add({
+      name: "thin",
+      description:
+        "Judge whether a sub-question's evidence is enough for an academic answer, once you have passed over its claims. You judge all of the run's claims on the sub-question and the evidence that counts for them, as they stand now; new evidence asks for a new judgment. The answer is refused while a sub-question's evidence is judged thin or not judged.",
+      options: { namespace: "evidence", permission: "evidence" },
+      input: Schema.Struct({
+        subquestion: Schema.optional(Schema.String).annotate({
+          description: "The sub-question's id, from the protocol.",
+        }),
+        claim: Schema.optional(Schema.String).annotate({
+          description: "Only for a claim that answers no sub-question: its id.",
+        }),
+        verdict: Schema.Literals(["enough", "thin"]),
+        reason: Schema.String.annotate({
+          description:
+            "Why, in one or two sentences: what the evidence is (full texts or abstracts, primary or secondary, how many studies, of what design) and why that is or is not enough for what the claims say.",
+        }),
+      }),
+      output: Schema.Struct({
+        judgment: Schema.String,
+        verdict: Schema.Literals(["enough", "thin"]),
+        rests: Schema.Number,
+        receipt: Schema.String,
+      }),
+      execute: (input, tool) =>
+        run(tool, (call) => Evidence.thin(store(), call, input)).pipe(
+          Effect.map((result) => ({
+            output: result,
+            content: `${input.subquestion ?? `claim ${input.claim}`}: evidence judged ${result.verdict} (judgment ${result.judgment})`,
+          })),
         ),
     })
 
@@ -723,7 +760,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     editor.add({
       name: "status",
       description:
-        "What this run still owes: sub-questions with neither a claim nor a gap, claims the critic has not passed over, and claims with no evidence. Also the integrity check's verdict on the last draft composed (invented numbers, misdescribed method, thin evidence), and what the run has spent against its budget: minutes, model calls and input tokens (fresh, cache read and cache write apart). Once the budget is spent, what is left is listed as unfinished, and the answer discloses it.",
+        "What this run still owes: sub-questions with neither a claim nor a gap, claims the critic has not passed over, and claims with no evidence. Also sub-questions whose evidence the critic has not judged enough or thin, and the integrity check's verdict on the last draft composed (invented numbers, misdescribed method, thin evidence), and what the run has spent against its budget: minutes, model calls and input tokens (fresh, cache read and cache write apart). Once the budget is spent, what is left is listed as unfinished, and the answer discloses it.",
       options: { namespace: "research", permission: "research" },
       input: Schema.Struct({}),
       output: StatusOutput,
@@ -1010,6 +1047,7 @@ const StatusOutput = Schema.Struct({
         }),
       ),
       disclosed: Schema.Array(Schema.Struct({ key: Schema.String, detail: Schema.String })),
+      judged: Schema.Array(Schema.Struct({ key: Schema.String, detail: Schema.String, judgment: Ref.Exact })),
     }),
   ),
 })
@@ -1027,6 +1065,7 @@ function integrityLines(integrity: ReturnType<typeof Integrity.latest>) {
       ),
     ]),
     ...integrity.disclosed.map((item) => `- disclosed: ${item.detail}`),
+    ...integrity.judged.map((item) => `- judged: ${item.detail}`),
   ]
 }
 

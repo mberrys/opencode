@@ -11,6 +11,7 @@ import { AnswerRender } from "../src/answer-render.js"
 import { Evidence } from "../src/evidence.js"
 import { Integrity } from "../src/integrity.js"
 import { Tools } from "../src/tools.js"
+import { sources } from "../src/skills.js"
 
 setDefaultTimeout(30_000)
 
@@ -56,6 +57,16 @@ const call = (session = "session-reader", run = "none"): Evidence.Call => ({
   context: { run, session, message: "message-1", call: `call-${calls}`, initiator: { voice: "agent", id: "reader" } },
 })
 
+/** A call from the critic: its receipts pin the critic's skills, unless `skills` is false (an impostor). */
+const critic = (run: string, skills = true): Evidence.Call => {
+  const base = call("session-critic", run)
+  return {
+    ...base,
+    skills: skills ? sources("critic") : [],
+    context: { ...base.context, initiator: { voice: "agent", id: "critic" } },
+  }
+}
+
 const plan = {
   question: "Why did wage inequality rise?",
   scope: { in: ["United States"], out: [] },
@@ -65,7 +76,10 @@ const plan = {
   effort: "fast" as const,
 }
 
-/** A run whose library holds one paper in full, with one quoted claim on union density. */
+/**
+ * A run whose library holds one paper in full, with one quoted claim on union density, whose evidence the critic has
+ * judged enough.
+ */
 async function run() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "research-integrity-"))
   made.push(directory)
@@ -85,7 +99,14 @@ async function run() {
   })
   const compose = (sentences: Evidence.Sentence[]) =>
     Evidence.answer(store, call("session-writer", started.run), { sentences })
-  return { directory, store, short, started, reader, quoted, claimed, compose }
+  const judge = (
+    target: { subquestion: string } | { claim: string },
+    verdict: "enough" | "thin",
+    reason = "The full text states the figures directly.",
+    skills = true,
+  ) => Evidence.thin(store, critic(started.run, skills), { ...target, verdict, reason })
+  judge({ subquestion: "unions" }, "enough")
+  return { directory, store, short, started, reader, quoted, claimed, compose, judge }
 }
 
 /** The researcher accepts a finding at a terminal: an attested decision, as `opencode research accept` writes it. */
@@ -185,6 +206,10 @@ describe("the integrity check before an answer", () => {
       ["thin-evidence", "pass"],
     ])
     expect(written.markdown).toContain("## Integrity checks")
+    expect(written.markdown).toContain(
+      "- Judged: the critic judged the evidence on sub-question unions enough: The full text states the figures directly.",
+    )
+    expect(view.integrity?.judged).toHaveLength(1)
     expect(AnswerRender.markdown(view)).toBe(written.markdown)
     expect(AnswerRender.html(view)).toContain('<section class="integrity">')
   })
@@ -235,6 +260,7 @@ describe("the integrity check before an answer", () => {
         fragment: other.fragment,
         role: "qualifies",
         note: "Education explains the rest.",
+        part: "about two thirds",
       },
     )
     expect(() => lib.compose(draft)).toThrow("invented-number")
@@ -263,7 +289,7 @@ describe("the integrity check before an answer", () => {
     ).not.toThrow()
   })
 
-  test("refuses a sub-question answered only from an abstract, until a gap discloses the failed search", async () => {
+  test("refuses evidence the critic has not judged as it stands, or judged thin, until a gap discloses the failed search", async () => {
     const lib = await run()
     const reader = lib.reader()
     const added = await Add.add(
@@ -293,10 +319,25 @@ describe("the integrity check before an answer", () => {
       },
     )
     const draft = [{ text: "Union decline explains about a fifth of the rise.", claim: claimed.claim }]
+    // A new claim on the sub-question: the critic's earlier judgment no longer rests on its evidence as it stands.
     expect(refused(() => lib.compose(draft)).message).toContain(
-      "thin-evidence, sentence 1: sub-question unions rests only on abstract-only evidence",
+      "thin-evidence, sentence 1: the critic has not judged whether the evidence on sub-question unions is enough as it now stands (2 supporting quotes from 2 sources, 1 quoted from an abstract only)",
     )
-    // The gap must name a search or fetch made after the thin evidence: the first add found only the abstract.
+    // Only the critic judges, and an agent named critic without the critic's skill is not the critic.
+    expect(() =>
+      Evidence.thin(lib.store, lib.reader(), { subquestion: "unions", verdict: "enough", reason: "Fine." }),
+    ).toThrow("only the critic")
+    lib.judge({ subquestion: "unions" }, "enough", "Fine.", false)
+    expect(() => lib.compose(draft)).toThrow("the critic has not judged")
+    lib.judge(
+      { subquestion: "unions" },
+      "thin",
+      "The causal share rests on one abstract; the full decomposition is not read.",
+    )
+    expect(refused(() => lib.compose(draft)).message).toContain(
+      "thin-evidence, sentence 1: the critic judged the evidence on sub-question unions thin: The causal share rests on one abstract",
+    )
+    // The gap must name a search or fetch made after the judgment: the first add found only the abstract.
     const tool = (name: string) => (entry: { revision: ResearchRecord.Revision }) =>
       entry.revision.kind === "receipt" &&
       entry.revision.body.step.kind === "tool" &&
@@ -328,7 +369,9 @@ describe("the integrity check before an answer", () => {
     expect(fetched.revision.objectId).not.toBe(early.revision.objectId)
     gap(fetched.revision.objectId)
     const written = lib.compose(draft)
-    expect(written.markdown).toContain("- Disclosed: sub-question unions rests only on abstract-only evidence.")
+    expect(written.markdown).toContain(
+      "- Disclosed: the critic judged the evidence on sub-question unions thin: The causal share rests on one abstract; the full decomposition is not read.",
+    )
   })
 
   test("records one verdict per draft, even when two drafts pass alike", async () => {
@@ -360,9 +403,10 @@ describe("the integrity check before an answer", () => {
   })
 })
 
-describe("seeded drafts (#63 done-when, deterministic checks only)", () => {
-  // One run, one claim on density quoted in full text and one on the rise quoted from an abstract. Each draft is checked
-  // without being written. Clean drafts state only what the quotes state; each seeded draft carries one error.
+describe("seeded drafts (#63 done-when)", () => {
+  // One run, one claim on density quoted in full text, which the critic judged enough, and one on the rise quoted from
+  // an abstract, which it judged thin. Each draft is checked without being written. Clean drafts state only what the
+  // quotes state; each seeded draft carries one error.
   const CLEAN = [
     "Union density fell from 35% to 11%.",
     "Density fell between 1979 and 2019.",
@@ -424,6 +468,7 @@ describe("seeded drafts (#63 done-when, deterministic checks only)", () => {
         evidence: [{ fragment: quoted.fragment, role: "supports" }],
       },
     )
+    lib.judge({ claim: abstract.claim }, "thin", "A causal share from one abstract.")
     const graph = lib.store.graph()
     const refs = {
       density: ResearchRecord.refOf(graph.latest(lib.claimed.claim)!.revision),

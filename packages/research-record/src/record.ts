@@ -9,7 +9,7 @@ export const CONTRACT = "research-record@1"
 /**
  * The contract's revision. A revision only adds variants to a closed union; every revision written under an earlier
  * one still parses, with the same id. Changing an existing variant or field needs a new schema, never a revision.
- * Revision 2 added the `integrity` judgment and the `integrity-acceptance` decision.
+ * Revision 2 added the `integrity` and `disputed-part` judgments and the `integrity-acceptance` decision.
  */
 export const REVISION = 2
 
@@ -168,13 +168,16 @@ export const Judgment = Schema.Union([
   }),
   judged("metadata", { source: Ref.Exact, field: Name, value: Schema.Json }),
   judged("lens-choice", { subject: Schema.NonEmptyArray(Ref.Exact), chosen: orNone(LensPin) }),
-  // Revision 2: a model-judged integrity verdict (#63's flags, such as the strawman check). The deterministic checks
+  // Revision 2: a model-judged integrity verdict (#63: the critic's thin-evidence call, later the strawman check). The deterministic checks
   // are the program's measurements and are recorded as artifacts, never as an agent's judgment.
   judged("integrity", {
     mode: Name,
     verdict: Schema.Literals(["pass", "fail"]),
     rests: Schema.NonEmptyArray(Ref.Exact),
   }),
+  // Revision 2: which words of the claim a detractor disputes, copied exactly, hedges included, so a detractor is held
+  // to the claim as it was made. The graph refuses a part the claim's text does not contain.
+  judged("disputed-part", { evidence: Ref.Exact, part: Name }),
 ])
 
 const Attestation = Schema.Struct({ level: Schema.Literals(["tty", "tui-gesture", "unattested"]), surface: Name })
@@ -453,7 +456,8 @@ export function refs(revision: Preimage): readonly Dependency[] {
   if (revision.kind === "judgment") {
     const judgment = revision.body
     if (judgment.type === "screening") return [to(judgment.source, "source"), to(judgment.protocol, "protocol")]
-    if (judgment.type === "support" || judgment.type === "challenge") return [to(judgment.evidence, "evidence")]
+    if (judgment.type === "support" || judgment.type === "challenge" || judgment.type === "disputed-part")
+      return [to(judgment.evidence, "evidence")]
     if (judgment.type === "gap")
       return [to(judgment.protocol, "protocol"), ...judgment.searched.map((ref) => to(ref, "receipt"))]
     if (judgment.type === "metadata") return [to(judgment.source, "source")]
@@ -537,7 +541,7 @@ export function about(revision: Preimage) {
   const targets =
     judgment.type === "screening"
       ? [judgment.source.objectId, judgment.protocol.objectId]
-      : judgment.type === "support" || judgment.type === "challenge"
+      : judgment.type === "support" || judgment.type === "challenge" || judgment.type === "disputed-part"
         ? [judgment.evidence.objectId]
         : judgment.type === "gap"
           ? [judgment.protocol.objectId, judgment.subquestion]

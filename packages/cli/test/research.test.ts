@@ -9,6 +9,7 @@ import { OPENCODE_VERSION } from "../src/version"
 import { runsSince } from "../src/commands/handlers/research/shared"
 import { Add, Find, Receipt } from "@opencode/research-library"
 import { Evidence } from "../../research/src/evidence"
+import { sources } from "../../research/src/skills"
 import { isolatedEnv } from "./fixture/environment"
 
 const made: string[] = []
@@ -145,6 +146,17 @@ describe("opencode research", () => {
       evidence: [{ fragment: quoted.fragment, role: "supports" }],
       subquestion: "density",
     })
+    // The critic judges the sub-question's evidence enough: its receipt pins the critic's skills.
+    const critic = actor("session-critic", started.run)
+    Evidence.thin(
+      store,
+      {
+        ...critic,
+        skills: sources("critic"),
+        context: { ...critic.context, initiator: { voice: "agent", id: "critic" } },
+      },
+      { subquestion: "density", verdict: "enough", reason: "The full text states both figures." },
+    )
     const answered = Evidence.answer(store, actor("session-writer", started.run), {
       sentences: [{ text: "Density fell from 35% to 11%.", claim: claimed.claim }, { text: "Unions will recover." }],
     })

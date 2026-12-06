@@ -43,12 +43,14 @@ export interface Integrity {
   }[]
   /** Thin evidence the answer discloses rather than refuses: a gap was recorded, or the budget was spent. */
   readonly disclosed: readonly { readonly detail: string }[]
+  /** The critic's judgments that a sub-question's evidence is enough. */
+  readonly judged?: readonly { readonly detail: string }[]
 }
 
 const CHECK_NAMES: Record<string, string> = {
   "invented-number": "Every number is in a quote or a computation result",
   method: "The method is described as the record shows it",
-  "thin-evidence": "No sub-question rests only on abstracts or secondary citations",
+  "thin-evidence": "The critic judged each sub-question's evidence enough",
 }
 
 const checkName = (check: string) => CHECK_NAMES[check] ?? check
@@ -96,6 +98,8 @@ export interface Quote {
   readonly role: string
   /** A detractor the critic attached: its note says what it disputes. */
   readonly detractor: boolean
+  /** The claim's own words this quote disputes, as the critic named them. */
+  readonly disputes?: string
   readonly note: string
   /** False when the quote no longer matches its stored text. */
   readonly verified: boolean
@@ -143,7 +147,7 @@ export function markdown(view: View) {
     ...claim.quotes.flatMap((quote) => [
       `> ${quote.quote}`,
       "",
-      `— [${quote.source}]${quote.page === undefined ? "" : ` p. ${quote.page},`} ${quote.detractor ? `detractor (${quote.role}): ${quote.note}` : quote.role}${quote.verified ? "" : ", **the quote no longer matches its stored text**"}`,
+      `— [${quote.source}]${quote.page === undefined ? "" : ` p. ${quote.page},`} ${quote.detractor ? `detractor (${quote.role})${quote.disputes === undefined ? "" : ` of "${quote.disputes}"`}: ${quote.note}` : quote.role}${quote.verified ? "" : ", **the quote no longer matches its stored text**"}`,
       "",
     ]),
     ...(claim.critic === "stands" ? ["_The critic's search found no published detractor._", ""] : []),
@@ -187,6 +191,7 @@ export function markdown(view: View) {
           "",
           ...integrityLines(view.integrity),
           ...view.integrity.disclosed.map((item) => `- Disclosed: ${item.detail}.`),
+          ...(view.integrity.judged ?? []).map((item) => `- Judged: ${item.detail}`),
         ]),
     "",
   ].join("\n")
@@ -224,7 +229,7 @@ function htmlClaim(claim: Claim) {
   const backlinks = claim.citedBy.map((number) => `<a href="#s-${number}">${number}</a>`).join(", ")
   const quotes = claim.quotes.map(
     (quote) =>
-      `<figure class="quote${quote.detractor ? " detractor" : ""}"><blockquote>${escape(quote.quote)}</blockquote><figcaption><a href="#ref-${quote.source}">[${quote.source}]</a>${quote.page === undefined ? "" : ` p. ${quote.page},`} ${quote.detractor ? `detractor (${escape(quote.role)}): ${escape(quote.note)}` : escape(quote.role)}${quote.verified ? "" : ` <strong class="warning">the quote no longer matches its stored text</strong>`}</figcaption></figure>`,
+      `<figure class="quote${quote.detractor ? " detractor" : ""}"><blockquote>${escape(quote.quote)}</blockquote><figcaption><a href="#ref-${quote.source}">[${quote.source}]</a>${quote.page === undefined ? "" : ` p. ${quote.page},`} ${quote.detractor ? `detractor (${escape(quote.role)})${quote.disputes === undefined ? "" : ` of &ldquo;${escape(quote.disputes)}&rdquo;`}: ${escape(quote.note)}` : escape(quote.role)}${quote.verified ? "" : ` <strong class="warning">the quote no longer matches its stored text</strong>`}</figcaption></figure>`,
   )
   const computations = claim.computations.map(
     (computation) =>
@@ -309,6 +314,7 @@ export function fragment(view: View) {
               }`,
           ),
           ...view.integrity.disclosed.map((item) => `Disclosed: ${escape(item.detail)}.`),
+          ...(view.integrity.judged ?? []).map((item) => `Judged: ${escape(item.detail)}`),
         ])),
     `</article>`,
   ].join("\n")

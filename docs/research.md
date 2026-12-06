@@ -36,9 +36,10 @@ The goal is to assess what the sources support, not to find support: a sub-quest
 disagree on, or do not support is answered by a claim that says so. Answered plus disclosed must equal asked:
 `research_answer` refuses until every sub-question has a claim that cites evidence, a gap, or (once the budget is
 spent) a place among the unfinished, and `opencode research run` exits 2 when its run ended without an answer.
-It then runs the integrity check, with no model: a number no quote or computation result states, a method the record
-does not show ("we searched PubMed", "a systematic review"), or a sub-question resting only on abstracts or secondary
-citations refuses the draft. The writer fixes it, or the researcher accepts the finding with a reason at a terminal
+It then runs the integrity check: a number no quote or computation result states, or a method the record does not
+show ("we searched PubMed", "a systematic review"), refuses the draft, with no model. Whether a sub-question's evidence
+is enough is a model's call: the critic judges it with `evidence_thin`, and a sub-question it judged thin, or has not
+judged as its evidence now stands, refuses the draft too, unless a later gap names the search for better evidence. The writer fixes it, or the researcher accepts the finding with a reason at a terminal
 (`opencode research accept`); an agent cannot. Each verdict is recorded as an artifact that replay reruns, and the
 answer lists the checks it passed. Only
 the lead starts a run: `research_protocol` has its own permission, which the reader, critic and writer are not given,

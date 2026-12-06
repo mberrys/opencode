@@ -12,6 +12,7 @@ import { Agents } from "../src/agents.js"
 import { Answer } from "../src/answer.js"
 import { AnswerRender } from "../src/answer-render.js"
 import { Evidence } from "../src/evidence.js"
+import { Integrity } from "../src/integrity.js"
 import { Tools } from "../src/tools.js"
 import { sources } from "../src/skills.js"
 import { PAPER as PDF_PAPER } from "../../research-library/test/fixture/pdf.js"
@@ -52,6 +53,19 @@ const critic = (run: string): Evidence.Call => {
     skills: sources("critic"),
     context: { ...base.context, initiator: { voice: "agent", id: "critic" } },
   }
+}
+
+/** The critic judges the evidence on each sub-question (or lone claim) of the run enough, where it has not yet. */
+const enough = (store: Store.Store, run: string) => {
+  for (const group of Integrity.thinGroups(store.graph(), run))
+    if (group.judgment === undefined)
+      Evidence.thin(store, critic(run), {
+        ...(group.key.startsWith("subquestion:")
+          ? { subquestion: group.key.slice("subquestion:".length) }
+          : { claim: group.key.slice("claim:".length) }),
+        verdict: "enough",
+        reason: "The full text of the study states it directly.",
+      })
 }
 
 /** A project whose library holds one paper, and the paper's short address. */
@@ -191,9 +205,13 @@ describe("a run", () => {
       searched: [search.objectId],
       close: "add Goldin and Katz (2008)",
     })
-    // The answer still owes a critic's pass.
+    // The answer still owes a critic's pass, and the critic's judgment of whether the evidence is enough.
     expect(Evidence.status(lib.store.graph(), started.run).open).toEqual([
       expect.objectContaining({ subquestion: "unions", detail: expect.stringContaining("no critic's pass") }),
+      expect.objectContaining({
+        subquestion: "unions",
+        detail: expect.stringContaining("no critic's judgment of whether it is enough"),
+      }),
     ])
     const claimed = Evidence.claims(lib.store, lib.store.graph(), started.run)[0]!
     Evidence.stands(lib.store, critic(started.run), {
@@ -201,6 +219,14 @@ describe("a run", () => {
       searched: [search.objectId],
       reason: "No replication of the decomposition disputes it.",
     })
+    // Only the critic judges the evidence, and it names a sub-question the protocol asks.
+    const judge = { subquestion: "unions", verdict: "enough", reason: "A full-text decomposition." } as const
+    expect(() => Evidence.thin(lib.store, reader(), judge)).toThrow("only the critic")
+    expect(() => Evidence.thin(lib.store, critic(started.run), { ...judge, subquestion: "trade" })).toThrow(
+      "no sub-question trade",
+    )
+    expect(() => Evidence.thin(lib.store, critic(started.run), { ...judge, reason: " " })).toThrow("say why")
+    Evidence.thin(lib.store, critic(started.run), judge)
     expect(Evidence.status(lib.store.graph(), started.run)).toMatchObject({ claims: 1, gaps: 1, open: [] })
     expect(lib.store.verify().ok).toBe(true)
   })
@@ -236,6 +262,7 @@ describe("a run", () => {
       fragment: counter.fragment,
       role: "challenges",
       note: "it says unions mattered little",
+      part: "about a fifth",
     })
     const impostor = () => ({ ...critic(started.run), skills: [] })
     const theirs = Evidence.quote(lib.store, impostor(), { address: `${lib.short}:1/p2/s1` })
@@ -244,6 +271,7 @@ describe("a run", () => {
       fragment: theirs.fragment,
       role: "challenges",
       note: "it says unions mattered little",
+      part: "about a fifth",
     })
     expect(unchecked()).toEqual([fifth.claim, density.claim])
 
@@ -254,13 +282,25 @@ describe("a run", () => {
         fragment: objection.fragment,
         role: "challenges",
         note: " ",
+        part: "about a fifth",
       }),
     ).toThrow("what the quote disputes")
+    // A detractor is held to the claim as it was made: the part it disputes is the claim's own words.
+    expect(() =>
+      Evidence.dispute(lib.store, critic(started.run), {
+        claim: fifth.claim,
+        fragment: objection.fragment,
+        role: "challenges",
+        note: "critics point to trade",
+        part: "explains all of the rise",
+      }),
+    ).toThrow("copy the words you dispute exactly")
     Evidence.dispute(lib.store, critic(started.run), {
       claim: fifth.claim,
       fragment: objection.fragment,
       role: "challenges",
       note: "critics point to trade rather than to union decline",
+      part: "Union decline explains about a fifth of the rise",
     })
     expect(unchecked()).toEqual([density.claim])
     const search = Receipt.commit(
@@ -315,13 +355,16 @@ describe("a run", () => {
     ])
 
     // The answer prints the detractor beside the claim it disputes, and says where none was found.
+    enough(lib.store, started.run)
     const answered = Evidence.answer(lib.store, call("session-writer", started.run), {
       sentences: [
         { text: "Union decline explains about a fifth of the rise.", claim: fifth.claim },
         { text: "Density fell by two thirds.", claim: density.claim },
       ],
     })
-    expect(answered.markdown).toContain("detractor (challenges): critics point to trade rather than to union decline")
+    expect(answered.markdown).toContain(
+      'detractor (challenges) of "Union decline explains about a fifth of the rise": critics point to trade rather than to union decline',
+    )
     expect(answered.markdown).toContain("_The critic's search found no published detractor._")
     expect(lib.store.verify().ok).toBe(true)
   })
@@ -363,6 +406,7 @@ describe("a run", () => {
       disclosed: ["education"],
       missing: [],
     })
+    enough(lib.store, started.run)
     const answered = Evidence.answer(lib.store, call("session-writer", started.run), {
       sentences: [
         { text: "Union decline explains about a fifth of the rise.", claim: claimed.claim },
@@ -419,6 +463,7 @@ describe("a computation", () => {
 
   const answer = (lib: Awaited<ReturnType<typeof project>>, run: string, claim: string) => {
     disclose(lib.store, run)
+    enough(lib.store, run)
     return Evidence.answer(lib.store, call("session-writer", run), {
       sentences: [{ text: "Union density fell by about two thirds.", claim }],
     })
@@ -679,6 +724,7 @@ describe("the answer renderer", () => {
       subquestion: "unions",
     })
     disclose(lib.store, started.run)
+    enough(lib.store, started.run)
     const written = Evidence.answer(lib.store, call("session-writer", started.run), {
       sentences: sentences(claimed.claim),
     })

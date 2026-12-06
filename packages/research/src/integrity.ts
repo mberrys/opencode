@@ -2,12 +2,15 @@ export * as Integrity from "./integrity.js"
 
 import { Canonical, type Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
 import type { Store } from "@opencode/research-store"
+import { Critic } from "./critic.js"
 
 /**
- * The integrity check an answer passes before it renders (board issue #63, slice A): three checks the record decides
- * without a model. An invented number (a figure no quote or computation result states), a misdescribed method (the
- * answer says the run did something its receipts don't show) and thin evidence (a sub-question answered only from
- * abstracts or secondary citations).
+ * The integrity check an answer passes before it renders (board issue #63, slice A). Two checks the record decides
+ * without a model: an invented number (a figure no quote or computation result states) and a misdescribed method (the
+ * answer says the run did something its receipts don't show). The third, thin evidence, is a model's call: the critic
+ * judges whether each sub-question the draft answers rests on enough evidence, with an `integrity` judgment whose mode
+ * is `thin-evidence` and whose rests are the sub-question's claims and supporting evidence. The check reads that
+ * judgment; it refuses a draft whose evidence the critic judged thin, or has not judged as it now stands.
  *
  * The verdict is the program's measurement, so it is recorded as an artifact written by a `research.integrity` receipt
  * that replay reruns: everything it reads is fenced at `asOfSeq`, and the draft and the budget state are its input. A
@@ -21,6 +24,9 @@ export const SCHEMA = "research-integrity@1"
 export const TRANSFORMATION = "research.integrity@1"
 
 export const CHECKS = ["invented-number", "method", "thin-evidence"] as const
+
+/** The mode of the critic's judgment on whether a sub-question's evidence is enough. */
+export const THIN = "thin-evidence"
 export type Check = (typeof CHECKS)[number]
 
 /** What the check reads besides the record: the draft's sentences with the exact claims they cite, and the budget. */
@@ -28,7 +34,7 @@ export interface Input {
   readonly run: string
   readonly asOfSeq: number
   readonly sentences: readonly { readonly text: string; readonly claim: Ref.Exact | "none" }[]
-  /** True when the run's budget was spent as the draft was checked: thin evidence is then disclosed, not refused. */
+  /** True when the run's budget was spent as the draft was checked: thin or unjudged evidence is then disclosed. */
   readonly budgetOver: boolean
 }
 
@@ -59,6 +65,8 @@ export interface Verdict {
   readonly checks: readonly Result[]
   /** Thin evidence the answer discloses instead: a gap names the searches for better text, or the budget is spent. */
   readonly disclosed: readonly { readonly key: string; readonly detail: string; readonly by: Ref.Exact | "budget" }[]
+  /** The critic's judgments that a sub-question's evidence is enough, which the thin-evidence check passed on. */
+  readonly judged: readonly { readonly key: string; readonly detail: string; readonly judgment: Ref.Exact }[]
 }
 
 /** Runs the three checks over a draft. Pure over the record at `input.asOfSeq`. */
@@ -109,6 +117,7 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input): Ve
       decide("thin-evidence", thin.findings),
     ],
     disclosed: thin.disclosed,
+    judged: thin.judged,
   }
 }
 
@@ -160,6 +169,7 @@ export function read(store: Store.Reader, graph: Graph.Graph, artifact: Research
     protocol: verdict.protocol,
     checks,
     disclosed: verdict.disclosed,
+    judged: verdict.judged ?? [],
   }
 }
 
@@ -195,6 +205,7 @@ export function inputs(verdict: Verdict) {
       ]),
     ),
     ...verdict.disclosed.flatMap((item) => (item.by === "budget" ? [] : [item.by])),
+    ...verdict.judged.map((item) => item.judgment),
   ]
   return [...new Map(refs.map((ref) => [Ref.key(ref), ref])).values()].toSorted(Ref.compare)
 }
@@ -540,79 +551,200 @@ function split(list: string) {
 // ---------------------------------------------------------------------------------------------------------------
 // Thin evidence
 
+/**
+ * The evidence a thin-evidence judgment is about: a sub-question's claims in the run (or one claim that names no
+ * sub-question) and the evidence that counts for them, as it stands at `asOfSeq`. A critic's judgment holds only while
+ * it rests on exactly these revisions, so a new claim or new evidence on the sub-question asks for a new judgment.
+ * Undefined when nothing supports the claims: there is no evidence to judge, and the tier says so already.
+ */
+export function thinGroup(
+  graph: Graph.Graph,
+  run: string,
+  target: { readonly subquestion: string } | { readonly claim: ResearchRecord.Revision<"claim"> },
+  asOfSeq: number,
+) {
+  const protocol = protocolOf(graph, run, asOfSeq)
+  if (protocol === undefined) return undefined
+  const claims =
+    "claim" in target
+      ? [target.claim]
+      : inRun(graph, run, asOfSeq).filter(
+          (revision): revision is ResearchRecord.Revision<"claim"> =>
+            revision.kind === "claim" &&
+            subquestionOf(revision, protocol) === target.subquestion &&
+            !Critic.wrote(graph, revision),
+        )
+  const supports = claims.flatMap((claim) =>
+    Tier.counting(graph, ResearchRecord.refOf(claim), asOfSeq).filter((link) => link.body.role === "supports"),
+  )
+  if (supports.length === 0) return undefined
+  const rests = [
+    ...new Map(
+      [...claims, ...supports].map((revision) => [revision.revisionId, ResearchRecord.refOf(revision)]),
+    ).values(),
+  ].toSorted(Ref.compare)
+  const key = "claim" in target ? `claim:${target.claim.objectId}` : `subquestion:${target.subquestion}`
+  const subject = "claim" in target ? `claim ${target.claim.objectId}` : `sub-question ${target.subquestion}`
+  return {
+    key,
+    subject,
+    protocol,
+    claims,
+    supports,
+    rests,
+    digest: Canonical.digest(rests),
+    hint: hint(graph, supports),
+  }
+}
+
+export type ThinGroup = NonNullable<ReturnType<typeof thinGroup>>
+
+/**
+ * Every group of evidence in the run the critic owes a thin-evidence judgment, with its judgment if it has a standing
+ * one: each sub-question a claim answers, and each claim that answers none.
+ */
+export function thinGroups(graph: Graph.Graph, run: string, asOfSeq: number = graph.lastSeq) {
+  const protocol = protocolOf(graph, run, asOfSeq)
+  if (protocol === undefined) return []
+  const targets = new Map<string, Parameters<typeof thinGroup>[2]>()
+  for (const revision of inRun(graph, run, asOfSeq)) {
+    if (revision.kind !== "claim" || Critic.wrote(graph, revision)) continue
+    const subquestion = subquestionOf(revision, protocol)
+    if (subquestion === undefined) targets.set(`claim:${revision.objectId}`, { claim: revision })
+    else targets.set(`subquestion:${subquestion}`, { subquestion })
+  }
+  return [...targets.values()].flatMap((target) => {
+    const group = thinGroup(graph, run, target, asOfSeq)
+    return group === undefined ? [] : [{ ...group, judgment: thinJudgment(graph, run, group, asOfSeq) }]
+  })
+}
+
+/** The critic's latest judgment on whether a group's evidence is enough, if it rests on the group as it stands. */
+export function thinJudgment(graph: Graph.Graph, run: string, group: ThinGroup, asOfSeq: number) {
+  return inRun(graph, run, asOfSeq).findLast(
+    (
+      revision,
+    ): revision is ResearchRecord.Revision<"judgment"> & {
+      body: Extract<ResearchRecord.Body<"judgment">, { type: "integrity" }>
+    } =>
+      revision.kind === "judgment" &&
+      revision.body.type === "integrity" &&
+      revision.body.mode === THIN &&
+      Canonical.digest(revision.body.rests) === group.digest &&
+      Critic.wrote(graph, revision),
+  )
+}
+
+/** What the record can say about a group's evidence without judging it: what the critic weighs, not a verdict. */
+function hint(graph: Graph.Graph, supports: readonly ResearchRecord.Revision<"evidence">[]) {
+  const sources = new Set<string>()
+  let abstracts = 0
+  let secondary = 0
+  const computed = supports.filter((link) => link.body.basis.kind !== "quote").length
+  for (const link of supports)
+    for (const item of fragmentsOf(graph, link)) {
+      const representation = graph.get(item.fragment.body.representation, "representation")
+      sources.add(graph.get(representation.body.copy, "copy").body.source.objectId)
+      if (item.secondary) secondary++
+      else if (abstractOnly(graph, item.fragment)) abstracts++
+    }
+  const quoted = supports.length - computed
+  return [
+    `${quoted} supporting ${quoted === 1 ? "quote" : "quotes"}${computed === 0 ? "" : ` and ${computed} ${computed === 1 ? "computation" : "computations"}`} from ${sources.size} ${sources.size === 1 ? "source" : "sources"}`,
+    ...(abstracts === 0 ? [] : [`${abstracts} quoted from an abstract only`]),
+    ...(secondary === 0 ? [] : [`${secondary} a secondary citation`]),
+  ].join(", ")
+}
+
+function subquestionOf(claim: ResearchRecord.Revision<"claim">, protocol: ResearchRecord.Revision<"protocol">) {
+  return claim.body.addresses !== "none" && claim.body.addresses.protocol.objectId === protocol.objectId
+    ? claim.body.addresses.subquestion
+    : undefined
+}
+
 function thinFindings(graph: Graph.Graph, input: Input, protocol: ResearchRecord.Revision<"protocol">, claims: Claims) {
   const at = input.asOfSeq
-  const groups = new Map<string, { subquestion?: string; claims: ResearchRecord.Revision<"claim">[]; first: number }>()
+  // Each sub-question the draft answers, judged as a whole: the run's claims on it, not only the ones the draft cites.
+  const targets = new Map<string, { target: Parameters<typeof thinGroup>[2]; first: number }>()
   claims.forEach((claim, index) => {
     if (claim === undefined) return
-    const subquestion =
-      claim.body.addresses !== "none" && claim.body.addresses.protocol.objectId === protocol.objectId
-        ? claim.body.addresses.subquestion
-        : undefined
+    const subquestion = subquestionOf(claim, protocol)
     const key = subquestion === undefined ? `claim:${claim.objectId}` : `subquestion:${subquestion}`
-    const group = groups.get(key) ?? {
-      ...(subquestion === undefined ? {} : { subquestion }),
-      claims: [],
-      first: index + 1,
-    }
-    if (!group.claims.some((item) => item.revisionId === claim.revisionId)) group.claims.push(claim)
-    groups.set(key, group)
+    if (!targets.has(key))
+      targets.set(key, { target: subquestion === undefined ? { claim } : { subquestion }, first: index + 1 })
   })
   const gaps = inRun(graph, input.run, at).flatMap((revision) =>
     revision.kind === "judgment" && revision.body.type === "gap" ? [revision] : [],
   )
   const findings: Draft[] = []
   const disclosed: Verdict["disclosed"][number][] = []
-  for (const [key, group] of groups) {
-    const supports = group.claims.flatMap((claim) =>
-      Tier.counting(graph, ResearchRecord.refOf(claim), at).filter((link) => link.body.role === "supports"),
-    )
-    // Evidence that reads no text (a computation over typed numbers) neither thins nor thickens: its tier shows that.
-    const reading = supports.filter((link) => fragmentsOf(graph, link).length > 0)
-    if (reading.length === 0 || !reading.every((link) => thin(graph, link))) continue
-    const kinds = new Set(reading.flatMap((link) => thinKinds(graph, link)))
-    const what = [...kinds].join(" and ")
-    const latest = Math.max(...reading.map((link) => graph.entry(ResearchRecord.refOf(link)).seq))
-    // A gap recorded after the evidence, naming a search of OpenAlex or a fetch, discloses that no better text was found.
+  const judged: Verdict["judged"][number][] = []
+  for (const { target, first } of targets.values()) {
+    const group = thinGroup(graph, input.run, target, at)
+    if (group === undefined) continue
+    const judgment = thinJudgment(graph, input.run, group, at)
+    if (judgment?.body.verdict === "pass") {
+      judged.push({
+        key: group.key,
+        detail: `the critic judged the evidence on ${group.subject} enough: ${judgment.body.reason}`,
+        judgment: ResearchRecord.refOf(judgment),
+      })
+      continue
+    }
+    if (judgment === undefined) {
+      const detail = `the critic has not judged whether the evidence on ${group.subject} is enough as it now stands (${group.hint})`
+      if (input.budgetOver) {
+        disclosed.push({ key: group.key, detail, by: "budget" })
+        continue
+      }
+      findings.push({
+        key: group.key,
+        sentence: first,
+        detail,
+        close: `send the critic with ${group.subject}; it judges whether the evidence is enough with evidence_thin`,
+        rests: group.rests,
+      })
+      continue
+    }
+    const detail = `the critic judged the evidence on ${group.subject} thin: ${judgment.body.reason}`
+    const judgedAt = graph.entry(ResearchRecord.refOf(judgment)).seq
+    // A gap recorded after the judgment, naming this run's later search of OpenAlex or a fetch, discloses that no
+    // better evidence was found.
     const gap = gaps.findLast(
       (item) =>
         item.body.type === "gap" &&
-        group.subquestion !== undefined &&
-        item.body.subquestion === group.subquestion &&
+        "subquestion" in target &&
+        item.body.subquestion === target.subquestion &&
         item.body.protocol.objectId === protocol.objectId &&
-        graph.entry(ResearchRecord.refOf(item)).seq > latest &&
-        // The search or fetch it names is this run's, made after the thin evidence: a search for something better.
+        graph.entry(ResearchRecord.refOf(item)).seq > judgedAt &&
         item.body.searched.some((ref) => {
           const receipt = graph.get(ref, "receipt")
           return (
             receipt.context !== "none" &&
             receipt.context.run === input.run &&
-            graph.entry(ref).seq > latest &&
+            graph.entry(ref).seq > judgedAt &&
             toolsOf(receipt).some((tool) => tool === "library.find" || tool === "library.add")
           )
         }),
     )
-    const subject =
-      group.subquestion === undefined ? `claim ${group.claims[0].objectId}` : `sub-question ${group.subquestion}`
-    const detail = `${subject} rests only on ${what} evidence`
     if (gap !== undefined) {
-      disclosed.push({ key, detail, by: ResearchRecord.refOf(gap) })
+      disclosed.push({ key: group.key, detail, by: ResearchRecord.refOf(gap) })
       continue
     }
     if (input.budgetOver) {
-      disclosed.push({ key, detail, by: "budget" })
+      disclosed.push({ key: group.key, detail, by: "budget" })
       continue
     }
     findings.push({
-      key,
-      sentence: group.first,
+      key: group.key,
+      sentence: first,
       detail,
       close:
-        "find and quote the full text or the primary source, or record a gap on the sub-question naming the OpenAlex search or fetch that failed to find it",
-      rests: [...group.claims.map(ResearchRecord.refOf), ...reading.map(ResearchRecord.refOf)],
+        "find and quote stronger evidence (the full text, the primary source, further studies) and send the critic to judge it again, or record a gap on the sub-question naming the OpenAlex search or fetch that failed to find it",
+      rests: [...group.rests, ResearchRecord.refOf(judgment)],
     })
   }
-  return { findings, disclosed }
+  return { findings, disclosed, judged }
 }
 
 /** The fragments a piece of evidence reads: its quotes', or the ones its computation's artifact names. */
@@ -631,15 +763,6 @@ function fragmentsOf(graph: Graph.Graph, link: ResearchRecord.Revision<"evidence
 function abstractOnly(graph: Graph.Graph, fragment: ResearchRecord.Revision<"fragment">) {
   const representation = graph.get(fragment.body.representation, "representation")
   return graph.get(representation.body.copy, "copy").body.content === "abstract"
-}
-
-/** True when every text the evidence reads is an abstract or a secondary citation. */
-function thin(graph: Graph.Graph, link: ResearchRecord.Revision<"evidence">) {
-  return fragmentsOf(graph, link).every((item) => item.secondary || abstractOnly(graph, item.fragment))
-}
-
-function thinKinds(graph: Graph.Graph, link: ResearchRecord.Revision<"evidence">) {
-  return fragmentsOf(graph, link).map((item) => (abstractOnly(graph, item.fragment) ? "abstract-only" : "secondary"))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
