@@ -7,7 +7,8 @@ import os from "node:os"
 import path from "node:path"
 import { OPENCODE_VERSION } from "../src/version"
 import { runsSince } from "../src/commands/handlers/research/shared"
-import { Receipt } from "@opencode/research-library"
+import { Add, Find, Receipt } from "@opencode/research-library"
+import { Evidence } from "../../research/src/evidence"
 import { isolatedEnv } from "./fixture/environment"
 
 const made: string[] = []
@@ -66,6 +67,7 @@ describe("opencode research", () => {
     const exported = await cli(root, ["research", "export", out, "--directory", project])
     expect(exported.exitCode).toBe(0)
     expect(fs.existsSync(path.join(out, "verify.mjs"))).toBe(true)
+    expect(exported.stdout).toContain("no answers to render")
 
     const missing = path.join(root, "typo")
     const refused = await cli(root, ["research", "verify", "--directory", missing])
@@ -114,6 +116,53 @@ describe("opencode research", () => {
     expect(exported.exitCode).toBe(2)
     expect(fs.existsSync(path.join(root, "bundle", "verify.mjs"))).toBe(true)
   }, 120_000)
+
+  test("export renders each answer in Markdown and HTML with each sentence's tier, with no model", async () => {
+    const root = directory()
+    const project = path.join(root, "project")
+    const store = Store.open(project, { projectId: "project-1" })
+    const actor = (session: string, run = "none", key = `key-${(keys += 1)}`): Evidence.Call => ({
+      program: "research@2.3.0",
+      key,
+      context: { run, session, message: "message-1", call: key, initiator: { voice: "agent", id: "reader" } },
+    })
+    let keys = 0
+    const file = path.join(root, "paper.md")
+    fs.writeFileSync(file, "# Unions\n\nUnion density fell from 35% to 11% between 1979 and 2019.\n")
+    const added = await Add.add(store, { file }, { ...actor("session-reader"), allow: () => false })
+    const short = Find.outline(store, added.source).short
+    const started = Evidence.protocol(store, actor("session-lead"), {
+      question: "Did union density fall?",
+      scope: { in: [], out: [] },
+      subquestions: [{ id: "density", text: "How far did density fall?" }],
+      criteria: [],
+      plan: "Read.",
+      effort: "fast",
+    })
+    const quoted = Evidence.quote(store, actor("session-reader", started.run), { address: `${short}:1/p1/s1` })
+    const claimed = Evidence.claim(store, actor("session-reader", started.run), {
+      text: "Union density fell from 35% to 11%.",
+      evidence: [{ fragment: quoted.fragment, role: "supports" }],
+      subquestion: "density",
+    })
+    const answered = Evidence.answer(store, actor("session-writer", started.run), {
+      sentences: [{ text: "Density fell from 35% to 11%.", claim: claimed.claim }, { text: "Unions will recover." }],
+    })
+    store.close()
+
+    const out = path.join(root, "bundle")
+    const exported = await cli(root, ["research", "export", out, "--directory", project])
+    expect(exported.exitCode).toBe(0)
+    expect(exported.stdout).toContain(`answer ${answered.answer} (run ${started.run})`)
+    expect(exported.stdout).toContain("sentences 1 quoted, 1 unsupported")
+    const html = fs.readFileSync(path.join(out, "answers", `${answered.answer}.html`), "utf8")
+    expect(html).toContain('<a class="claim-link" href="#claim-1">C1</a> <span class="tier tier-quoted">quoted</span>')
+    expect(html).toContain('Unions will recover. <span class="tier tier-unsupported">unsupported</span>')
+    expect(fs.readFileSync(path.join(out, "answers", `${answered.answer}.md`), "utf8")).toBe(answered.markdown)
+    // The rendered answers sit beside the bundle without upsetting its check.
+    const checked = Bun.spawnSync(["node", path.join(out, "verify.mjs")])
+    expect(checked.exitCode).toBe(0)
+  }, 90_000)
 
   test("run exits 1 when the server's research flag is off, before it makes a session", async () => {
     const root = directory()

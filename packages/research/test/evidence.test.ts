@@ -9,6 +9,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { Agents } from "../src/agents.js"
+import { Answer } from "../src/answer.js"
+import { AnswerRender } from "../src/answer-render.js"
 import { Evidence } from "../src/evidence.js"
 import { Tools } from "../src/tools.js"
 import { sources } from "../src/skills.js"
@@ -369,7 +371,7 @@ describe("a run", () => {
     })
     expect(answered.markdown).toContain("## Gaps: what the sources could not answer")
     expect(answered.markdown).toContain(
-      "Union decline explains about a fifth of the rise. [1] More work is needed. _(unsupported)_",
+      "Union decline explains about a fifth of the rise. [1] _(C1, quoted)_ More work is needed. _(unsupported)_",
     )
     expect(answered.markdown).toContain("Tier: **quoted**")
     expect(answered.markdown).toContain("> Union decline explains about a fifth of the rise in wage inequality.")
@@ -442,7 +444,7 @@ describe("a computation", () => {
       subquestion: "unions",
     })
     const answered = answer(run.lib, run.started.run, claimed.claim)
-    expect(answered.markdown).toContain("Union density fell by about two thirds. _(computed)_")
+    expect(answered.markdown).toContain("Union density fell by about two thirds. _(C1, computed)_")
     expect(answered.markdown).toContain("Tier: **computed**")
     expect(answered.markdown).toContain(`computation ${computed.computation}, supports`)
     expect(answered.markdown).not.toContain("does not replay")
@@ -661,5 +663,118 @@ describe("the research agents' permissions", () => {
       expect(hidden(id, "research")).toBe(false)
     }
     for (const id of ["research", "orchestrator"]) expect(hidden(id, Tools.PROTOCOL)).toBe(false)
+  })
+})
+
+describe("the answer renderer", () => {
+  /** A run with one quoted claim on density, the education sub-question disclosed, and the answer written. */
+  async function answered(sentences: (claim: string) => Evidence.Sentence[]) {
+    const lib = await project()
+    const started = Evidence.protocol(lib.store, call("session-lead"), plan)
+    const reader = () => call("session-reader", started.run)
+    const quoted = Evidence.quote(lib.store, reader(), { address: `${lib.short}:1/p3/s1` })
+    const claimed = Evidence.claim(lib.store, reader(), {
+      text: "Union density fell from 35% to 11%.",
+      evidence: [{ fragment: quoted.fragment, role: "supports" }],
+      subquestion: "unions",
+    })
+    disclose(lib.store, started.run)
+    const written = Evidence.answer(lib.store, call("session-writer", started.run), {
+      sentences: sentences(claimed.claim),
+    })
+    return { lib, started, claimed, written }
+  }
+
+  test("shows each claim's evidence once, however many sentences cite it, and links each sentence to it", async () => {
+    const run = await answered((claim) => [
+      { text: "Union density fell from 35% to 11%.", claim },
+      { text: "That is a fall of more than two thirds since 1979.", claim },
+      { text: "Unions will recover." },
+    ])
+    const view = Answer.read(run.lib.store, run.written.answer)
+    expect(view.claims).toHaveLength(1)
+    expect(view.claims[0]).toMatchObject({ number: 1, tier: "quoted", citedBy: [1, 2], superseded: false })
+    expect(view.sentences.map((sentence) => [sentence.claim, sentence.tier])).toEqual([
+      [1, "quoted"],
+      [1, "quoted"],
+      [undefined, "unsupported"],
+    ])
+    expect(run.written.markdown.match(/> Union density fell from 35% to 11% between 1979 and 2019\./g)).toHaveLength(1)
+    expect(run.written.markdown).toContain("Cited by sentences 1, 2.")
+    // The stored answer renders the same Markdown later, with no session and no model.
+    expect(AnswerRender.markdown(view)).toBe(run.written.markdown)
+
+    const html = AnswerRender.html(view)
+    expect(html.startsWith("<!DOCTYPE html>")).toBe(true)
+    expect(html.match(/<section class="claim" id="claim-1">/g)).toHaveLength(1)
+    expect(
+      html.match(/<a class="claim-link" href="#claim-1">C1<\/a> <span class="tier tier-quoted">quoted<\/span>/g),
+    ).toHaveLength(2)
+    expect(html).toContain('Unions will recover. <span class="tier tier-unsupported">unsupported</span>')
+    expect(html).toContain('<a href="#s-1">1</a>, <a href="#s-2">2</a>')
+    expect(html).toContain('<li id="ref-1" value="1">')
+    expect(html).not.toContain("<script")
+  })
+
+  test("marks numbers a sentence states that its evidence does not", async () => {
+    const run = await answered((claim) => [
+      { text: "Union density fell from 35% to 11% between 1979 and 2019.", claim },
+      { text: "It fell to 9% by 2020.", claim },
+    ])
+    const view = Answer.read(run.lib.store, run.written.answer)
+    expect(view.sentences.map((sentence) => sentence.unbacked)).toEqual([[], ["9", "2020"]])
+    expect(run.written.markdown).toContain("_(numbers 9, 2020 not in its evidence)_")
+    expect(Evidence.unbacked("about 67% of it", [0.6667])).toEqual([])
+    expect(Evidence.unbacked("1.5 points", [1.46])).toEqual([])
+    expect(Evidence.unbacked("1.5 points", [1.4])).toEqual(["1.5"])
+    expect(Evidence.unbacked("In 2020, it fell to 1,234.5.", [1234.5])).toEqual(["2020"])
+    // Only a percentage reads a fraction as a hundredth: a year is not 20%, and 35 is not 3,500.
+    expect(Evidence.unbacked("about 20% of 3,500", [2019, 35])).toEqual(["20", "3,500"])
+    expect(Evidence.unbacked("a share of 0.35", [35])).toEqual([])
+  })
+
+  test("escapes the record's text in HTML", () => {
+    const view: AnswerRender.View = {
+      answer: "artifact-1",
+      run: "run-1",
+      question: "Is <b>this</b> safe?",
+      asOfSeq: 1,
+      sentences: [
+        { text: "A <script>alert(1)</script> sentence.", claim: 1, tier: "quoted", sources: [1], unbacked: [] },
+      ],
+      claims: [
+        {
+          number: 1,
+          id: "claim-1",
+          text: "A & B",
+          tier: "quoted",
+          flags: [],
+          superseded: false,
+          critic: "none",
+          quotes: [{ source: 1, quote: '"<img src=x>"', role: "supports", detractor: false, note: "", verified: true }],
+          computations: [],
+          citedBy: [1],
+        },
+      ],
+      references: [{ number: 1, citation: "Doe (2020). <i>Title</i>." }],
+      gaps: [],
+      open: [],
+      unfinished: [],
+    }
+    const html = AnswerRender.html(view)
+    expect(html).not.toContain("<script>")
+    expect(html).not.toContain("<img")
+    expect(html).not.toContain("<i>")
+    expect(html).toContain("A &lt;script&gt;alert(1)&lt;/script&gt; sentence.")
+    expect(html).toContain("<title>Is &lt;b&gt;this&lt;/b&gt; safe?</title>")
+  })
+
+  test("lists the record's answers by run and renders one by id", async () => {
+    const run = await answered((claim) => [{ text: "Union density fell from 35% to 11%.", claim }])
+    expect(Answer.list(run.lib.store.graph()).map((item) => item.artifact.objectId)).toEqual([run.written.answer])
+    expect(Answer.latest(run.lib.store.graph(), run.started.run)?.run).toBe(run.started.run)
+    expect(Answer.latest(run.lib.store.graph(), "run-other")).toBeUndefined()
+    expect(() => Answer.read(run.lib.store, "artifact-missing")).toThrow("no answer has the id artifact-missing")
+    expect(Answer.render(run.lib.store, run.written.answer, "fragment")).toStartWith('<article class="research-answer"')
   })
 })

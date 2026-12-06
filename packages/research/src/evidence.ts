@@ -5,6 +5,7 @@ import { Compute, Receipt, Script, Skill, Tree, Workspace } from "@opencode/rese
 import { Replay, type Store } from "@opencode/research-store"
 import { Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
+import { AnswerRender } from "./answer-render.js"
 import { sources } from "./skills.js"
 
 /** One tool call: who acts, in which context, and the call's idempotency key. */
@@ -524,7 +525,7 @@ export function criticOf(graph: Graph.Graph, claim: ResearchRecord.Revision<"cla
  * claims with no evidence. Once the budget is spent, what is left is not owed but disclosed: it moves to `unfinished`,
  * which the answer shows under its own heading, so the run can finish without a search it can no longer afford.
  */
-export function status(graph: Graph.Graph, run: string, now = new Date(), usage?: RunUsage) {
+export function status(graph: Graph.Graph, run: string, now = new Date(), usage?: RunUsage, recorded?: Budget) {
   const protocol = protocolOf(graph, run)
   const inRun = graph
     .inRun(run)
@@ -547,7 +548,8 @@ export function status(graph: Graph.Graph, run: string, now = new Date(), usage?
       revision.kind === "judgment" && revision.body.type === "gap" ? [revision.body.subquestion] : [],
     ),
   )
-  const budget = spent(graph, run, protocol, now, usage)
+  // A budget the answer recorded stands: minutes keep counting after a run, and its token usage is the session's.
+  const budget = recorded ?? spent(graph, run, protocol, now, usage)
   const unanswered = (protocol?.body.subquestions ?? []).flatMap((item) =>
     answered.has(item.id) || gaps.has(item.id)
       ? []
@@ -805,8 +807,9 @@ export interface Sentence {
 }
 
 /**
- * Writes the answer as an artifact over the claims it rests on, and renders it: each sentence with its claim's tier
- * and numbered sources, then each claim's quotes, then the open items.
+ * Writes the answer as an artifact over the claims it rests on, and renders it in Markdown: each sentence with its
+ * claim and tier and numbered sources, then each cited claim's quotes once, then the open items. `Answer.read` renders
+ * the stored answer again later, in Markdown or HTML, with no model.
  */
 export function answer(
   store: Store.Store,
@@ -858,7 +861,15 @@ export function answer(
   return {
     ...result,
     receipt: written.receipt.objectId,
-    markdown: render(store, input.sentences, claims, call.context.run, usage),
+    markdown: AnswerRender.markdown(
+      view(store, {
+        answer: result.answer,
+        run: call.context.run,
+        sentences: input.sentences,
+        claims,
+        spent: spentThen,
+      }),
+    ),
   }
 }
 
@@ -885,101 +896,177 @@ function gapsOf(graph: Graph.Graph, run: string) {
     )
 }
 
-function render(
-  store: Store.Store,
-  sentences: readonly Sentence[],
-  claims: readonly (ResearchRecord.Revision<"claim"> | undefined)[],
-  run: string,
-  usage: RunUsage | undefined,
-) {
+/** The claims of an answer's sentences, as the answer artifact names them: exact revisions, or none. */
+export type AnswerClaims = readonly (ResearchRecord.Revision<"claim"> | undefined)[]
+
+/**
+ * The answer as plain data for the renderers in `answer-render.ts`: each sentence with its claim's tier, each cited
+ * claim once with its quotes and computations, numbered sources, and what the run disclosed. Tiers are derived at the
+ * record's head. `spent` is the budget as the answer recorded it; without it, the budget is counted now from `usage`.
+ */
+export function view(
+  store: Store.Reader,
+  input: {
+    readonly answer: string
+    readonly run: string
+    readonly sentences: readonly { readonly text: string }[]
+    readonly claims: AnswerClaims
+    readonly spent?: Budget
+    readonly usage?: RunUsage
+  },
+): AnswerRender.View {
   const graph = store.graph()
-  const known = facts(store, graph)
+  const base = facts(store, graph)
+  // A computation's replay runs its script again: once per computation, however often the answer cites it.
+  const replays = new Map<string, boolean>()
+  const known: Tier.Facts = {
+    ...base,
+    replayed: (run) => {
+      const key = Ref.key(run)
+      return replays.get(key) ?? replays.set(key, base.replayed(run)).get(key)!
+    },
+  }
   const numbers = new Map<string, number>()
   const numberOf = (source: ResearchRecord.Revision<"source">) =>
     numbers.get(source.objectId) ?? numbers.set(source.objectId, numbers.size + 1).get(source.objectId)!
-  const lines = claims.map((item) => {
-    if (item === undefined) return undefined
+  // Each claim once, numbered in the order the answer first cites it.
+  const order = new Map<string, number>()
+  for (const item of input.claims)
+    if (item !== undefined && !order.has(Ref.key(ResearchRecord.refOf(item))))
+      order.set(Ref.key(ResearchRecord.refOf(item)), order.size + 1)
+  const built = new Map<number, AnswerRender.Claim & { readonly stated: readonly number[] }>()
+  for (const [index, item] of input.claims.entries()) {
+    if (item === undefined) continue
     const ref = ResearchRecord.refOf(item)
+    const number = order.get(Ref.key(ref))!
+    const done = built.get(number)
+    if (done !== undefined) {
+      built.set(number, { ...done, citedBy: [...done.citedBy, index + 1] })
+      continue
+    }
     const derived = Tier.derive({ graph, claim: ref, asOfSeq: graph.lastSeq, facts: known })
-    const cited = evidenceOf(graph, ref).flatMap((link) =>
+    const links = evidenceOf(graph, ref)
+    const quotes = links.flatMap((link) =>
       link.body.basis.kind === "quote"
         ? link.body.basis.cited.map((cite) => {
             const fragment = graph.get(cite.fragment, "fragment")
             return {
+              source: numberOf(sourceOf(graph, fragment)),
+              ...(fragment.body.page === "none" ? {} : { page: fragment.body.page.number }),
+              quote: fragment.body.selector.quote,
               role: link.body.role,
               detractor: link.body.role !== "supports" && byCritic(graph, link),
               note: link.body.note,
-              fragment,
-              number: numberOf(sourceOf(graph, fragment)),
+              verified: known.verified(ResearchRecord.refOf(fragment)),
             }
           })
         : [],
     )
-    const computed = evidenceOf(graph, ref).flatMap((link) =>
+    const computations = links.flatMap((link) =>
       link.body.basis.kind === "computation"
-        ? [{ role: link.body.role, run: link.body.basis.run, output: graph.get(link.body.basis.output, "artifact") }]
+        ? [
+            {
+              id: graph.get(link.body.basis.output, "artifact").objectId,
+              expression: computationOf(store, graph, link.body.basis.run),
+              role: link.body.role,
+              replayed: known.replayed(link.body.basis.run),
+            },
+          ]
         : [],
     )
-    return { item, derived, cited, computed, critic: criticOf(graph, item) }
-  })
-  const marker = (line: (typeof lines)[number]) => {
-    if (line === undefined) return " _(unsupported)_"
-    const numbers = [...new Set(line.cited.map((cite) => cite.number))]
-    return `${numbers.length === 0 ? "" : ` [${numbers.join(", ")}]`}${line.derived.tier === "quoted" || line.derived.tier === "adopted" ? "" : ` _(${line.derived.tier})_`}`
+    built.set(number, {
+      number,
+      id: item.objectId,
+      text: item.body.text,
+      tier: derived.tier,
+      flags: derived.flags,
+      superseded: !graph.isHead(graph.entry(ref)),
+      critic: criticOf(graph, item),
+      quotes,
+      computations,
+      citedBy: [index + 1],
+      // What the claim's evidence states: its own words, its quotes, and its computations' scripts and results.
+      stated: [item.body.text, ...quotes.map((quote) => quote.quote), ...computations.map((c) => c.expression)].flatMap(
+        numbersIn,
+      ),
+    })
   }
-  const body = sentences.map((sentence, index) => `${sentence.text}${marker(lines[index])}`).join(" ")
-  const evidence = lines.flatMap((line) =>
-    line === undefined
-      ? []
-      : [
-          `### ${line.item.body.text}`,
-          "",
-          `Tier: **${line.derived.tier}**${line.derived.flags.length > 0 ? ` (${line.derived.flags.join(", ")})` : ""}`,
-          "",
-          ...line.cited.flatMap((cite) => [
-            `> ${cite.fragment.body.selector.quote}`,
-            "",
-            `— [${cite.number}]${cite.fragment.body.page === "none" ? "" : ` p. ${cite.fragment.body.page.number},`} ${cite.detractor ? `detractor (${cite.role}): ${cite.note}` : cite.role}${known.verified(ResearchRecord.refOf(cite.fragment)) ? "" : ", **the quote no longer matches its stored text**"}`,
-            "",
-          ]),
-          ...(line.critic === "stands" ? ["_The critic's search found no published detractor._", ""] : []),
-          ...line.computed.flatMap((computation) => [
-            `> ${computationOf(store, graph, computation.run)}`,
-            "",
-            `— computation ${computation.output.objectId}, ${computation.role}${known.replayed(computation.run) ? "" : ", **the computation does not replay to its recorded result**"}`,
-            "",
-          ]),
-        ],
-  )
-  const references = [...numbers].map(([objectId, number]) => {
-    const source = graph.latest(objectId)!.revision
-    return `${number}. ${citationOf(graph, ResearchRecord.refOf(source as ResearchRecord.Revision<"source">))}`
+  const claims = [...built.values()].toSorted((a, b) => a.number - b.number)
+  const sentences = input.sentences.map((sentence, index): AnswerRender.Sentence => {
+    const item = input.claims[index]
+    if (item === undefined) return { text: sentence.text, tier: "unsupported", sources: [], unbacked: [] }
+    const claim = built.get(order.get(Ref.key(ResearchRecord.refOf(item)))!)!
+    return {
+      text: sentence.text,
+      claim: claim.number,
+      tier: claim.tier,
+      sources: [...new Set(claim.quotes.map((quote) => quote.source))],
+      unbacked: unbacked(sentence.text, claim.stated),
+    }
   })
-  const owed = status(graph, run, new Date(), usage)
-  const subquestions = new Map((protocolOf(graph, run)?.body.subquestions ?? []).map((item) => [item.id, item.text]))
-  const gaps = gapsOf(graph, run).flatMap((gap) =>
-    gap.type === "gap"
-      ? [`- ${subquestions.get(gap.subquestion) ?? gap.subquestion}: ${gap.missing}. To close: ${gap.close}.`]
-      : [],
+  const references = [...numbers].map(([objectId, number]) => ({
+    number,
+    citation: citationOf(
+      graph,
+      ResearchRecord.refOf(graph.latest(objectId)!.revision as ResearchRecord.Revision<"source">),
+    ),
+  }))
+  const owed = status(graph, input.run, new Date(), input.usage, input.spent)
+  const subquestions = new Map(
+    (protocolOf(graph, input.run)?.body.subquestions ?? []).map((item) => [item.id, item.text]),
   )
-  const open = owed.open.map((item) => `- ${item.detail}. To close: ${item.close}.`)
-  const unfinished = owed.unfinished.map((item) => `- ${item.detail}.`)
+  return {
+    answer: input.answer,
+    run: input.run,
+    ...(owed.question === undefined ? {} : { question: owed.question }),
+    asOfSeq: graph.lastSeq,
+    sentences,
+    claims: claims.map(({ stated: _, ...claim }) => claim),
+    references,
+    gaps: gapsOf(graph, input.run).flatMap((gap) =>
+      gap.type === "gap"
+        ? [
+            {
+              subquestion: subquestions.get(gap.subquestion) ?? gap.subquestion,
+              missing: gap.missing,
+              close: gap.close,
+            },
+          ]
+        : [],
+    ),
+    open: owed.open.map((item) => ({ detail: item.detail, close: item.close })),
+    unfinished: owed.unfinished.map((item) => ({ detail: item.detail })),
+  }
+}
+
+/**
+ * The numbers a sentence states that its evidence does not: none within rounding of a number its claim, quotes or
+ * computations state, read as written, as a percentage of a fraction, or as a fraction of a percentage. A sentence's
+ * "67%" is backed by a computed 66.67 or 0.6667. Rendering marks them; refusing them is the integrity check's (#63).
+ */
+export function unbacked(text: string, stated: readonly number[]) {
   return [
-    "# Answer",
-    "",
-    body,
-    "",
-    "## Evidence",
-    "",
-    ...evidence,
-    "## References",
-    "",
-    ...references,
-    ...(gaps.length === 0 ? [] : ["", "## Gaps: what the sources could not answer", "", ...gaps]),
-    ...(open.length === 0 ? [] : ["", "## Open", "", ...open]),
-    ...(unfinished.length === 0 ? [] : ["", "## Not finished: the run's budget was spent", "", ...unfinished]),
-    "",
-  ].join("\n")
+    ...new Set(
+      [...text.matchAll(NUMBER)].flatMap((match) => {
+        const written = match[0]
+        const value = Number(written.replaceAll(",", ""))
+        const percent = text[match.index + written.length] === "%"
+        const decimals = written.split(".")[1]?.length ?? 0
+        // Half a unit in the last written place, so 67 matches 66.67 and 1.5 matches 1.46.
+        const slack = 0.5 * 10 ** -decimals + 1e-9
+        const backed = stated.some((number) =>
+          [
+            number,
+            // A percentage the evidence states as a fraction, such as 67% for 0.6667.
+            ...(percent && Math.abs(number) <= 1 ? [number * 100] : []),
+            // A fraction the evidence states as a percentage, such as 0.67 for 67%.
+            ...(Math.abs(value) < 1 ? [number / 100] : []),
+          ].some((candidate) => Math.abs(candidate - value) <= slack),
+        )
+        return backed ? [] : [written]
+      }),
+    ),
+  ]
 }
 
 /** A revision written by the call's initiator, the agent or the researcher, in the call's context. */
@@ -1035,8 +1122,10 @@ function cutIn(graph: Graph.Graph, session: string, fragment: Ref.Exact, asOfSeq
 
 /** The numbers a quote states, such as 35 in "35%" and 1234.5 in "1,234.5". */
 function numbersIn(quote: string) {
-  return (quote.match(/\d[\d,]*(?:\.\d+)?/g) ?? []).map((match) => Number(match.replaceAll(",", "")))
+  return (quote.match(NUMBER) ?? []).map((match) => Number(match.replaceAll(",", "")))
 }
+
+const NUMBER = /\d+(?:,\d{3})*(?:\.\d+)?/g
 
 /** The script receipt that wrote a computation's artifact, or `undefined` when no script wrote it. */
 function computedIn(graph: Graph.Graph, artifact: Ref.Exact) {

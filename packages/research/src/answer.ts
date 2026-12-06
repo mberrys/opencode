@@ -1,0 +1,84 @@
+export * as Answer from "./answer.js"
+
+import { Canonical, Ref, ResearchRecord, type Graph } from "@opencode/research-record"
+import type { Store } from "@opencode/research-store"
+import { AnswerRender } from "./answer-render.js"
+import { Evidence } from "./evidence.js"
+
+/**
+ * Answers read back from the record, with no model and no session: what `opencode research export` writes and what a
+ * server can send the desktop app's answer view (#89). The renderers themselves are in `answer-render.ts`.
+ */
+
+export const SCHEMA = "research-answer@1"
+export const TRANSFORMATION = "research.answer@1"
+
+/** A stored answer: its artifact, the receipt of the `research.answer` call that wrote it, and that call's run. */
+export interface Stored {
+  readonly artifact: ResearchRecord.Revision<"artifact">
+  readonly receipt: ResearchRecord.Revision<"receipt">
+  readonly run: string
+}
+
+/** Every answer in the record, oldest first; with `run`, only that run's. */
+export function list(graph: Graph.Graph, run?: string): readonly Stored[] {
+  return graph.ofKind("artifact").flatMap((entry) => {
+    const artifact = entry.revision as ResearchRecord.Revision<"artifact">
+    if (artifact.body.transformation !== TRANSFORMATION || artifact.body.output.schema !== SCHEMA) return []
+    const receipt = graph
+      .writers(ResearchRecord.refOf(artifact))
+      .map((writer) => writer.revision)
+      .find(
+        (revision): revision is ResearchRecord.Revision<"receipt"> =>
+          revision.kind === "receipt" &&
+          revision.body.step.kind === "tool" &&
+          revision.body.step.tool === "research.answer",
+      )
+    if (receipt === undefined || receipt.context === "none" || receipt.context.run === "none") return []
+    if (run !== undefined && receipt.context.run !== run) return []
+    return [{ artifact, receipt, run: receipt.context.run }]
+  })
+}
+
+/** The newest answer, of `run` when given, or none. */
+export function latest(graph: Graph.Graph, run?: string) {
+  return list(graph, run).at(-1)
+}
+
+/**
+ * The stored answer as a view: its sentences and the exact claim revisions they cite, from the answer artifact; the
+ * budget it recorded, from its receipt (an answer written before the budget was recorded counts it now, without token
+ * usage). Throws when the record lacks a file or revision the answer names.
+ */
+export function read(store: Store.Reader, answer: Stored | string): AnswerRender.View {
+  const graph = store.graph()
+  const stored = typeof answer === "string" ? list(graph).find((item) => item.artifact.objectId === answer) : answer
+  if (stored === undefined) throw new Error(`no answer has the id ${answer as string}`)
+  const decoded = json(store, stored.artifact.body.output.digest) as {
+    readonly sentences: readonly { readonly text: string; readonly claim: Ref.Exact | "none" }[]
+  }
+  const step = stored.receipt.body.step
+  const output = step.kind === "tool" && step.output !== "none" ? step.output.digest : undefined
+  const recorded = output === undefined ? undefined : (json(store, output) as { readonly budget?: Evidence.Budget })
+  return Evidence.view(store, {
+    answer: stored.artifact.objectId,
+    run: stored.run,
+    sentences: decoded.sentences,
+    claims: decoded.sentences.map((sentence) =>
+      sentence.claim === "none" ? undefined : graph.get(sentence.claim, "claim"),
+    ),
+    ...(recorded?.budget === undefined ? {} : { spent: recorded.budget }),
+  })
+}
+
+/** The stored answer rendered: Markdown, a standalone HTML document, or an HTML fragment for a host page. */
+export function render(store: Store.Reader, answer: Stored | string, format: "markdown" | "html" | "fragment") {
+  const view = read(store, answer)
+  if (format === "markdown") return AnswerRender.markdown(view)
+  if (format === "html") return AnswerRender.html(view)
+  return AnswerRender.fragment(view)
+}
+
+function json(store: Store.Reader, digest: string) {
+  return JSON.parse(new TextDecoder().decode(store.readBlob(digest as Canonical.Digest))) as unknown
+}

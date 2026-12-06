@@ -120,6 +120,7 @@
         "@opencode/client": "workspace:*",
         "@opencode/plugin": "workspace:*",
         "@opencode/pty": "0.6.0",
+        "@opencode/research": "workspace:*",
         "@opencode/research-library": "workspace:*",
         "@opencode/research-record": "workspace:*",
         "@opencode/research-store": "workspace:*",

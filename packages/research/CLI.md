@@ -15,7 +15,7 @@ The research record's command line. Every command but `run` works on the record 
 | Command                           | `0`                                                                     | `1`                                                                                                     | `2`                                                                           |
 | --------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | `verify`                          | The record verifies.                                                    | No record.                                                                                              | Problems, listed one per line before the count.                               |
-| `export <out>`                    | Bundle written and it verifies.                                         | No record, or `<out>` is not new or empty.                                                              | Bundle written, but it carries problems that `node verify.mjs` reports too.   |
+| `export <out>`                    | Bundle written and it verifies; each answer rendered into `answers/`.   | No record, or `<out>` is not new or empty.                                                              | Bundle written, but it carries problems that `node verify.mjs` reports too.   |
 | `replay [--run]`                  | Every step confirmed, Code Mode scripts run again from their call logs. | No record.                                                                                              | A mismatch, an unverifiable step, or nothing to replay.                       |
 | `show <id>`                       | The newest revision, as JSON.                                           | No record, or no object has the id.                                                                     | —                                                                             |
 | `add <target>`                    | Added, or declined at the prompt (`nothing was recorded`).              | No record, or the file or URL could not be added.                                                       | —                                                                             |
@@ -32,5 +32,17 @@ run without one did not account for what it was asked (#23).
 (`OPENCODE_FLAGS=research` or `experimental.research`; on by default in local and dev builds). With
 the flag off it prints `the server has no research agent; turn the research flag on with OPENCODE_FLAGS=research or
 experimental.research` and exits `1` without starting a session.
+
+`export` also renders every answer in the record into `<out>/answers/<answer-id>.html` and `.md`, with no model: each
+sentence links to the claim it rests on, with the claim's tier, or shows `unsupported`; each cited claim's quotes and
+computations appear once in the evidence appendix, with back-links to the sentences that cite it; a number a sentence
+states that its claim's evidence does not is marked. Tiers are derived at the record's head, so a claim adopted after
+the answer shows as adopted. Deriving the `computed` tier runs each computation's stored script again. The open items
+use the budget the answer recorded. An answer the record cannot render (a missing file or revision) is reported and
+skipped; the bundle and the exit code are unchanged. The renderer is `@opencode/research/answer` (reads the record) and
+`@opencode/research/answer-render` (pure view to Markdown or HTML, for the desktop app's answer view).
+
+Detractor and "critic stands" labels count only critic receipts that pin the critic skill as this build ships it, so an
+export by a later build that changed the skill drops those labels from older answers.
 
 `packages/cli/test/research.test.ts` runs each code above.

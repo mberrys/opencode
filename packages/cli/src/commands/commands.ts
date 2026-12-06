@@ -163,7 +163,8 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           params: { directory: ResearchDirectory },
         }),
         Spec.make("export", {
-          description: "Write the record to a new directory that node verify.mjs checks without OpenCode",
+          description:
+            "Write the record to a new directory that node verify.mjs checks without OpenCode, with each answer rendered in HTML and Markdown",
           params: {
             directory: ResearchDirectory,
             out: Argument.String("out").pipe(Argument.withDescription("A new or empty directory to write into")),

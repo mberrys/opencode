@@ -7,7 +7,9 @@
   "type": "module",
   "license": "MIT",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./answer": "./src/answer.ts",
+    "./answer-render": "./src/answer-render.ts"
   },
   "scripts": {
     "test": "bun test --only-failures",
