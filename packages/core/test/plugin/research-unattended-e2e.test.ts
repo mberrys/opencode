@@ -114,7 +114,8 @@ const pluginSupervisor = makeLocationNode({
       }
       yield* registerToolPlugin(ResearchPlugin, context as never, toolHook)
       yield* agents.transform((editor) => Team.seal({ get: (id: string) => editor.get(Agent.ID.make(id)) } as never))
-      yield* registerToolPlugin(Unattended.plugin, context as never, toolHook)
+      // Every host resolves to a public address here; the unit test covers names that resolve to private ones.
+      yield* registerToolPlugin(Unattended.make({ lookup: async () => ["93.184.216.34"] }), context as never, toolHook)
     }),
   ),
   deps: [
@@ -280,6 +281,18 @@ describe("an unattended research run, through the session runner", () => {
         yield* sessions.wait(lead.id)
         yield* sessions.wait(child!.id)
         expect(raised).toEqual([])
+
+        // The mark is never cleared: not by an update to the session's metadata, nor by a child given its own.
+        yield* sessions.setMetadata({ sessionID: lead.id, metadata: { note: "cleared?" } })
+        expect((yield* store.get(lead.id))?.metadata).toEqual({ note: "cleared?", unattended: true })
+        yield* sessions.setMetadata({ sessionID: lead.id, metadata: { unattended: false } })
+        expect((yield* store.get(lead.id))?.metadata).toMatchObject({ unattended: true })
+        const other = yield* sessions.create({
+          parentID: lead.id,
+          agent: Agent.ID.make("reader"),
+          metadata: { own: 1 },
+        })
+        expect((yield* store.get(other.id))?.metadata).toEqual({ own: 1, unattended: true })
       }).pipe(Effect.provide(Layer.empty)),
     60_000,
   )

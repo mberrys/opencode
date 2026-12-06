@@ -9,6 +9,7 @@ import { unattended } from "@opencode/schema/session-metadata"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
 import { randomBytes } from "node:crypto"
+import dns from "node:dns/promises"
 import { isIP } from "node:net"
 import { Evidence } from "./evidence.js"
 import { Record as ResearchRecordHandle } from "./record.js"
@@ -124,9 +125,45 @@ function hostnameOf(href: string) {
   }
 }
 
+/** Every address a host name resolves to. */
+export type Lookup = (hostname: string) => Promise<readonly string[]>
+
+const systemLookup: Lookup = (hostname) =>
+  dns.lookup(hostname, { all: true, verbatim: true }).then((found) => found.map((item) => item.address))
+
+/** How long a host name may take to resolve before the request is denied. */
+const LOOKUP_MS = 5_000
+
+/**
+ * True when any of `hrefs` names, or resolves to, this machine or a private network. A public name that resolves to a
+ * private address is caught here, by resolving it; a name that cannot be resolved in time counts as local, so the
+ * request is denied. A server that answers with another address between this lookup and the fetch's own (DNS
+ * rebinding) is not caught.
+ */
+export const reachesLocal = (hrefs: readonly string[], lookup: Lookup = systemLookup) =>
+  Effect.forEach(
+    hrefs,
+    (href) => {
+      if (local(href)) return Effect.succeed(true)
+      const host = hostnameOf(href)!
+      if (isIP(host) !== 0) return Effect.succeed(false)
+      return Effect.tryPromise(() => lookup(host)).pipe(
+        Effect.timeout(LOOKUP_MS),
+        Effect.map(
+          (addresses) =>
+            addresses.length === 0 ||
+            addresses.some((address) => local(isIP(address) === 6 ? `http://[${address}]/` : `http://${address}/`)),
+        ),
+        Effect.orElseSucceed(() => true),
+      )
+    },
+    { concurrency: "unbounded" },
+  ).pipe(Effect.map((each) => each.some(Boolean)))
+
 export const install = Effect.fn("ResearchUnattended.install")(function* (
   ctx: Pick<Context, "permission" | "session" | "tool">,
   store: () => Store.Store,
+  options: { readonly lookup?: Lookup } = {},
 ) {
   const get = (sessionID: Session.ID) => ctx.session.get({ sessionID })
   /** The session's own metadata, which its subagents inherit. A session that cannot be read is not unattended. */
@@ -170,14 +207,11 @@ export const install = Effect.fn("ResearchUnattended.install")(function* (
       ? Effect.void
       : Effect.gen(function* () {
           if (!(yield* isMarked(event.sessionID))) return
-          // A config that allows every fetch still does not reach this machine or its network from an unattended run.
-          if (event.effect === "allow" && !event.resources.some(local)) return
-          if (
-            event.action === "webfetch" &&
-            record(event.metadata) &&
-            event.metadata.gate === GATE.gate &&
-            event.resources.every((href) => !local(href))
-          ) {
+          // A config that allows every fetch still does not reach this machine or its network from an unattended run,
+          // by address or by a name that resolves to one.
+          const near = event.action === "webfetch" && (yield* reachesLocal(event.resources, options.lookup))
+          if (event.effect === "allow" && !near) return
+          if (event.action === "webfetch" && record(event.metadata) && event.metadata.gate === GATE.gate && !near) {
             event.effect = "allow"
             return
           }
@@ -222,11 +256,14 @@ export const install = Effect.fn("ResearchUnattended.install")(function* (
  * The plugin core registers last (in `ResearchCapture`), so its permission hook runs after every other plugin's and
  * its tool hook refuses what earlier transforms added.
  */
-export const plugin = Plugin.define({
-  id: "opencode.research.unattended",
-  effect: Effect.fn("ResearchUnattendedPlugin")(function* (ctx) {
-    const handle = ResearchRecordHandle.handle(ctx.location.directory, ctx.location.project.id)
-    yield* Effect.addFinalizer(() => Effect.sync(handle.release))
-    yield* install(ctx, () => handle.get()!)
-  }),
-})
+export const make = (options: { readonly lookup?: Lookup } = {}) =>
+  Plugin.define({
+    id: "opencode.research.unattended",
+    effect: Effect.fn("ResearchUnattendedPlugin")(function* (ctx) {
+      const handle = ResearchRecordHandle.handle(ctx.location.directory, ctx.location.project.id)
+      yield* Effect.addFinalizer(() => Effect.sync(handle.release))
+      yield* install(ctx, () => handle.get()!, options)
+    }),
+  })
+
+export const plugin = make()

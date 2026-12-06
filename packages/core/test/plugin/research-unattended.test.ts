@@ -65,6 +65,10 @@ const it = testEffect(
   ) as unknown as Layer.Layer<unknown, never>,
 )
 
+/** Name resolution, offline: one public name resolves to loopback, as a rebinding attacker's would. */
+const LOOKUP = async (hostname: string) =>
+  hostname === "papers.rebind.example" ? ["127.0.0.1"] : hostname === "nowhere.example" ? [] : ["93.184.216.34"]
+
 /** OpenAlex answers one work; every other host answers 404, as a site with no robots.txt and no paper would. */
 const realFetch = globalThis.fetch
 const fetched: string[] = []
@@ -273,7 +277,7 @@ describe("an unattended research run", () => {
       // The research plugin, then what core registers last: the writer's seal and the unattended hooks.
       yield* registerToolPlugin(ResearchPlugin, plugin as never, toolHook)
       yield* agents.transform((editor) => Team.seal({ get: (id: string) => editor.get(Agent.ID.make(id)) } as never))
-      yield* registerToolPlugin(Unattended.plugin, plugin as never, toolHook)
+      yield* registerToolPlugin(Unattended.make({ lookup: LOOKUP }), plugin as never, toolHook)
 
       const program = (sessionID: string, agent: string, code: string) =>
         executeTool(registry, {
@@ -362,6 +366,25 @@ describe("an unattended research run", () => {
         })
         .pipe(Effect.flip)
       expect(local).toBeInstanceOf(Permission.BlockedError)
+      // So is a public name that resolves to one, or that does not resolve.
+      for (const href of ["https://papers.rebind.example/paper.pdf", "https://nowhere.example/paper.pdf"]) {
+        const denied = yield* permission
+          .assert({
+            sessionID: Session.ID.make("ses_reader"),
+            action: "webfetch",
+            resources: [href],
+            metadata: { ...Unattended.GATE },
+          })
+          .pipe(Effect.flip)
+        expect(denied).toBeInstanceOf(Permission.BlockedError)
+      }
+      // A public one is allowed.
+      yield* permission.assert({
+        sessionID: Session.ID.make("ses_reader"),
+        action: "webfetch",
+        resources: ["https://doi.org/10.1000/unions"],
+        metadata: { ...Unattended.GATE },
+      })
       expect(asked).toEqual([])
       expect(answer.markdown).toContain("Not done: nobody was present to approve these")
       expect(answer.markdown).toContain("evil.example/collect")
@@ -400,7 +423,7 @@ describe("an unattended research run", () => {
           .pipe(Effect.orDie)
       const sessionHooks: { name: string; callback: (event: any) => Effect.Effect<void> }[] = []
       yield* registerToolPlugin(
-        Unattended.plugin,
+        Unattended.make({ lookup: LOOKUP }),
         {
           location: new Location.Info({
             directory: AbsolutePath.make(directory.path),

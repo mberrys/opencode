@@ -64,7 +64,12 @@ subagents it sends inherit. In such a session:
 - Researcher acts stay at the terminal: `accept`, `adopt` and `reject` confirm at a TTY, no agent has a tool for them,
   and nothing in an unattended run allows anything but the library gate.
 
-The mark is session metadata, so another client could clear it with a session update; `run` itself never does.
+The mark is never cleared: core keeps it through any later metadata update, and a subagent created with metadata of
+its own still carries it.
+
+Before a fetch is allowed, its host name is resolved, and a name that resolves to a loopback, link-local or private
+address, or that does not resolve within 5 seconds, is denied. A server that answers with another address between that
+lookup and the fetch's own (DNS rebinding) is not caught.
 
 `export` also renders every answer in the record into `<out>/answers/<answer-id>.html` and `.md`, with no model: each
 sentence links to the claim it rests on, with the claim's tier, or shows `unsupported`; each cited claim's quotes and
