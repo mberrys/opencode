@@ -289,13 +289,16 @@ const Research = {
   }),
 }
 
-// Registered last, so its `http.request` hook sees the request body as sent, after every rewrite (check C1).
+// Registered last, so its `http.request` hook sees the request body as sent, after every rewrite (check C1), and its
+// agent transform puts the writer's rules after every rule config added.
 const ResearchCapture = {
   id: "opencode.research.capture",
   effect: Effect.fn("ResearchCapturePlugin")(function* (ctx: PluginContext) {
     if (!(yield* Flag.enabled("research"))) return
     const research = yield* Effect.promise(() => import("#research"))
     yield* research.Capture.effect(ctx)
+    // After config's agent rules, so a config that allows tools for every agent does not reach the writer (#22).
+    yield* ctx.agent.transform((editor) => research.Team.seal(editor))
   }),
 }
 

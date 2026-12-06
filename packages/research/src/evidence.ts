@@ -1096,8 +1096,16 @@ function head<K extends ResearchRecord.Kind>(graph: Graph.Graph, objectId: strin
   return found.revision as ResearchRecord.Revision<K>
 }
 
+/** The ids of the run's claims, in the order they were written. */
+export function claimsOf(graph: Graph.Graph, run: string) {
+  return graph
+    .inRun(run)
+    .filter((entry) => graph.isHead(entry) && entry.revision.kind === "claim")
+    .map((entry) => entry.revision.objectId)
+}
+
 /** The run's protocol: the newest protocol revision written under that run. */
-function protocolOf(graph: Graph.Graph, run: string) {
+export function protocolOf(graph: Graph.Graph, run: string) {
   return graph
     .inRun(run)
     .filter((entry) => graph.isHead(entry))

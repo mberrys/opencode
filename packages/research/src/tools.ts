@@ -159,7 +159,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
         )
 
   // Once a run's budget is spent, nothing in it may search, add or read another source, or send another reader or
-  // critic. The lead can still read what is open, send the writer and compose the answer from what the run holds.
+  // critic. The lead can still read what is open and send the writer, which composes the answer from what the run holds.
   const overBudget = (sessionID: Session.ID) =>
     runOf(sessionID).pipe(
       Effect.flatMap((run) =>
@@ -184,7 +184,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
             ? Effect.fail(
                 new Tool.Error({
                   message:
-                    "This run's budget is spent: no more searching, reading, readers or critics. Check research_status, send the writer and compose the answer from what the run holds.",
+                    "This run's budget is spent: no more searching, reading, readers or critics. Check research_status, then send the writer, which composes the answer from what the run holds.",
                 }),
               )
             : Effect.void,
@@ -422,7 +422,15 @@ export const install = Effect.fn("ResearchTools.install")(function* (
         run(tool, () => Find.read(store(), input)).pipe(
           Effect.map((result) => ({
             output: result,
-            content: [...result.sentences.map(passage), result.truncated ? "(more follows)" : "", result.note]
+            content: [
+              ...result.sentences.map(passage),
+              // Never an empty answer: a reader took one for an unreadable work (#56 live check).
+              result.sentences.length === 0
+                ? `no sentences at or after ${result.address}; library_outline lists the sections that hold text`
+                : "",
+              result.truncated ? "(more follows)" : "",
+              result.note,
+            ]
               .filter((line) => line !== "")
               .join("\n\n"),
           })),
@@ -750,14 +758,27 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     editor.add({
       name: "answer",
       description:
-        "Compose the answer: each sentence with the claim id it rests on. The program numbers the citations.",
+        "Compose the answer: each sentence with the claim id it rests on. The program numbers the citations. In a run, only the writer may call it.",
       options: { namespace: "research", permission: "research" },
       input: Schema.Struct({
         sentences: Schema.Array(Schema.Struct({ text: Schema.String, claim: Schema.optional(Schema.String) })),
       }),
       output: AnswerOutput,
       execute: (input, tool) =>
-        Effect.flatMap(runOf(tool.sessionID), usageFor).pipe(
+        runOf(tool.sessionID).pipe(
+          // In a run only the writer composes, so the answer is written by the one agent that never saw a reader's
+          // prose (#22). The lead, readers and critic hold the same `research` permission for claims and status.
+          Effect.tap((owner) =>
+            owner !== "none" && tool.agent !== "writer"
+              ? Effect.fail(
+                  new Tool.Error({
+                    message:
+                      "Only the writer composes a run's answer. Send the writer with the claim ids to compose from.",
+                  }),
+                )
+              : Effect.void,
+          ),
+          Effect.flatMap(usageFor),
           Effect.flatMap((usage) => run(tool, (call) => Evidence.answer(store(), call, input, usage))),
           Effect.map((result) => ({ output: result, content: result.markdown })),
         ),
@@ -974,7 +995,7 @@ function budgetLine(budget: Evidence.Budget) {
       : `${of(tokens)} input tokens (fresh ${tokens.fresh}, cache read ${tokens.cacheRead}, cache write ${tokens.cacheWrite}; output ${tokens.output}${tokens.unread === 0 ? "" : `; ${tokens.unread} sessions could not be read`})`,
   ].join(", ")
   return budget.over
-    ? `${line}. The budget is spent: searching, reading, readers and critics are refused. Send the writer and compose the answer; what is left is disclosed as unfinished.`
+    ? `${line}. The budget is spent: searching, reading, readers and critics are refused. Send the writer to compose the answer; what is left is disclosed as unfinished.`
     : line
 }
 

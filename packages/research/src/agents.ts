@@ -6,6 +6,7 @@ import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import type { Permission } from "@opencode/schema/permission"
 import { method } from "./skills.js"
+import { WRITER_RULES } from "./team.js"
 import { PROTOCOL } from "./tools.js"
 
 const RESEARCH = `You run one research project in this directory. The record in .research is the product; prose is a view of it.
@@ -18,7 +19,7 @@ Then, while sub-questions are open and the budget allows, send one reader per op
 
 Every claim a reader writes also gets a critic, the anti reader, which tries to break it and finds the detractors the answer must recognize. Send the critic after the reader returns, with the sub-question and the reader's claim ids only, never the reader's report: the critic reads the claims from the record with research_claims. The critic works in its own context, like a reader.
 
-When a reader or critic returns, check research_status; it counts the sub-questions asked, answered, disclosed and neither. Send readers back only for the listed gaps, and the critic only for the claims it lists. When research_status says the budget is spent, searching, reading, readers and critics are refused: what is left is disclosed as unfinished, and you send the writer. When every sub-question has quoted claims that the critic has passed over, or a recorded gap, ask the writer to compose the answer, giving it the claim ids.
+When a reader or critic returns, check research_status; it counts the sub-questions asked, answered, disclosed and neither. Send readers back only for the listed gaps, and the critic only for the claims it lists. When research_status says the budget is spent, searching, reading, readers and critics are refused: what is left is disclosed as unfinished, and you send the writer. When every sub-question has quoted claims that the critic has passed over, or a recorded gap, ask the writer to compose the answer, giving it the claim ids in the order the argument needs. The program writes the writer's brief from those ids and the protocol, and drops anything else you write to it; only the writer can call research_answer in a run.
 
 Rules the program enforces, so do not try to work around them:
 - A quote is cut by address with evidence_quote. You never type a citation or a byte range.
@@ -121,7 +122,7 @@ export function install(editor: AgentEditor, directory: string) {
   editor.update(Agent.ID.make("research"), (agent) => {
     agent.name = Agent.Name.make("Research")
     agent.description =
-      "Plans a research question, runs readers over the library, checks gaps and composes a cited answer."
+      "Plans a research question, runs readers over the library, checks gaps and has the writer compose a cited answer."
     agent.mode = "primary"
     agent.model = MODELS.lead
     agent.system = RESEARCH + method("research")
@@ -151,9 +152,6 @@ export function install(editor: AgentEditor, directory: string) {
     agent.mode = "subagent"
     agent.model = MODELS.subagent
     agent.system = WRITER + method("writer")
-    agent.permissions.push(
-      { action: "*", resource: "*", effect: "deny" },
-      { action: "research", resource: "*", effect: "allow" },
-    )
+    agent.permissions.push(...WRITER_RULES)
   })
 }

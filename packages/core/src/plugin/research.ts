@@ -1,3 +1,3 @@
 // Reached only through `#research`, so the research harness (Bun-only, unpublished) loads when its flag is on and
 // never enters core's packed bundle.
-export { default, Capture } from "@opencode/research"
+export { default, Capture, Team } from "@opencode/research"

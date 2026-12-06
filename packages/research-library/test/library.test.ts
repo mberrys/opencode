@@ -136,6 +136,49 @@ describe("adding an own file", () => {
     expect(lib.store.verify().ok).toBe(true)
   })
 
+  test("a work read from its start skips heading-only sections, as an arXiv PDF's license line and side stamp", async () => {
+    // The #56 live check: arXiv 1706.03762 extracts with section 1 a heading-only license line and the side stamp
+    // "arXiv:1706.03762v7 [cs.CL] 2 Aug 2023" a heading-only section between the abstract and the introduction. Reading
+    // the work by its short address came back empty, and a reader recorded the PDF as unreadable.
+    const lib = library()
+    const text = [
+      "# Provided proper attribution is provided, the authors grant permission to reproduce the tables.",
+      "",
+      "# Abstract",
+      "",
+      "The dominant models are recurrent. We propose a simpler one.",
+      "",
+      "# arXiv:1706.03762v7 [cs.CL] 2 Aug 2023",
+      "",
+      "# 1 Introduction",
+      "",
+      "Recurrent models have been firmly established.",
+    ].join("\n")
+    const added = await Add.add(lib.store, { file: file(lib.directory, "arxiv.md", text) }, agent())
+    const outline = Find.outline(lib.store, added.source)
+    expect(outline.sections.map((section) => section.sentences)).toEqual([0, 2, 0, 1])
+    const start = Find.read(lib.store, { address: outline.short })
+    expect(start.sentences.map((sentence) => sentence.text)).toEqual([
+      "The dominant models are recurrent.",
+      "We propose a simpler one.",
+    ])
+    // A read that stops at a section's end is not truncated, so the note says where the text goes on.
+    expect(start.note).toBe("section 2 ends here; the next with text is section 4")
+    const stamp = Find.read(lib.store, { address: `${outline.short}:3` })
+    expect(stamp.sentences.map((sentence) => sentence.address)).toEqual([`${outline.short}:4/p1/s1`])
+    expect(stamp.note).toBe("section 3 holds a heading only, so this reads on from section 4; this is the end of the work's text")
+    // An address that names a paragraph is read where it points, even when nothing is there.
+    const empty = Find.read(lib.store, { address: `${outline.short}:3/p1` })
+    expect(empty.sentences).toEqual([])
+    expect(empty.note).toBe("section 3 ends here; the next with text is section 4")
+    expect(Find.read(lib.store, { address: `${outline.short}:9` }).note).toBe("the work has no section 9")
+    const tail = await Add.add(lib.store, { file: file(lib.directory, "tail.md", "# One\n\nSome text.\n\n# arXiv:2401.00001v1 [cs.CL]") }, agent())
+    const last = Find.read(lib.store, { address: `${Find.outline(lib.store, tail.source).short}:2` })
+    expect(last.note).toBe("section 2 holds a heading only, and no later section has text")
+    // A limit below one still reads a sentence.
+    expect(Find.read(lib.store, { address: outline.short, limit: 0 }).sentences).toHaveLength(1)
+  })
+
   test("every sentence's offsets quote the stored text, non-ASCII included", async () => {
     const lib = library()
     const added = await Add.add(lib.store, { file: file(lib.directory, "paper.md", PAPER) }, agent())

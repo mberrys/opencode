@@ -3,9 +3,11 @@ import { Effect } from "effect"
 import { Agents } from "./agents.js"
 import { Record } from "./record.js"
 import { skills } from "./skills.js"
+import { Team } from "./team.js"
 import { Tools } from "./tools.js"
 
 export { Capture } from "./capture.js"
+export { Team } from "./team.js"
 
 // The research harness. Core registers it only when the `research` flag is on.
 export default Plugin.define({
@@ -17,6 +19,7 @@ export default Plugin.define({
     yield* Effect.addFinalizer(() => Effect.sync(record.release))
 
     yield* Tools.install(ctx, store)
+    yield* Team.install(ctx, store)
     yield* ctx.agent.transform((editor) => Agents.install(editor, ctx.location.directory))
     yield* ctx.skill.transform((editor) => skills.forEach((skill) => editor.add(skill)))
     yield* ctx.command.transform((editor) =>

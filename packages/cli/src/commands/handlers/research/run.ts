@@ -10,7 +10,7 @@ import { open, runsSince } from "./shared"
 const PROMPT = [
   "Assess what the sources support; a sub-question they support only in part, or not at all, is a finding too.",
   "Scope it first and write the protocol with research_protocol, then send one reader per sub-question.",
-  "Quote before you claim, record every gap, and finish by composing the answer with research_answer once answered plus disclosed equals asked.",
+  "Quote before you claim, record every gap, and once answered plus disclosed equals asked, send the writer with the claim ids to compose the answer.",
 ]
 
 export default Runtime.handler(
