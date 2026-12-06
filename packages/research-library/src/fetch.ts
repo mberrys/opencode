@@ -78,7 +78,8 @@ export async function get(url: string | URL, options: Options): Promise<Fetched>
           "too-many-redirects",
           `${url} redirected more than ${options.maxRedirects ?? MAX_REDIRECTS} times`,
         )
-      return follow(new URL(location, current), hops + 1)
+      // A redirect may echo the query it was sent, key and all: the key is taken off before the URL is kept anywhere.
+      return follow(unkeyed(new URL(location, current)), hops + 1)
     }
     if (!response.ok) {
       await response.body?.cancel()
@@ -100,6 +101,14 @@ function keyed(url: URL, key: string | undefined) {
   const sent = new URL(url)
   sent.searchParams.set("api_key", key.trim())
   return sent
+}
+
+/** `url` without an `api_key`, so a key a server echoed in a redirect never reaches a rule, an error or a receipt. */
+function unkeyed(url: URL) {
+  if (!url.searchParams.has("api_key")) return url
+  const clean = new URL(url)
+  clean.searchParams.delete("api_key")
+  return clean
 }
 
 /** A `Retry-After` header in milliseconds: seconds, or an HTTP date. Absent, it is a short default. */

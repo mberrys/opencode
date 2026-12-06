@@ -63,12 +63,13 @@ export function runsSince(graph: Graph.Graph, since: Date) {
   const answered = new Set(
     tool("research.answer").map((revision) => (revision.context === "none" ? "" : revision.context.run)),
   )
-  return tool("research.protocol")
-    .filter((revision) => revision.kind === "receipt" && Date.parse(revision.body.at.started) >= since.getTime())
-    .map((revision) => {
-      const run = revision.context === "none" ? "none" : revision.context.run
-      return { run, answered: answered.has(run) }
-    })
+  // One entry per run: a lead that rewrites its protocol leaves several protocol receipts in the same run.
+  const runs = new Set(
+    tool("research.protocol")
+      .filter((revision) => revision.kind === "receipt" && Date.parse(revision.body.at.started) >= since.getTime())
+      .map((revision) => (revision.context === "none" ? "none" : revision.context.run)),
+  )
+  return [...runs].map((run) => ({ run, answered: answered.has(run) }))
 }
 
 /**

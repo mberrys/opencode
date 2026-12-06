@@ -534,6 +534,25 @@ describe("OpenAlex API key", () => {
     expect(seen).toEqual(["https://api.openalex.org/works?search=sleep"])
   })
 
+  test("a redirect that echoes the key back does not put it in the URL the caller sees", async () => {
+    const seen: string[] = []
+    const sent: string[] = []
+    const fetch = (async (input: URL | RequestInfo) => {
+      sent.push(String(input))
+      if (sent.length === 1)
+        return new Response(null, { status: 301, headers: { location: "/works/W1?api_key=k-123" } })
+      return new Response('{"id":"W1"}', { headers: { "content-type": "application/json" } })
+    }) as typeof globalThis.fetch
+    const fetched = await Fetch.get("https://api.openalex.org/works/doi:10.1/x", {
+      allow: (url) => (seen.push(url.href), true),
+      fetch,
+      openalexKey: "k-123",
+    })
+    expect(sent[1]).toBe("https://api.openalex.org/works/W1?api_key=k-123")
+    expect(fetched.url.href).toBe("https://api.openalex.org/works/W1")
+    expect(seen.join(" ")).not.toContain("k-123")
+  })
+
   test("no key, a blank key, or another host leaves the URL as it is", async () => {
     const stub = recording()
     const allow = () => true

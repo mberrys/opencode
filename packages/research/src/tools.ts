@@ -282,8 +282,8 @@ export const install = Effect.fn("ResearchTools.install")(function* (
   // calling the model, and so does everyone once the limit itself is reached (gate #27: 15 calls ran past it). So the
   // model call is stopped where it starts. Once a run is past the wrap-up point of its model calls or input tokens, a
   // reader's or critic's session is interrupted, and its lead hears that it was cancelled. Minutes start the wrap-up but
-  // never interrupt. At the limit itself every session of the run is interrupted. Each session is stopped once per run:
-  // a lead the researcher prompts again afterwards is theirs to continue, and never cut off for good. Only a session's
+  // never interrupt. At the limit itself every session of the run is interrupted. Each session is stopped once per run and
+  // level (wrap-up, then the limit): a lead the researcher prompts again afterwards is theirs to continue, and never cut off for good. Only a session's
   // own turn is interrupted: a title or compaction call runs in another fiber and is counted, not stopped.
   const stopped = new Set<string>()
   const stop = (event: { readonly sessionID: Session.ID; readonly agent: string; readonly kind: string }) =>
@@ -296,7 +296,8 @@ export const install = Effect.fn("ResearchTools.install")(function* (
             reached(spent.modelCalls) || (spent.inputTokens !== undefined && reached(spent.inputTokens))
           if (!spent.exhausted && !(researching && SPENDS.has(String(event.agent)))) return
           const run = yield* runOf(event.sessionID).pipe(Effect.orElseSucceed(() => "none"))
-          const key = `${run}:${event.sessionID}`
+          // Keyed by level too: a reader stopped at the wrap-up point and then continued is stopped again at the limit.
+          const key = `${run}:${event.sessionID}:${spent.exhausted ? "limit" : "wrap-up"}`
           if (stopped.has(key)) return
           stopped.add(key)
           if (stopped.size > 1024) stopped.delete(stopped.values().next().value!)
