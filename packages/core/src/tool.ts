@@ -197,9 +197,9 @@ const layer = Layer.effect(
       const execution = yield* execute(tool, input, context).pipe(
         Effect.map((value) => ({ value })),
         Effect.catchTag("Tool.Error", (failure) => Effect.succeed({ failure })),
-        // Taken out as the call settles, so an interrupted call leaves nothing behind.
+        // Taken out as the call settles; any other end (a defect, an interrupt) drops it too.
         Effect.map((settled) => ({ ...settled, script: take(context.id) })),
-        Effect.onInterrupt(() => Effect.sync(() => scripts.delete(context.id))),
+        Effect.ensuring(Effect.sync(() => scripts.delete(context.id))),
       )
       const base = {
         tool: name,

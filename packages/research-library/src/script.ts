@@ -97,6 +97,8 @@ export const CODEMODE_OUTPUT = "codemode-call-output@1"
 /** An extension call (`fetch`, `Bun`, `path`): named, with its result not logged. */
 export const EXTENSION = "extension:"
 const NOT_LOGGED = "not logged"
+/** How long a replayed call waits for the calls that ended before it. */
+const STALL = "10 seconds"
 const INTERRUPTED = "interrupted"
 
 /** A Code Mode program's run as core gives it to an `execute.after` hook (`@opencode/schema/tool` `Script`). */
@@ -110,8 +112,8 @@ export interface CodeModeRun {
         readonly tool: string
         readonly input: unknown
         readonly result:
-          | { readonly status: "success"; readonly output: unknown }
-          | { readonly status: "failure"; readonly error: string }
+          | { readonly status: "success"; readonly output: unknown; readonly settled: number }
+          | { readonly status: "failure"; readonly error: string; readonly settled: number }
           | { readonly status: "interrupted" }
       }
     | { readonly index: number; readonly kind: "extension"; readonly extension: string }
@@ -125,7 +127,15 @@ const plain = (value: unknown): unknown => (value === undefined ? undefined : JS
 const resultBytes = (result: CodeModeRun["result"]) =>
   encode(result.ok ? (result.value === undefined ? { ok: true } : { ok: true, value: plain(result.value) }) : result)
 
-/** A Code Mode run as a script receipt's `Run`, calls in the order they started. */
+/** When a call ended, for ordering: calls that never ended (interrupted ones, extension calls) come last. */
+const settledOf = (call: CodeModeRun["calls"][number]) =>
+  call.kind === "tool" && call.result.status !== "interrupted" ? call.result.settled : Number.POSITIVE_INFINITY
+
+/**
+ * A Code Mode run as a script receipt's `Run`. Its calls are in the order they ended, each input stored with the number
+ * of the call in the order calls started (`{ index, input }`): concurrent calls can end in another order than they
+ * started, and a program that acts on whichever ends first only replays to its result when they end in the same order.
+ */
 export function codemode(run: CodeModeRun, ended: string, version: (tool: string) => string): Run {
   return {
     engine: CODEMODE,
@@ -134,17 +144,28 @@ export function codemode(run: CodeModeRun, ended: string, version: (tool: string
     clock: run.started,
     seed: "none",
     calls: [...run.calls]
-      .sort((left, right) => left.index - right.index)
+      .sort((left, right) => settledOf(left) - settledOf(right) || left.index - right.index)
       .map((call): Call => {
         if (call.kind === "extension")
-          return { tool: `${EXTENSION}${call.extension}`, version: "1", input: {}, output: { error: NOT_LOGGED } }
+          return {
+            tool: `${EXTENSION}${call.extension}`,
+            version: "1",
+            input: { index: call.index },
+            output: { error: NOT_LOGGED },
+          }
         const output =
           call.result.status === "success"
             ? call.result.output === undefined
               ? {}
               : { value: plain(call.result.output) }
             : { error: call.result.status === "failure" ? call.result.error : INTERRUPTED }
-        return { tool: call.tool, version: version(call.tool), input: plain(call.input) ?? {}, output }
+        const input = plain(call.input)
+        return {
+          tool: call.tool,
+          version: version(call.tool),
+          input: input === undefined ? { index: call.index } : { index: call.index, input },
+          output,
+        }
       }),
     schema: { input: CODEMODE_INPUT, output: CODEMODE_OUTPUT },
     result: { bytes: resultBytes(run.result), schema: CODEMODE_RESULT },
@@ -153,6 +174,9 @@ export function codemode(run: CodeModeRun, ended: string, version: (tool: string
 }
 
 const decodeScript = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ code: Schema.String })))
+const decodeInput = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ index: Schema.Number, input: Schema.optional(Schema.Unknown) })),
+)
 const decodeOutput = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ value: Schema.optional(Schema.Unknown) })),
 )
@@ -166,8 +190,9 @@ const NONDETERMINISTIC = /\b(Date|performance|crypto|globalThis|Function)\b|\bMa
 
 /**
  * Runs a Code Mode program again with no live tool calls: every call is answered from its log. A call is matched to
- * the first unused logged call with the same tool and input, so a program whose concurrent calls settled in another
- * order still replays; a call the log does not hold fails the program, and every logged call must be used. Gives the
+ * the logged call with the same tool and input that started first and is not used yet, and is answered only once every
+ * logged call that ended before it has been answered, so concurrent calls end in the order they did. A call the log
+ * does not hold fails the program, and every logged call must be used. Gives the
  * result's bytes, or why it cannot be replayed: another engine, an extension call, `search` (its answer depends on the
  * catalog, which the record does not hold), or a read of the clock or randomness.
  */
@@ -190,31 +215,64 @@ export async function replay(
   if (NONDETERMINISTIC.test(code))
     return { unverifiable: "the script reads the clock or randomness, which replay cannot fix" }
 
-  // Each logged call, by tool and input digest, in the order it started.
-  const logged = step.calls.map((call) => ({
-    key: `${call.tool}\u0000${Canonical.blobDigest(read(call.input.digest))}`,
-    output: call.output,
-    used: false,
-  }))
+  // Each logged call, in the order calls ended, with its tool, input and number in the order calls started.
+  const logged = step.calls.map((call, rank) => {
+    const stored = Option.getOrUndefined(decodeInput(new TextDecoder().decode(read(call.input.digest))))
+    return {
+      rank,
+      tool: call.tool,
+      index: stored?.index ?? rank,
+      input: stored?.input,
+      key: `${call.tool}\u0000${Canonical.json(stored?.input ?? null)}`,
+      output: call.output,
+      ended: !("error" in call.output && call.output.error === INTERRUPTED),
+      used: false,
+    }
+  })
+  const byStart = logged.toSorted((left, right) => left.index - right.index)
+  // Calls are answered in the order they ended: `next` is the rank whose turn it is, and each call waits for its rank.
+  const turns = logged.map(() => Promise.withResolvers<void>())
+  let next = 0
+  turns[0]?.resolve()
+  const done = (rank: number) =>
+    // A macrotask before the next answer, so the program acts on this one first, as it did when calls took real time.
+    new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => {
+      next = Math.max(next, rank + 1)
+      turns[next]?.resolve()
+    })
+
   const answer = (tool: string, input: unknown) => {
-    const key = `${tool}\u0000${Canonical.blobDigest(encode(plain(input) ?? {}))}`
+    const key = `${tool}\u0000${Canonical.json(plain(input) ?? null)}`
     // A freeform tool called with its one string (`tools.patch("...")`) was logged with the input object it became.
-    const shorthand = (index: number) => {
-      if (typeof input !== "string" || step.calls[index].tool !== tool) return false
-      const text = new TextDecoder().decode(read(step.calls[index].input.digest))
-      const value = Option.getOrUndefined(decodeObject(text))
-      return value !== undefined && Object.values(value).length === 1 && Object.values(value)[0] === input
+    const shorthand = (call: (typeof logged)[number]) => {
+      if (typeof input !== "string" || call.tool !== tool) return false
+      const value = call.input
+      return (
+        typeof value === "object" &&
+        value !== null &&
+        Object.values(value).length === 1 &&
+        Object.values(value)[0] === input
+      )
     }
     const found =
-      logged.find((call) => !call.used && call.key === key) ??
-      logged.find((call, index) => !call.used && shorthand(index))
+      byStart.find((call) => !call.used && call.key === key) ?? byStart.find((call) => !call.used && shorthand(call))
     if (found === undefined) return Effect.fail(new Error(`replay: the log holds no call to ${tool} with this input`))
     found.used = true
-    if ("error" in found.output)
-      return found.output.error === INTERRUPTED ? Effect.never : Effect.fail(new Error(found.output.error))
+    if (!found.ended) return Effect.never
+    const settle = <A>(effect: Effect.Effect<A, Error>) =>
+      Effect.promise(() => turns[found.rank].promise).pipe(
+        // A program that went another way may never make a call that ended earlier: it fails rather than waits.
+        Effect.timeoutOrElse({
+          duration: STALL,
+          orElse: () => Effect.fail(new Error("replay: the calls did not end in their logged order")),
+        }),
+        Effect.andThen(effect),
+        Effect.ensuring(Effect.promise(() => done(found.rank))),
+      )
+    if ("error" in found.output) return settle(Effect.fail(new Error(found.output.error)))
     const output = decodeOutput(new TextDecoder().decode(read(found.output.digest)))
     if (Option.isNone(output)) return Effect.fail(new Error(`replay: the logged output of ${tool} is not readable`))
-    return Effect.succeed(output.value.value)
+    return settle(Effect.succeed(output.value.value))
   }
 
   // The tools at the paths the program called them by: `library.read` is `tools.library.read`.
@@ -241,8 +299,6 @@ export async function replay(
 }
 
 type Tree = { [name: string]: CodeModeTool.Tool<never> | Tree }
-
-const decodeObject = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 
 /**
  * A failed program's error as the model was shown it: the message, then any suggestion it does not already contain.

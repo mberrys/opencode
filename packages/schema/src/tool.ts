@@ -40,7 +40,8 @@ export interface Context {
 
 /**
  * One call a Code Mode program made, numbered in the order it started. A tool call carries the input the tool was given
- * and what the program got back: its output, the error message it saw, or that it was cut off when the program ended.
+ * and what the program got back: its output, the error message it saw, or that it was cut off when the program ended. A
+ * call that ended is also numbered in the order calls ended (`settled`), since concurrent calls may end in another order.
  * An extension call (`fetch`, `Bun`, `path`) carries only its name: its result is not logged.
  */
 export type ScriptCall =
@@ -50,8 +51,8 @@ export type ScriptCall =
       readonly tool: string
       readonly input: unknown
       readonly result:
-        | { readonly status: "success"; readonly output: unknown }
-        | { readonly status: "failure"; readonly error: string }
+        | { readonly status: "success"; readonly output: unknown; readonly settled: number }
+        | { readonly status: "failure"; readonly error: string; readonly settled: number }
         | { readonly status: "interrupted" }
     }
   | { readonly index: number; readonly kind: "extension"; readonly extension: string }

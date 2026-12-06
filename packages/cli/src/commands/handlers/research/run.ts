@@ -60,9 +60,12 @@ export default Runtime.handler(
     // The session ended: the record must show a run it started that ended in an answer, which the research plugin
     // composes only once answered plus disclosed equals asked. A run with gaps, or one the sources do not support, has
     // such an answer and exits 0.
+    // Every run started in this project since the command began counts, so another run started meanwhile in the same
+    // directory is checked too.
     const runs = yield* Effect.scoped(
       Effect.map(open(Option.none()), (reader) => runsSince(reader.graph(), since)),
-    ).pipe(Effect.orElseSucceed(() => []))
+    ).pipe(Effect.catch((error) => Effect.as(report(error.message), undefined)))
+    if (runs === undefined) return
     if (runs.length === 0) return yield* report("the run wrote no protocol, so it never started")
     const unanswered = runs.filter((item) => !item.answered)
     if (unanswered.length === 0) return

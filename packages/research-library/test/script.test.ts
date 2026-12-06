@@ -36,6 +36,8 @@ const actor = () => ({
   },
 })
 
+let count = 0
+
 /** Live tools a test program calls: a slow read, a fast one, one that fails, and a freeform one. */
 const live = {
   library: {
@@ -55,6 +57,12 @@ const live = {
       execute: () => Effect.fail(new Error("no such source")),
     }),
   },
+  counter: Tool.make({
+    description: "counts its calls",
+    input: { type: "object" },
+    output: {},
+    execute: () => Effect.sync(() => (count += 1)),
+  }),
   note: Tool.make({
     description: "note",
     input: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
@@ -68,6 +76,7 @@ const live = {
 async function run(code: string): Promise<Script.CodeModeRun> {
   const calls: Array<Script.CodeModeRun["calls"][number]> = []
   const rows = new WeakMap<object, number>()
+  let ended = 0
   const started = new Date().toISOString()
   const result = await Effect.runPromise(
     CodeMode.make({
@@ -92,9 +101,9 @@ async function run(code: string): Promise<Script.CodeModeRun> {
               ...entry,
               result:
                 settled.status === "success"
-                  ? { status: "success", output: settled.value }
+                  ? { status: "success", output: settled.value, settled: ended++ }
                   : settled.status === "failure"
-                    ? { status: "failure", error: (settled.error as Error).message }
+                    ? { status: "failure", error: (settled.error as Error).message, settled: ended++ }
                     : { status: "interrupted" },
             }
           }),
@@ -152,6 +161,26 @@ describe("script receipts", () => {
     expect(report.ok).toBe(true)
   })
 
+  test("concurrent calls are answered in the order they ended, so a program that acts on the first to end replays", async () => {
+    for (const code of [
+      // The slow read of "a" ends after "b": the program pushes "b" first.
+      `const out = []
+await Promise.all(["a", "b"].map(async (address) => { const read = await tools.library.read({ address }); out.push(read.text) }))
+return out`,
+      // Two chains call a tool that counts its calls; the chain after the fast read gets 1.
+      `const chain = async (address) => { await tools.library.read({ address }); return await tools.counter({}) }
+return await Promise.all([chain("a"), chain("b")])`,
+    ]) {
+      count = 0
+      const store = open()
+      const logged = await run(code)
+      // Live, the second call ended first.
+      expect(JSON.stringify(logged.result)).toMatch(/text of b","text of a|\[2,1\]/)
+      keep(store, logged)
+      expect((await replay(store)).entries[0]).toMatchObject({ status: "match" })
+    }
+  })
+
   test("a changed logged output, a changed script or a missing call file fails the replay", async () => {
     const store = open()
     const logged = await run(PROGRAM)
@@ -159,7 +188,7 @@ describe("script receipts", () => {
       ...logged,
       calls: logged.calls.map((call) =>
         call.kind === "tool" && call.tool === "library.read" && call.result.status === "success"
-          ? { ...call, result: { status: "success" as const, output: { text: "forged" } } }
+          ? { ...call, result: { ...call.result, output: { text: "forged" } } }
           : call,
       ),
     }
@@ -188,7 +217,7 @@ describe("script receipts", () => {
             kind: "tool" as const,
             tool: "search",
             input: { query: "x" },
-            result: { status: "success" as const, output: { items: [] } },
+            result: { status: "success" as const, output: { items: [] }, settled: 0 },
           },
         ],
       },

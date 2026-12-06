@@ -318,11 +318,12 @@ function progressHooks(record: (update: (items: Array<ExecuteCall>) => Array<Exe
 /**
  * The calls a program makes, numbered in the order they start, with what each gave the program back. Tool hooks see
  * every tool call, `search` included, with its decoded input and the output after its JSON round trip, which is what the
- * program got. Extension calls are named only.
+ * program got, and the order calls ended in. Extension calls are named only.
  */
 function scriptLog() {
   const entries: Array<ScriptCall> = []
   const rows = new WeakMap<object, number>()
+  let settled = 0
   const hooks = {
     "tool.before": (call) =>
       Effect.sync(() => {
@@ -345,9 +346,9 @@ function scriptLog() {
           ...entry,
           result:
             result.status === "success"
-              ? { status: "success", output: result.value }
+              ? { status: "success", output: result.value, settled: settled++ }
               : result.status === "failure"
-                ? { status: "failure", error: failureMessage(result.error) }
+                ? { status: "failure", error: failureMessage(result.error), settled: settled++ }
                 : { status: "interrupted" },
         }
       }),

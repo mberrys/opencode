@@ -582,7 +582,7 @@ describe("input-token budget", () => {
           kind: "tool",
           tool: "library.read",
           input: { address: "ab12:1" },
-          result: { status: "success", output: { sentences: [{ text: "One." }, { text: "Two." }] } },
+          result: { status: "success", output: { sentences: [{ text: "One." }, { text: "Two." }] }, settled: 0 },
         },
       ],
       result: { ok: true, value: 3 },
