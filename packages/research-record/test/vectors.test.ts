@@ -42,10 +42,18 @@ describe("frozen revision identities", () => {
     const variants = (kind: "judgment" | "decision") =>
       new Set(revisions.flatMap((revision) => (revision.kind === kind ? [revision.body.type] : [])))
     expect(variants("judgment")).toEqual(
-      new Set(["screening", "support", "challenge", "gap", "metadata", "lens-choice"]),
+      new Set(["screening", "support", "challenge", "gap", "metadata", "lens-choice", "integrity"]),
     )
     expect(variants("decision")).toEqual(
-      new Set(["adoption", "challenge", "challenge-ruling", "metadata", "lens-setting", "lens-adoption"]),
+      new Set([
+        "adoption",
+        "challenge",
+        "challenge-ruling",
+        "metadata",
+        "lens-setting",
+        "lens-adoption",
+        "integrity-acceptance",
+      ]),
     )
     const receipts = revisions.flatMap((revision) => (revision.kind === "receipt" ? [revision.body] : []))
     expect(new Set(receipts.map((receipt) => receipt.step.kind))).toEqual(

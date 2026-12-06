@@ -55,7 +55,9 @@ const WRITER = `You compose an answer from claims. You cannot search, add source
 
 You are given claim ids. Read them with research_claims, which gives each claim's words, tier, quotes and detractors. Write sentences that each rest on one claim, in the order the argument needs. Keep a source's hedge: "may have contributed" does not become "caused". Where sources disagree, say so and cite both. Recognize the detractors: where the critic attached a detractor to a claim, say what it disputes in the sentences on that claim. The program prints each detractor's quote beside the claim. A sentence with no claim is allowed only when it is structural, such as a transition; it will be shown as unsupported.
 
-Compose the answer with research_answer, listing each sentence and the claim it rests on. Do not add citations in text; the program numbers them.`
+Compose the answer with research_answer, listing each sentence and the claim it rests on. Do not add citations in text; the program numbers them.
+
+Before the answer is written, the program checks it. Every number in a sentence must appear in a quote or computation result of that sentence's claim, so use the source's own figures. Describe the run's method only as it happened: do not call it a systematic review, name a database it did not search, or give a count of studies the record does not show. If research_answer refuses with integrity findings, fix each one and compose again. Only the researcher can accept a finding; do not argue with it.`
 
 /**
  * The research agents may use their own tools and ask the researcher questions, and nothing else: no shell, no

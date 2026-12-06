@@ -1,0 +1,415 @@
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { Add, Find } from "@opencode/research-library"
+import { Polite } from "../../research-library/src/polite.js"
+import { Canonical, ResearchRecord } from "@opencode/research-record"
+import { Store } from "@opencode/research-store"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { Answer } from "../src/answer.js"
+import { AnswerRender } from "../src/answer-render.js"
+import { Evidence } from "../src/evidence.js"
+import { Integrity } from "../src/integrity.js"
+import { Tools } from "../src/tools.js"
+
+setDefaultTimeout(30_000)
+
+const PAPER = [
+  "# Union decline",
+  "",
+  "Union decline explains about a fifth of the rise in wage inequality. The rest comes from changes in the returns to education.",
+  "",
+  "Union density fell from 35% to 11% between 1979 and 2019.",
+].join("\n")
+
+// Crossref, served locally: a work it knows only by its abstract.
+const WORK = {
+  title: ["Union decline and wage inequality"],
+  author: [{ family: "Western", given: "Bruce" }],
+  issued: { "date-parts": [[2011, 6]] },
+  DOI: "10.1093/sf/soaa001",
+  type: "journal-article",
+  abstract: "<jats:p>Union decline explains about a fifth of the rise.</jats:p>",
+}
+const server = Bun.serve({
+  port: 0,
+  hostname: "127.0.0.1",
+  fetch: (request) =>
+    new URL(request.url).pathname === "/works/10.1093%2Fsf%2Fsoaa001"
+      ? Response.json({ message: WORK })
+      : new Response("not found", { status: 404 }),
+})
+const origin = `http://127.0.0.1:${server.port}`
+afterAll(() => server.stop(true))
+
+const made: string[] = []
+const opened: Store.Store[] = []
+afterEach(() => {
+  opened.splice(0).forEach((store) => store.close())
+  made.splice(0).forEach((directory) => fs.rmSync(directory, { recursive: true, force: true }))
+})
+
+let calls = 0
+const call = (session = "session-reader", run = "none"): Evidence.Call => ({
+  program: Tools.PROGRAM,
+  key: `call-${(calls += 1)}`,
+  context: { run, session, message: "message-1", call: `call-${calls}`, initiator: { voice: "agent", id: "reader" } },
+})
+
+const plan = {
+  question: "Why did wage inequality rise?",
+  scope: { in: ["United States"], out: [] },
+  subquestions: [{ id: "unions", text: "How much did union decline contribute?" }],
+  criteria: [],
+  plan: "Read the labour economics literature.",
+  effort: "fast" as const,
+}
+
+/** A run whose library holds one paper in full, with one quoted claim on union density. */
+async function run() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "research-integrity-"))
+  made.push(directory)
+  const store = Store.open(directory, { projectId: "project-1" })
+  opened.push(store)
+  const file = path.join(directory, "paper.md")
+  fs.writeFileSync(file, PAPER)
+  const added = await Add.add(store, { file }, { ...call(), allow: () => false })
+  const short = Find.outline(store, added.source).short
+  const started = Evidence.protocol(store, call("session-lead"), plan)
+  const reader = () => call("session-reader", started.run)
+  const quoted = Evidence.quote(store, reader(), { address: `${short}:1/p2/s1` })
+  const claimed = Evidence.claim(store, reader(), {
+    text: "Union density fell by about two thirds.",
+    evidence: [{ fragment: quoted.fragment, role: "supports" }],
+    subquestion: "unions",
+  })
+  const compose = (sentences: Evidence.Sentence[]) =>
+    Evidence.answer(store, call("session-writer", started.run), { sentences })
+  return { directory, store, short, started, reader, quoted, claimed, compose }
+}
+
+/** The researcher accepts a finding at a terminal: an attested decision, as `opencode research accept` writes it. */
+function accept(
+  store: Store.Store,
+  verdict: string,
+  key: string,
+  attestation: "tty" | "unattested" = "tty",
+  reason = "The figure comes from the 2020 release, which the record does not hold yet.",
+) {
+  const graph = store.graph()
+  const read = Integrity.read(store, graph, graph.latest(verdict)!.revision as ResearchRecord.Revision<"artifact">)!
+  const finding = read.checks
+    .flatMap((item) => item.findings.map((f) => ({ ...f, check: item.check })))
+    .find((f) => f.key === key)!
+  const body = {
+    type: "integrity-acceptance" as const,
+    reason,
+    attestation: { level: attestation, surface: "opencode research accept" },
+    protocol: read.protocol,
+    check: finding.check,
+    finding: finding.key,
+    rests: finding.restsDigest,
+    verdict: read.artifact,
+  }
+  const objectId = ResearchRecord.decisionObjectId(body)
+  const previous = store.latest(objectId)
+  const decision = ResearchRecord.create({
+    projectId: store.projectId,
+    kind: "decision",
+    schema: "decision@1",
+    objectId,
+    parent: previous === undefined ? "none" : ResearchRecord.refOf(previous),
+    author: { voice: "researcher", id: "owner" },
+    context: "none",
+    body,
+  })
+  store.commit({ revisions: [decision] })
+  return decision
+}
+
+/** The refusal's verdict id, read from the message the writer is given. */
+function refused(compose: () => unknown) {
+  try {
+    compose()
+  } catch (error) {
+    const message = (error as Error).message
+    return { message, verdict: /verdict (artifact-[0-9a-f]+)/.exec(message)![1] }
+  }
+  throw new Error("the draft was not refused")
+}
+
+describe("reading the numbers a sentence states", () => {
+  const written = (text: string, years: number[] = []) => Integrity.figures(text, years).map((item) => item.written)
+
+  test("skips years, page and section labels, names and confidence levels", () => {
+    expect(written("Between 1979 and 2019 it fell, by 2020 further (Western, 2011).")).toEqual([])
+    expect(written("See p. 12, section 3.2, table 4 and figure 2.")).toEqual([])
+    expect(written("COVID-19 and the 95% CI both appear.")).toEqual([])
+    expect(written("The 1980s and the 20th century.")).toEqual([])
+    expect(written("Smith 2019 found it.", [2019])).toEqual([])
+  })
+
+  test("keeps figures, including four-digit ones that are not years in context", () => {
+    expect(written("It rose to 1800 members and 2000 participants answered.")).toEqual(["1800", "2000"])
+    expect(written("A share of .35, 1,234.5 units and 12 trials.")).toEqual([".35", "1,234.5", "12"])
+    expect(written("p = 0.03 with n = 120")).toEqual(["0.03", "120"])
+  })
+
+  test("backs a figure within its written rounding, as a percentage or a fraction", () => {
+    const backs = (text: string, stated: number[]) => Integrity.figures(text).every((f) => Integrity.backed(f, stated))
+    expect(backs("about 67% of it", [0.6667])).toBe(true)
+    expect(backs("a share of 0.35", [35])).toBe(true)
+    expect(backs("1.5 points", [1.46])).toBe(true)
+    expect(backs("1.5 points", [1.4])).toBe(false)
+  })
+})
+
+describe("the integrity check before an answer", () => {
+  test("passes a draft whose numbers its quotes state, and records the verdict with the answer", async () => {
+    const lib = await run()
+    const written = lib.compose([
+      { text: "Union density fell from 35% to 11% between 1979 and 2019.", claim: lib.claimed.claim },
+    ])
+    const view = Answer.read(lib.store, written.answer)
+    expect(view.integrity?.checks.map((item) => [item.check, item.status])).toEqual([
+      ["invented-number", "pass"],
+      ["method", "pass"],
+      ["thin-evidence", "pass"],
+    ])
+    expect(written.markdown).toContain("## Integrity checks")
+    expect(AnswerRender.markdown(view)).toBe(written.markdown)
+    expect(AnswerRender.html(view)).toContain('<section class="integrity">')
+  })
+
+  test("refuses an invented number, which only the researcher can accept, and the acceptance shows", async () => {
+    const lib = await run()
+    const draft = [
+      { text: "Union density fell from 35% to 11%.", claim: lib.claimed.claim },
+      { text: "It fell to 9% by 2020.", claim: lib.claimed.claim },
+    ]
+    const first = refused(() => lib.compose(draft))
+    expect(first.message).toContain(`invented-number, sentence 2: "9%" is in no quote or computation result`)
+    expect(first.message).toContain("Only the researcher can accept")
+    // The same failing draft again writes no second verdict.
+    expect(refused(() => lib.compose(draft)).verdict).toBe(first.verdict)
+
+    // An unattested acceptance, such as one an agent typed in a shell, counts for nothing.
+    accept(lib.store, first.verdict, `${lib.claimed.claim}:0.09`, "unattested")
+    expect(refused(() => lib.compose(draft)).verdict).toBe(first.verdict)
+
+    accept(lib.store, first.verdict, `${lib.claimed.claim}:0.09`)
+    const written = lib.compose(draft)
+    const view = Answer.read(lib.store, written.answer)
+    expect(view.sentences.map((sentence) => sentence.unbacked)).toEqual([[], ["9"]])
+    expect(view.integrity?.checks[0]).toMatchObject({
+      check: "invented-number",
+      status: "accepted",
+      findings: [
+        { sentence: 2, accepted: "The figure comes from the 2020 release, which the record does not hold yet." },
+      ],
+    })
+    expect(written.markdown).toContain("accepted by the researcher")
+  })
+
+  test("reopens an accepted finding once the evidence it rests on changes", async () => {
+    const lib = await run()
+    const draft = [{ text: "It fell to 9% by 2020.", claim: lib.claimed.claim }]
+    const first = refused(() => lib.compose(draft))
+    accept(lib.store, first.verdict, `${lib.claimed.claim}:0.09`)
+    // A detractor on the claim: the finding now rests on evidence the researcher did not read when accepting it.
+    const critic = call("session-critic", lib.started.run)
+    const other = Evidence.quote(lib.store, critic, { address: `${lib.short}:1/p1/s2` })
+    Evidence.dispute(
+      lib.store,
+      { ...critic, key: `call-${(calls += 1)}` },
+      {
+        claim: lib.claimed.claim,
+        fragment: other.fragment,
+        role: "qualifies",
+        note: "Education explains the rest.",
+      },
+    )
+    expect(() => lib.compose(draft)).toThrow("invented-number")
+  })
+
+  test("refuses a method the record does not show, but not a source's own method", async () => {
+    const lib = await run()
+    const refusedDraft = refused(() =>
+      lib.compose([
+        { text: "We conducted a systematic review and searched PubMed and OpenAlex." },
+        { text: "We found 3 studies on union density." },
+      ]),
+    )
+    expect(refusedDraft.message).toContain(
+      "method, sentence 1: the answer calls the run systematic, but its protocol states no inclusion criteria",
+    )
+    expect(refusedDraft.message).toContain("searched PubMed, but no tool here searches it")
+    expect(refusedDraft.message).toContain("searched OpenAlex, but the run has no such search receipt")
+    expect(refusedDraft.message).toContain("the answer says 3 studies, but the run added 0 sources")
+    // "3" is the method check's count, not an invented number as well.
+    expect(refusedDraft.message).not.toContain('"3"')
+
+    // A source's systematic review is not the run's method.
+    expect(() =>
+      lib.compose([{ text: "A systematic review found density fell from 35% to 11%.", claim: lib.claimed.claim }]),
+    ).not.toThrow()
+  })
+
+  test("refuses a sub-question answered only from an abstract, until a gap discloses the failed search", async () => {
+    const lib = await run()
+    const reader = lib.reader()
+    const added = await Add.add(
+      lib.store,
+      { doi: "10.1093/sf/soaa001" },
+      {
+        ...reader,
+        crossref: `${origin}/works/`,
+        openalex: `${origin}/openalex/`,
+        polite: Polite.none,
+        render: false,
+        allow: (url) => url.origin === origin,
+      },
+    )
+    expect(added.status).toBe("abstract-only")
+    const short = Find.outline(lib.store, added.source).short
+    const session = call("session-abstract", lib.started.run)
+    const first = Find.read(lib.store, { address: short }).sentences[0].address
+    const quoted = Evidence.quote(lib.store, session, { address: first })
+    const claimed = Evidence.claim(
+      lib.store,
+      { ...session, key: `call-${(calls += 1)}` },
+      {
+        text: "Union decline explains about a fifth of the rise.",
+        evidence: [{ fragment: quoted.fragment, role: "supports" }],
+        subquestion: "unions",
+      },
+    )
+    const draft = [{ text: "Union decline explains about a fifth of the rise.", claim: claimed.claim }]
+    expect(refused(() => lib.compose(draft)).message).toContain(
+      "thin-evidence, sentence 1: sub-question unions rests only on abstract-only evidence",
+    )
+    // The add's receipt is a fetch the gap can name: no fuller text was found.
+    const fetched = lib.store
+      .graph()
+      .inRun(lib.started.run)
+      .findLast(
+        (entry) =>
+          entry.revision.kind === "receipt" &&
+          entry.revision.body.step.kind === "tool" &&
+          entry.revision.body.step.tool === "library.add",
+      )!
+    Evidence.gap(lib.store, call("session-reader", lib.started.run), {
+      subquestion: "unions",
+      missing: "a full text of Western (2011)",
+      searched: [fetched.revision.objectId],
+      close: "add the article's PDF",
+    })
+    const written = lib.compose(draft)
+    expect(written.markdown).toContain("- Disclosed: sub-question unions rests only on abstract-only evidence.")
+  })
+
+  test("replay reruns the check to the recorded verdict", async () => {
+    const lib = await run()
+    refused(() => lib.compose([{ text: "It fell to 9% by 2020.", claim: lib.claimed.claim }]))
+    lib.compose([{ text: "Union density fell from 35% to 11%.", claim: lib.claimed.claim }])
+    const checked = await Evidence.check(lib.store, lib.started.run)
+    const integrity = checked.replay.entries.filter((entry) => entry.step === `tool ${Integrity.TOOL}`)
+    expect(integrity.map((entry) => entry.status)).toEqual(["match", "match"])
+    expect(checked.record.ok).toBe(true)
+  })
+
+  test("status lists the last verdict's findings with the refs they rest on", async () => {
+    const lib = await run()
+    refused(() => lib.compose([{ text: "It fell to 9% by 2020.", claim: lib.claimed.claim }]))
+    const latest = Integrity.latest(lib.store, lib.store.graph(), lib.started.run)!
+    const finding = latest.checks.find((item) => item.check === "invented-number")!.findings[0]
+    expect(finding.rests.map((ref) => ref.objectId)).toContain(lib.claimed.claim)
+    expect(latest.checks.map((item) => item.status)).toEqual(["fail", "pass", "pass"])
+    expect(Canonical.isDigest(finding.restsDigest)).toBe(true)
+  })
+})
+
+describe("seeded drafts (#63 done-when, deterministic checks only)", () => {
+  // One run, one claim on density quoted in full text and one on the rise quoted from an abstract. Each draft is checked
+  // without being written. Clean drafts state only what the quotes state; each seeded draft carries one error.
+  const CLEAN = [
+    "Union density fell from 35% to 11%.",
+    "Density fell between 1979 and 2019.",
+    "By 2019, density stood at 11%.",
+    "In 1979 about 35% of workers were members.",
+    "Membership fell by more than two thirds.",
+    "Union density in the United States fell sharply (Western, 2011).",
+    "As section 2 shows, density fell to 11%.",
+    "The fall from 35 percent to 11 percent spans four decades.",
+    "We read the full text of each work on union density.",
+    "A systematic review found density fell from 35% to 11%.",
+    "Some studies report a smaller fall.",
+    "Density was 0.35 in 1979 and 0.11 in 2019.",
+    "Between 1979 and 2019 the share fell to 11%.",
+    "Table 1 lists density at 35% in 1979.",
+    "The 1980s saw the steepest part of the fall.",
+  ]
+  const SEEDED: { check: Integrity.Check; text: string; claim: "density" | "abstract" | "none" }[] = [
+    { check: "invented-number", text: "Union density fell from 35% to 9%.", claim: "density" },
+    { check: "invented-number", text: "Density fell by 40 points.", claim: "density" },
+    { check: "invented-number", text: "About 2000 unions closed.", claim: "density" },
+    { check: "invented-number", text: "Density fell to 0.08 by 2019.", claim: "density" },
+    { check: "invented-number", text: "Density was 12.5% in 2019.", claim: "density" },
+    { check: "method", text: "We conducted a systematic review of union density.", claim: "none" },
+    { check: "method", text: "We searched Scopus for studies of union density.", claim: "none" },
+    { check: "method", text: "We found 7 studies on union density.", claim: "none" },
+    { check: "method", text: "Our meta-analysis shows density fell from 35% to 11%.", claim: "density" },
+    { check: "method", text: "We searched OpenAlex for union density.", claim: "none" },
+    { check: "thin-evidence", text: "Union decline explains about a fifth of the rise.", claim: "abstract" },
+  ]
+
+  test("catches every seeded error and flags no clean draft", async () => {
+    const lib = await run()
+    const added = await Add.add(
+      lib.store,
+      { doi: "10.1093/sf/soaa001" },
+      {
+        ...call("session-adder", "none"),
+        crossref: `${origin}/works/`,
+        openalex: `${origin}/openalex/`,
+        polite: Polite.none,
+        render: false,
+        allow: (url) => url.origin === origin,
+      },
+    )
+    const session = call("session-abstract", lib.started.run)
+    const quoted = Evidence.quote(lib.store, session, {
+      address: Find.read(lib.store, { address: Find.outline(lib.store, added.source).short }).sentences[0].address,
+    })
+    const abstract = Evidence.claim(
+      lib.store,
+      { ...session, key: `call-${(calls += 1)}` },
+      {
+        text: "Union decline explains about a fifth of the rise.",
+        evidence: [{ fragment: quoted.fragment, role: "supports" }],
+      },
+    )
+    const graph = lib.store.graph()
+    const refs = {
+      density: ResearchRecord.refOf(graph.latest(lib.claimed.claim)!.revision),
+      abstract: ResearchRecord.refOf(graph.latest(abstract.claim)!.revision),
+      none: "none" as const,
+    }
+    const verdict = (text: string, claim: keyof typeof refs) =>
+      Integrity.check(lib.store, graph, {
+        run: lib.started.run,
+        asOfSeq: graph.lastSeq,
+        sentences: [{ text, claim: refs[claim] }],
+        budgetOver: false,
+      })
+    const flagged = CLEAN.filter((text) => Integrity.blocking(verdict(text, "density")).length > 0)
+    const caught = SEEDED.filter((item) =>
+      Integrity.blocking(verdict(item.text, item.claim)).some((finding) => finding.check === item.check),
+    )
+    console.log(
+      `seeded drafts: ${caught.length} of ${SEEDED.length} caught; clean drafts: ${flagged.length} of ${CLEAN.length} flagged`,
+    )
+    expect(flagged).toEqual([])
+    expect(caught.length).toBe(SEEDED.length)
+  })
+})

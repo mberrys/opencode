@@ -1143,6 +1143,101 @@
       }
     },
     {
+      "name": "judgment integrity",
+      "seq": 7,
+      "revision": {
+        "projectId": "project-1",
+        "kind": "judgment",
+        "schema": "judgment@1",
+        "objectId": "judgment-integrity",
+        "parent": "none",
+        "author": {
+          "voice": "agent",
+          "id": "checker"
+        },
+        "context": {
+          "run": "run-1",
+          "session": "session-reader-1",
+          "message": "message-1",
+          "call": "call-integrity",
+          "initiator": {
+            "voice": "agent",
+            "id": "reader"
+          }
+        },
+        "body": {
+          "type": "integrity",
+          "reason": "The detractor disputes the claim as made, hedge included.",
+          "mode": "strawman",
+          "verdict": "pass",
+          "rests": [
+            {
+              "projectId": "project-1",
+              "objectId": "claim-1",
+              "revisionId": "sha256:83212d5b586600d3e8f11e466e8d4de8794f29aff66707516873a8ebe6c43d82"
+            },
+            {
+              "projectId": "project-1",
+              "objectId": "evidence-1",
+              "revisionId": "sha256:123546bdb4659d9bf4dfddd123873726f74c9197d22abe531ba07309fbef1ba9"
+            }
+          ]
+        },
+        "revisionId": "sha256:77abff6d4866bdbcec87e8cddb3bb5d7ce3a31fd7a21651c6c7cd76497b08c0a"
+      }
+    },
+    {
+      "name": "artifact integrity verdict",
+      "seq": 7,
+      "revision": {
+        "projectId": "project-1",
+        "kind": "artifact",
+        "schema": "artifact@1",
+        "objectId": "artifact-integrity",
+        "parent": "none",
+        "author": {
+          "voice": "program",
+          "id": "research@2.3.0"
+        },
+        "context": {
+          "run": "run-1",
+          "session": "session-research",
+          "message": "message-1",
+          "call": "call-answer",
+          "initiator": {
+            "voice": "agent",
+            "id": "research"
+          }
+        },
+        "body": {
+          "inputs": [
+            {
+              "projectId": "project-1",
+              "objectId": "claim-1",
+              "revisionId": "sha256:83212d5b586600d3e8f11e466e8d4de8794f29aff66707516873a8ebe6c43d82"
+            },
+            {
+              "projectId": "project-1",
+              "objectId": "evidence-1",
+              "revisionId": "sha256:123546bdb4659d9bf4dfddd123873726f74c9197d22abe531ba07309fbef1ba9"
+            },
+            {
+              "projectId": "project-1",
+              "objectId": "protocol-1",
+              "revisionId": "sha256:63a785269e723151f572dbec642b69a1a00eabc4efffe54036bb2228afda6afb"
+            }
+          ],
+          "output": {
+            "digest": "sha256:eb974a7f5ec1b337afeb736d5f5f55eb466edf8c0efbe67fec328b9db844faf1",
+            "schema": "research-integrity@1",
+            "mediaType": "application/json"
+          },
+          "transformation": "research.integrity@1"
+        },
+        "revisionId": "sha256:22374efec5d3f069fa02f1c7da3a86f6e913814d77b825a7f0826eb67ddff73a"
+      }
+    },
+    {
       "name": "decision challenge ruling",
       "seq": 8,
       "revision": {
@@ -1345,6 +1440,44 @@
           "ruling": "adopt"
         },
         "revisionId": "sha256:3fa92100e4f7401bf71c89489482592e7e077fead5c5884c56f431f8affff1a8"
+      }
+    },
+    {
+      "name": "decision integrity acceptance",
+      "seq": 8,
+      "revision": {
+        "projectId": "project-1",
+        "kind": "decision",
+        "schema": "decision@1",
+        "objectId": "sha256:19173a2039f9fa278df8bfbe7ca792fd906d99d1ca92c2dabfeb1a0e7e1ffc3f",
+        "parent": "none",
+        "author": {
+          "voice": "researcher",
+          "id": "owner"
+        },
+        "context": "none",
+        "body": {
+          "type": "integrity-acceptance",
+          "reason": "Only the abstract is published; the finding stands as disclosed.",
+          "attestation": {
+            "level": "tty",
+            "surface": "cli"
+          },
+          "protocol": {
+            "projectId": "project-1",
+            "objectId": "protocol-1",
+            "revisionId": "sha256:63a785269e723151f572dbec642b69a1a00eabc4efffe54036bb2228afda6afb"
+          },
+          "check": "thin-evidence",
+          "finding": "subquestion:sq-1",
+          "rests": "sha256:c6cbb086d2ee2f8f65e866dedd4d95b96032a24fba926d99a02cf25de7fe566e",
+          "verdict": {
+            "projectId": "project-1",
+            "objectId": "artifact-integrity",
+            "revisionId": "sha256:22374efec5d3f069fa02f1c7da3a86f6e913814d77b825a7f0826eb67ddff73a"
+          }
+        },
+        "revisionId": "sha256:a7d09f5062375885fb4a3eee2cc363c6e9130ecb00ad3dfe9d43cdcb02fef104"
       }
     },
     {

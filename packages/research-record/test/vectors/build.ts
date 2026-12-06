@@ -440,6 +440,38 @@ const lensChoice = add(
   ),
 )
 
+// Revision 2: a model-judged integrity verdict, and the program's deterministic verdict a researcher accepts below.
+add(
+  "judgment integrity",
+  7,
+  base("judgment", "judgment-integrity", checker, inSession("call-integrity"), {
+    type: "integrity",
+    reason: "The detractor disputes the claim as made, hedge included.",
+    mode: "strawman",
+    verdict: "pass",
+    rests: sortRefs([claim, evidence]),
+  }),
+)
+const verdict = add(
+  "artifact integrity verdict",
+  7,
+  base(
+    "artifact",
+    "artifact-integrity",
+    program,
+    { ...inSession("call-answer", researchAgent), session: "session-research" },
+    {
+      inputs: sortRefs([protocol, claim, evidence]),
+      output: {
+        digest: blob('{"checks":[]}').digest,
+        schema: "research-integrity@1",
+        mediaType: "application/json",
+      },
+      transformation: "research.integrity@1",
+    },
+  ),
+)
+
 // 8: the researcher's rulings.
 decision(8, "decision challenge ruling", {
   type: "challenge-ruling",
@@ -485,6 +517,16 @@ decision(8, "decision lens adoption", {
   attestation: attested,
   manifest,
   ruling: "adopt",
+})
+decision(8, "decision integrity acceptance", {
+  type: "integrity-acceptance",
+  reason: "Only the abstract is published; the finding stands as disclosed.",
+  attestation: attested,
+  protocol,
+  check: "thin-evidence",
+  finding: "subquestion:sq-1",
+  rests: Canonical.digest([claim, evidence]),
+  verdict,
 })
 decision(8, "decision unattested", {
   type: "adoption",

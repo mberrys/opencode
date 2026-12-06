@@ -6,6 +6,7 @@ import { Replay, type Store } from "@opencode/research-store"
 import { Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
 import { AnswerRender } from "./answer-render.js"
+import { Integrity } from "./integrity.js"
 import { sources } from "./skills.js"
 
 /** One tool call: who acts, in which context, and the call's idempotency key. */
@@ -782,6 +783,7 @@ export async function check(store: Store.Store, run: string | undefined) {
 export function replay(store: Store.Reader, run: string | undefined) {
   return Replay.runAsync(store, {
     script: Replay.engines(Compute.replay, Script.replay),
+    rerun: rerun(store),
     ...(run === undefined ? {} : { run }),
   })
 }
@@ -828,6 +830,21 @@ export function answer(
   const claims = input.sentences.map((sentence) =>
     sentence.claim === undefined ? undefined : head(graph, sentence.claim, "claim"),
   )
+  // What the run had spent when it answered, kept with the answer: a later read has no session usage to recount.
+  const spentThen = budget(graph, call.context.run, new Date(), usage)
+  // The integrity check (#63): deterministic, recorded whether it passes or not, and refusing while a finding is open.
+  const checked: Integrity.Input = {
+    run: call.context.run,
+    asOfSeq: graph.lastSeq,
+    sentences: input.sentences.map((sentence, index) => ({
+      text: sentence.text,
+      claim: claims[index] === undefined ? ("none" as const) : ResearchRecord.refOf(claims[index]),
+    })),
+    budgetOver: spentThen.over,
+  }
+  const verdict = Integrity.check(store, graph, checked)
+  const verdictArtifact = recordVerdict(store, call, checked, verdict)
+  if (Integrity.blocking(verdict).length > 0) throw new Error(Integrity.refusal(verdict, verdictArtifact.objectId))
   const output = store.admit(
     new TextEncoder().encode(
       Canonical.json({
@@ -844,13 +861,12 @@ export function answer(
     ).values(),
   ].map(ResearchRecord.refOf)
   const artifact = Receipt.program(store, call, "artifact", {
-    inputs: inputs.toSorted(Ref.compare),
+    // The verdict it passed is among the answer's inputs, so the answer names the check it was written under.
+    inputs: [...inputs, ResearchRecord.refOf(verdictArtifact)].toSorted(Ref.compare),
     output: { digest: output, schema: "research-answer@1", mediaType: "application/json" },
     transformation: "research.answer@1",
   })
   const result = { answer: artifact.objectId }
-  // What the run had spent when it answered, kept with the answer: a later read has no session usage to recount.
-  const spentThen = budget(graph, call.context.run, new Date(), usage)
   const written = Receipt.commit(
     store,
     call,
@@ -868,8 +884,58 @@ export function answer(
         sentences: input.sentences,
         claims,
         spent: spentThen,
+        integrity: { artifact: verdictArtifact.objectId, verdict },
       }),
     ),
+  }
+}
+
+/**
+ * Records a draft's integrity verdict as an artifact written by a `research.integrity` receipt that replay reruns. Its
+ * object id is derived from the verdict and its inputs, so composing the same failing draft again writes nothing new.
+ */
+function recordVerdict(store: Store.Store, call: Call, input: Integrity.Input, verdict: Integrity.Verdict) {
+  const output = store.admit(new TextEncoder().encode(Canonical.json(verdict))).digest
+  const inputs = Integrity.inputs(verdict)
+  const objectId = `artifact-${Canonical.digest({ verdict: output, inputs }).slice("sha256:".length, "sha256:".length + 16)}`
+  const existing = store.graph().latest(objectId)
+  if (existing?.revision.kind === "artifact") return existing.revision as ResearchRecord.Revision<"artifact">
+  const started = Receipt.now(call)
+  const artifact = Receipt.program(
+    store,
+    call,
+    "artifact",
+    {
+      inputs,
+      output: { digest: output, schema: Integrity.SCHEMA, mediaType: "application/json" },
+      transformation: Integrity.TRANSFORMATION,
+    },
+    objectId,
+  )
+  // Its own key: the answer this call may write next is a separate commit.
+  Receipt.commit(
+    store,
+    { ...call, ...(call.key === undefined ? {} : { key: `${call.key}#integrity` }) },
+    started,
+    {
+      tool: Integrity.TOOL,
+      version: Integrity.VERSION,
+      replay: "rerun",
+      input,
+      output: verdict,
+      schema: { input: `${Integrity.TOOL}-input@1`, output: Integrity.SCHEMA },
+    },
+    [artifact],
+  )
+  return artifact
+}
+
+/** Replays a `research.integrity` receipt: the check run again over the record at the fence its input names. */
+export function rerun(store: Store.Reader) {
+  return (tool: string, version: string, input: Uint8Array) => {
+    if (tool !== Integrity.TOOL || version !== Integrity.VERSION) return undefined
+    const parsed = JSON.parse(new TextDecoder().decode(input)) as Integrity.Input
+    return new TextEncoder().encode(Canonical.json(Integrity.check(store, store.graph(), parsed)))
   }
 }
 
@@ -913,6 +979,8 @@ export function view(
     readonly claims: AnswerClaims
     readonly spent?: Budget
     readonly usage?: RunUsage
+    /** The verdict the answer passed, and its artifact's id. */
+    readonly integrity?: { readonly artifact: string; readonly verdict: Integrity.Verdict }
   },
 ): AnswerRender.View {
   const graph = store.graph()
@@ -934,7 +1002,7 @@ export function view(
   for (const item of input.claims)
     if (item !== undefined && !order.has(Ref.key(ResearchRecord.refOf(item))))
       order.set(Ref.key(ResearchRecord.refOf(item)), order.size + 1)
-  const built = new Map<number, AnswerRender.Claim & { readonly stated: readonly number[] }>()
+  const built = new Map<number, AnswerRender.Claim>()
   for (const [index, item] of input.claims.entries()) {
     if (item === undefined) continue
     const ref = ResearchRecord.refOf(item)
@@ -985,10 +1053,6 @@ export function view(
       quotes,
       computations,
       citedBy: [index + 1],
-      // What the claim's evidence states: its own words, its quotes, and its computations' scripts and results.
-      stated: [item.body.text, ...quotes.map((quote) => quote.quote), ...computations.map((c) => c.expression)].flatMap(
-        numbersIn,
-      ),
     })
   }
   const claims = [...built.values()].toSorted((a, b) => a.number - b.number)
@@ -1001,7 +1065,15 @@ export function view(
       claim: claim.number,
       tier: claim.tier,
       sources: [...new Set(claim.quotes.map((quote) => quote.source))],
-      unbacked: unbacked(sentence.text, claim.stated),
+      // The integrity check's rule, so what the answer marks is what the check reads: quotes and computation results.
+      unbacked: Integrity.unbacked(
+        store,
+        graph,
+        sentence.text,
+        ResearchRecord.refOf(item),
+        graph.lastSeq,
+        Integrity.counts(sentence.text, item),
+      ).map((figure) => figure.written),
     }
   })
   const references = [...numbers].map(([objectId, number]) => ({
@@ -1021,7 +1093,7 @@ export function view(
     ...(owed.question === undefined ? {} : { question: owed.question }),
     asOfSeq: graph.lastSeq,
     sentences,
-    claims: claims.map(({ stated: _, ...claim }) => claim),
+    claims,
     references,
     gaps: gapsOf(graph, input.run).flatMap((gap) =>
       gap.type === "gap"
@@ -1036,6 +1108,26 @@ export function view(
     ),
     open: owed.open.map((item) => ({ detail: item.detail, close: item.close })),
     unfinished: owed.unfinished.map((item) => ({ detail: item.detail })),
+    ...(input.integrity === undefined ? {} : { integrity: integrityView(input.integrity) }),
+  }
+}
+
+function integrityView(input: {
+  readonly artifact: string
+  readonly verdict: Integrity.Verdict
+}): AnswerRender.Integrity {
+  return {
+    verdict: input.artifact,
+    checks: input.verdict.checks.map((item) => ({
+      check: item.check,
+      status: item.status,
+      findings: item.findings.map((finding) => ({
+        ...(finding.sentence === undefined ? {} : { sentence: finding.sentence }),
+        detail: finding.detail,
+        ...(finding.accepted === undefined ? {} : { accepted: finding.accepted.reason }),
+      })),
+    })),
+    disclosed: input.verdict.disclosed.map((item) => ({ detail: item.detail })),
   }
 }
 

@@ -1,0 +1,682 @@
+export * as Integrity from "./integrity.js"
+
+import { Canonical, type Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
+import type { Store } from "@opencode/research-store"
+
+/**
+ * The integrity check an answer passes before it renders (board issue #63, slice A): three checks the record decides
+ * without a model. An invented number (a figure no quote or computation result states), a misdescribed method (the
+ * answer says the run did something its receipts don't show) and thin evidence (a sub-question answered only from
+ * abstracts or secondary citations).
+ *
+ * The verdict is the program's measurement, so it is recorded as an artifact written by a `research.integrity` receipt
+ * that replay reruns: everything it reads is fenced at `asOfSeq`, and the draft and the budget state are its input. A
+ * finding blocks the answer until it is fixed or a researcher accepts it with an attested `integrity-acceptance`
+ * decision, which stands only while the finding rests on the same revisions.
+ */
+
+export const TOOL = "research.integrity"
+export const VERSION = "1"
+export const SCHEMA = "research-integrity@1"
+export const TRANSFORMATION = "research.integrity@1"
+
+export const CHECKS = ["invented-number", "method", "thin-evidence"] as const
+export type Check = (typeof CHECKS)[number]
+
+/** What the check reads besides the record: the draft's sentences with the exact claims they cite, and the budget. */
+export interface Input {
+  readonly run: string
+  readonly asOfSeq: number
+  readonly sentences: readonly { readonly text: string; readonly claim: Ref.Exact | "none" }[]
+  /** True when the run's budget was spent as the draft was checked: thin evidence is then disclosed, not refused. */
+  readonly budgetOver: boolean
+}
+
+export interface Finding {
+  /** Stable across redrafts: what a researcher's acceptance names. */
+  readonly key: string
+  /** The sentence it is in, numbered from 1. */
+  readonly sentence?: number
+  readonly detail: string
+  readonly close: string
+  /** The revisions the finding rests on, sorted; an acceptance holds only while their digest is unchanged. */
+  readonly rests: readonly Ref.Exact[]
+  readonly restsDigest: string
+  readonly accepted?: { readonly decision: Ref.Exact; readonly reason: string }
+}
+
+export interface Result {
+  readonly check: Check
+  /** `pass`: no finding. `accepted`: every finding accepted by the researcher. `fail`: some finding is open. */
+  readonly status: "pass" | "accepted" | "fail"
+  readonly findings: readonly Finding[]
+}
+
+export interface Verdict {
+  readonly schema: typeof SCHEMA
+  readonly run: string
+  readonly protocol: Ref.Exact
+  readonly checks: readonly Result[]
+  /** Thin evidence the answer discloses instead: a gap names the searches for better text, or the budget is spent. */
+  readonly disclosed: readonly { readonly key: string; readonly detail: string; readonly by: Ref.Exact | "budget" }[]
+}
+
+/** Runs the three checks over a draft. Pure over the record at `input.asOfSeq`. */
+export function check(store: Store.Reader, graph: Graph.Graph, input: Input): Verdict {
+  const at = input.asOfSeq
+  const protocol = protocolOf(graph, input.run, at)
+  if (protocol === undefined) throw new Error("an integrity check belongs to a run with a protocol")
+  const claims = input.sentences.map((sentence) =>
+    sentence.claim === "none" ? undefined : graph.get(sentence.claim, "claim"),
+  )
+  const accepted = acceptances(graph, protocol, at)
+  const decide = (name: Check, findings: readonly Draft[]): Result => {
+    const settled = findings.map((finding) => {
+      const rests = [...new Map(finding.rests.map((ref) => [Ref.key(ref), ref])).values()].toSorted(Ref.compare)
+      const restsDigest = Canonical.digest(rests)
+      const decision = accepted.find(
+        (item) => item.body.check === name && item.body.finding === finding.key && item.body.rests === restsDigest,
+      )
+      return {
+        key: finding.key,
+        ...(finding.sentence === undefined ? {} : { sentence: finding.sentence }),
+        detail: finding.detail,
+        close: finding.close,
+        rests,
+        restsDigest,
+        ...(decision === undefined
+          ? {}
+          : { accepted: { decision: ResearchRecord.refOf(decision), reason: decision.body.reason } }),
+      }
+    })
+    // One finding per key: the same number twice in a sentence, or one claim cited twice, is one thing to fix.
+    const unique = [...new Map(settled.map((item) => [item.key, item])).values()]
+    return {
+      check: name,
+      status: unique.length === 0 ? "pass" : unique.every((item) => item.accepted) ? "accepted" : "fail",
+      findings: unique,
+    }
+  }
+  const method = methodFindings(graph, input, protocol, claims)
+  const thin = thinFindings(graph, input, protocol, claims)
+  return {
+    schema: SCHEMA,
+    run: input.run,
+    protocol: ResearchRecord.refOf(protocol),
+    checks: [
+      decide("invented-number", numberFindings(store, graph, input, claims, method.counted)),
+      decide("method", method.findings),
+      decide("thin-evidence", thin.findings),
+    ],
+    disclosed: thin.disclosed,
+  }
+}
+
+/**
+ * The run's latest recorded verdict, for `research_status`: each check with its findings and the refs they rest on.
+ * A finding the researcher has accepted since the verdict was recorded shows as accepted now.
+ */
+export function latest(store: Store.Reader, graph: Graph.Graph, run: string) {
+  const artifact = inRun(graph, run, graph.lastSeq).findLast(
+    (revision): revision is ResearchRecord.Revision<"artifact"> =>
+      revision.kind === "artifact" && revision.body.transformation === TRANSFORMATION,
+  )
+  return artifact === undefined ? undefined : read(store, graph, artifact)
+}
+
+/** A recorded verdict by its artifact, with acceptances read at the record's head. Undefined when it is not one. */
+export function read(store: Store.Reader, graph: Graph.Graph, artifact: ResearchRecord.Revision<"artifact">) {
+  if (artifact.body.transformation !== TRANSFORMATION || artifact.body.output.schema !== SCHEMA) return undefined
+  let verdict: Verdict
+  try {
+    verdict = JSON.parse(new TextDecoder().decode(store.readBlob(artifact.body.output.digest as Canonical.Digest)))
+  } catch {
+    return undefined
+  }
+  const protocol = graph.get(verdict.protocol, "protocol")
+  const accepted = acceptances(graph, protocol, graph.lastSeq)
+  const checks = verdict.checks.map((result): Result => {
+    const findings = result.findings.map((finding) => {
+      if (finding.accepted !== undefined) return finding
+      const decision = accepted.find(
+        (item) =>
+          item.body.check === result.check &&
+          item.body.finding === finding.key &&
+          item.body.rests === finding.restsDigest,
+      )
+      return decision === undefined
+        ? finding
+        : { ...finding, accepted: { decision: ResearchRecord.refOf(decision), reason: decision.body.reason } }
+    })
+    return {
+      check: result.check,
+      status: findings.length === 0 ? "pass" : findings.every((item) => item.accepted) ? "accepted" : "fail",
+      findings,
+    }
+  })
+  return {
+    verdict: artifact.objectId,
+    artifact: ResearchRecord.refOf(artifact),
+    protocol: verdict.protocol,
+    checks,
+    disclosed: verdict.disclosed,
+  }
+}
+
+/** The findings that still block: neither fixed nor accepted. */
+export function blocking(verdict: Verdict) {
+  return verdict.checks.flatMap((result) =>
+    result.findings
+      .filter((finding) => finding.accepted === undefined)
+      .map((finding) => ({ ...finding, check: result.check })),
+  )
+}
+
+/** The refs a verdict artifact names as its inputs: the protocol, what each finding rests on, and what settled it. */
+export function inputs(verdict: Verdict) {
+  const refs = [
+    verdict.protocol,
+    ...verdict.checks.flatMap((result) =>
+      result.findings.flatMap((finding) => [
+        ...finding.rests,
+        ...(finding.accepted === undefined ? [] : [finding.accepted.decision]),
+      ]),
+    ),
+    ...verdict.disclosed.flatMap((item) => (item.by === "budget" ? [] : [item.by])),
+  ]
+  return [...new Map(refs.map((ref) => [Ref.key(ref), ref])).values()].toSorted(Ref.compare)
+}
+
+/** Why an answer is refused: each open finding, numbered as the researcher accepts it. */
+export function refusal(verdict: Verdict, artifact: string) {
+  const open = blocking(verdict)
+  return [
+    `The integrity check found ${open.length} ${open.length === 1 ? "problem" : "problems"} in this draft (verdict ${artifact}). Fix each and compose again:`,
+    ...open.map(
+      (item) =>
+        `- ${item.check}${item.sentence === undefined ? "" : `, sentence ${item.sentence}`}: ${item.detail}. To fix: ${item.close}.`,
+    ),
+    "Only the researcher can accept a finding instead, at a terminal (`opencode research accept`); an agent cannot.",
+  ].join("\n")
+}
+
+interface Draft {
+  readonly key: string
+  readonly sentence?: number
+  readonly detail: string
+  readonly close: string
+  readonly rests: readonly Ref.Exact[]
+}
+
+type Claims = readonly (ResearchRecord.Revision<"claim"> | undefined)[]
+
+// ---------------------------------------------------------------------------------------------------------------
+// Invented numbers
+
+/** A number as written: digits with optional thousands commas and decimals, or a bare decimal such as .05. */
+const NUMBER = /(?<![\w.,])(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?!\w)/g
+
+/** Words before a number that make it a label, not a figure: pages, sections, tables, waves and the like. */
+const LABEL =
+  /(?:\bp\.|\bpp\.|\bpages?|\bsections?|\bsec\.|§|\bchapters?|\bch\.|\btables?|\bfigures?|\bfigs?\.|\bappendix|\beq\.|\bequations?|\bwaves?|\bphases?|\bsteps?|\bfootnotes?|\bnotes?|\bvol\.|\bvolumes?|\bno\.|\bissues?|\bitems?|\bpart|\bstudy|\bexperiment|\bhypothesis)\s*$/i
+
+/** Words before a bare four-digit number that make it a year. */
+const YEAR_WORD =
+  /\b(?:in|since|by|from|until|till|between|after|before|during|circa|c\.|ca\.|year|years|through|spring|summer|autumn|fall|winter|january|february|march|april|may|june|july|august|september|october|november|december)\s*$/i
+
+/** One number a sentence states, as the checks read it. */
+export interface Stated {
+  readonly written: string
+  readonly index: number
+  readonly value: number
+  readonly percent: boolean
+}
+
+/** The numbers in a sentence that state a figure: labels, years in year context and glued tokens are left out. */
+export function figures(text: string, years: readonly number[] = []): Stated[] {
+  return [...text.matchAll(NUMBER)].flatMap((match) => {
+    const written = match[0]
+    const index = match.index
+    const before = text.slice(0, index)
+    const after = text.slice(index + written.length)
+    // Glued to a word by a hyphen, such as COVID-19 or H1N1-like names: a name, not a figure.
+    if (/[A-Za-z]-$/.test(before)) return []
+    if (LABEL.test(before)) return []
+    // A confidence level is a convention, not a finding: the 95 in "95% CI".
+    if (/^%\s*(?:CI|confidence)\b/i.test(after) && ["90", "95", "99"].includes(written)) return []
+    const value = Number(written.replaceAll(",", ""))
+    const percent = /^\s?%|^\s?per ?cent\b/i.test(after)
+    if (/^\d{4}$/.test(written) && value >= 1500 && value <= 2100 && !percent) {
+      const yearContext =
+        YEAR_WORD.test(before) ||
+        /\($|\(\s*[^()]*,\s*$/.test(before) ||
+        /^\s*[)–-]\s*\d{4}\b|^s\b|^\s*\)/.test(after) ||
+        /\d{4}\s*[–-]\s*$/.test(before) ||
+        /\b(?:between|from)\s+\d{4}\s+(?:and|to)\s*$/i.test(before) ||
+        years.includes(value)
+      if (yearContext) return []
+    }
+    return [{ written, index, value, percent }]
+  })
+}
+
+/**
+ * True when a figure is within rounding of a stated number: half a unit in its last written place, read as written,
+ * as a percentage of a fraction, or as a fraction of a percentage. "67%" is backed by 66.67 or 0.6667.
+ */
+export function backed(figure: Pick<Stated, "written" | "value" | "percent">, stated: readonly number[]) {
+  const decimals = figure.written.split(".")[1]?.length ?? 0
+  const slack = 0.5 * 10 ** -decimals + 1e-9
+  return stated.some((number) =>
+    [
+      number,
+      ...(figure.percent && Math.abs(number) <= 1 ? [number * 100] : []),
+      ...(Math.abs(figure.value) < 1 ? [number / 100] : []),
+    ].some((candidate) => Math.abs(candidate - figure.value) <= slack),
+  )
+}
+
+/** The numbers a text states, as plain values: what a quote or a computation's result holds. */
+export function numbersIn(text: string) {
+  return [...text.matchAll(NUMBER)].map((match) => Number(match[0].replaceAll(",", "")))
+}
+
+/** What a claim's evidence states: the numbers in its quotes and in its computations' results, never its own words. */
+export function stated(store: Store.Reader, graph: Graph.Graph, claim: Ref.Exact, asOfSeq: number) {
+  return evidenceOf(graph, claim, asOfSeq).flatMap((link) => {
+    if (link.body.basis.kind === "quote")
+      return link.body.basis.cited.flatMap((cited) =>
+        numbersIn(graph.get(cited.fragment, "fragment").body.selector.quote),
+      )
+    const result = resultOf(store, graph, link.body.basis.run)
+    return result === undefined ? [] : numbersIn(result)
+  })
+}
+
+/** The years of the sources a claim cites, so "Smith (2019)" in a sentence reads as a citation. */
+function yearsOf(graph: Graph.Graph, claim: Ref.Exact, asOfSeq: number) {
+  return sourcesOf(graph, claim, asOfSeq).flatMap((source) => {
+    const issued = Tier.citation(graph, ResearchRecord.refOf(source), asOfSeq).issued?.value as
+      | { "date-parts"?: number[][] }
+      | undefined
+    const year = issued?.["date-parts"]?.[0]?.[0]
+    return typeof year === "number" ? [year] : []
+  })
+}
+
+/** The figures a sentence states that its claim's evidence does not. What the answer marks and the check refuses. */
+export function unbacked(
+  store: Store.Reader,
+  graph: Graph.Graph,
+  text: string,
+  claim: Ref.Exact | undefined,
+  asOfSeq: number,
+  skip: readonly number[] = [],
+) {
+  const numbers = claim === undefined ? [] : stated(store, graph, claim, asOfSeq)
+  const years = claim === undefined ? [] : yearsOf(graph, claim, asOfSeq)
+  return figures(text, years).filter((figure) => !skip.includes(figure.index) && !backed(figure, numbers))
+}
+
+function numberFindings(
+  store: Store.Reader,
+  graph: Graph.Graph,
+  input: Input,
+  claims: Claims,
+  counted: ReadonlyMap<number, readonly number[]>,
+): Draft[] {
+  return input.sentences.flatMap((sentence, index) => {
+    const claim = claims[index]
+    const ref = claim === undefined ? undefined : ResearchRecord.refOf(claim)
+    const missing = unbacked(store, graph, sentence.text, ref, input.asOfSeq, counted.get(index) ?? [])
+    const links = ref === undefined ? [] : evidenceOf(graph, ref, input.asOfSeq)
+    return missing.map((figure) => ({
+      // The figure's value, so 67% and 0.67 are one finding; a claim-less sentence keys on its own words.
+      key: `${claim?.objectId ?? `sentence-${Canonical.digest(sentence.text).slice(7, 19)}`}:${figure.percent ? figure.value / 100 : figure.value}`,
+      sentence: index + 1,
+      detail:
+        claim === undefined
+          ? `"${figure.written}${figure.percent ? "%" : ""}" is stated with no claim, so nothing backs it`
+          : `"${figure.written}${figure.percent ? "%" : ""}" is in no quote or computation result of claim ${claim.objectId}`,
+      close:
+        claim === undefined
+          ? "cite the claim whose quote states it, or drop the number"
+          : "use the figure the quote states, cite a quote or computation that states it, or drop the number",
+      rests: ref === undefined ? [] : [ref, ...links.map(ResearchRecord.refOf)],
+    }))
+  })
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Misdescribed method
+
+/** A sentence about the run itself: first person, "this review", or a claim-less passive about searching. */
+function aboutRun(text: string, claim: ResearchRecord.Revision<"claim"> | undefined) {
+  if (/\b(?:we|our|us|ourselves)\b/i.test(text)) return true
+  if (/\bthis (?:review|answer|report|synthesis|search|analysis|run|summary)\b/i.test(text)) return true
+  return (
+    claim === undefined && /\b(?:was|were) (?:searched|screened|included|reviewed|identified|retrieved)\b/i.test(text)
+  )
+}
+
+const SYSTEMATIC = /\bsystematic(?:ally)?\b|\bscoping review\b|\bmeta-?analy\w*|\bPRISMA\b/i
+const NUMBER_WORDS = [
+  "zero",
+  "one",
+  "two",
+  "three",
+  "four",
+  "five",
+  "six",
+  "seven",
+  "eight",
+  "nine",
+  "ten",
+  "eleven",
+  "twelve",
+  "thirteen",
+  "fourteen",
+  "fifteen",
+  "sixteen",
+  "seventeen",
+  "eighteen",
+  "nineteen",
+  "twenty",
+]
+const COUNT = new RegExp(
+  String.raw`\b(\d+|${NUMBER_WORDS.join("|")})\s+((?:(?:peer-reviewed|empirical|primary|eligible|relevant|included|unique|distinct|full-text|published|qualitative|quantitative|separate|different|additional|more|other)\s+){0,2})(stud(?:y|ies)|papers?|articles?|works?|sources?|trials?|reviews?|publications?|reports?|documents?)\b`,
+  "gi",
+)
+/** A count of what the run itself found or read. Anything else in a sentence about the run counts a claim's sources. */
+const RUN_COUNT =
+  /\b(?:we|this (?:review|search|answer))\s+(?:\w+\s+){0,2}(?:found|identified|included|reviewed|read|added|searched|screened|retrieved|collected|located|examined|analy[sz]ed|drew on|draw on|used)\b/i
+const SEARCHED =
+  /\b(?:searched|searches? of|searching|queried|a query of|queries of|looked in|consulted)\s+(.+?)(?=\s+(?:for|with|using|on|in|to|from|between|which|that|and found|and identified|but)\b|[,.;:]|$)/gi
+const PASSIVE = /((?:[A-Z][\w-]*\s?){1,4})\s+(?:was|were)\s+searched\b/g
+const LIBRARY = /\b(?:librar(?:y|ies)|collection|corpus|stored|held|texts|our sources|the sources|full texts?)\b/i
+
+function methodFindings(
+  graph: Graph.Graph,
+  input: Input,
+  protocol: ResearchRecord.Revision<"protocol">,
+  claims: Claims,
+) {
+  const at = input.asOfSeq
+  const protocolRef = ResearchRecord.refOf(protocol)
+  const receipts = inRun(graph, input.run, at).flatMap((revision) => (revision.kind === "receipt" ? [revision] : []))
+  const ran = (tools: readonly string[]) =>
+    receipts.filter(
+      (receipt) => receipt.body.outcome.status === "ok" && toolsOf(receipt).some((tool) => tools.includes(tool)),
+    )
+  const added = addedIn(graph, input.run, at)
+  const screened = inRun(graph, input.run, at).flatMap((revision) =>
+    revision.kind === "judgment" &&
+    revision.body.type === "screening" &&
+    revision.body.protocol.objectId === protocol.objectId
+      ? [{ ref: ResearchRecord.refOf(revision), source: revision.body.source.objectId }]
+      : [],
+  )
+  const findings: Draft[] = []
+  // The positions of counts the method check owns, so the number check does not read them again.
+  const counted = new Map<number, number[]>()
+  input.sentences.forEach((sentence, index) => {
+    const claim = claims[index]
+    if (!aboutRun(sentence.text, claim)) return
+    const text = sentence.text
+    const at1 = index + 1
+
+    if (SYSTEMATIC.test(text)) {
+      const unscreened = added.filter((source) => !screened.some((item) => item.source === source))
+      const ok = protocol.body.criteria.length > 0 && added.length > 0 && unscreened.length === 0
+      if (!ok)
+        findings.push({
+          key: "systematic",
+          sentence: at1,
+          detail:
+            protocol.body.criteria.length === 0
+              ? "the answer calls the run systematic, but its protocol states no inclusion criteria"
+              : added.length === 0
+                ? "the answer calls the run systematic, but the run added no sources"
+                : `the answer calls the run systematic, but ${unscreened.length} of the ${added.length} sources it added were never screened against the protocol`,
+          close: "describe what the run did (a search and a reading of the sources it holds), not a systematic review",
+          rests: [protocolRef, ...screened.map((item) => item.ref)],
+        })
+    }
+
+    const targets = [
+      ...[...text.matchAll(SEARCHED)].flatMap((match) => split(match[1])),
+      ...[...text.matchAll(PASSIVE)].flatMap((match) => split(match[1])),
+    ]
+    for (const target of targets) {
+      const name = target.replace(/^(?:the|our|its|their)\s+/i, "").trim()
+      if (name === "") continue
+      const lower = name.toLowerCase()
+      const backing = /openalex/i.test(name)
+        ? ran(["library.find"])
+        : LIBRARY.test(lower) || LIBRARY.test(target)
+          ? ran(["library.search", "library.grep"])
+          : /^[A-Z]/.test(name)
+            ? []
+            : ran(["library.find", "library.search", "library.grep"])
+      if (backing.length > 0) continue
+      findings.push({
+        key: `searched:${lower.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`,
+        sentence: at1,
+        detail:
+          /^[A-Z]/.test(name) && !/openalex/i.test(name)
+            ? `the answer says the run searched ${name}, but no tool here searches it (OpenAlex and the project's library only)`
+            : `the answer says the run searched ${name}, but the run has no such search receipt`,
+        close:
+          "name only the searches the run made: OpenAlex (library_find) or the library (library_search, library_grep)",
+        rests: [protocolRef],
+      })
+    }
+
+    const runCount = RUN_COUNT.test(text)
+    for (const match of text.matchAll(COUNT)) {
+      const written = match[1].toLowerCase()
+      const n = /^\d+$/.test(written) ? Number(written) : NUMBER_WORDS.indexOf(written)
+      const noun = match[3].toLowerCase()
+      counted.set(index, [...(counted.get(index) ?? []), match.index])
+      const cited = claim === undefined ? undefined : sourcesOf(graph, ResearchRecord.refOf(claim), at).length
+      const against = runCount || cited === undefined ? added.length : cited
+      if (n === against) continue
+      findings.push({
+        key: `count:${n}:${noun.replace(/(?:ies|s)$/, "")}`,
+        sentence: at1,
+        detail:
+          runCount || cited === undefined
+            ? `the answer says ${match[0].trim()}, but the run added ${added.length} ${added.length === 1 ? "source" : "sources"}`
+            : `the answer says ${match[0].trim()}, but claim ${claim!.objectId} cites ${cited} ${cited === 1 ? "source" : "sources"}`,
+        close: "state the count the record shows, or drop it",
+        rests: claim === undefined ? [protocolRef] : [protocolRef, ResearchRecord.refOf(claim)],
+      })
+    }
+  })
+  return { findings, counted }
+}
+
+/** Where a sentence about the run counts studies or sources: the method check reads those, not the number check. */
+export function counts(text: string, claim: ResearchRecord.Revision<"claim"> | undefined) {
+  return aboutRun(text, claim) ? [...text.matchAll(COUNT)].map((match) => match.index) : []
+}
+
+function split(list: string) {
+  return list.split(/\s*,\s*|\s+and\s+|\s+or\s+/).filter((item) => item.trim() !== "")
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Thin evidence
+
+function thinFindings(graph: Graph.Graph, input: Input, protocol: ResearchRecord.Revision<"protocol">, claims: Claims) {
+  const at = input.asOfSeq
+  const groups = new Map<string, { subquestion?: string; claims: ResearchRecord.Revision<"claim">[]; first: number }>()
+  claims.forEach((claim, index) => {
+    if (claim === undefined) return
+    const subquestion =
+      claim.body.addresses !== "none" && claim.body.addresses.protocol.objectId === protocol.objectId
+        ? claim.body.addresses.subquestion
+        : undefined
+    const key = subquestion === undefined ? `claim:${claim.objectId}` : `subquestion:${subquestion}`
+    const group = groups.get(key) ?? {
+      ...(subquestion === undefined ? {} : { subquestion }),
+      claims: [],
+      first: index + 1,
+    }
+    if (!group.claims.some((item) => item.revisionId === claim.revisionId)) group.claims.push(claim)
+    groups.set(key, group)
+  })
+  const gaps = inRun(graph, input.run, at).flatMap((revision) =>
+    revision.kind === "judgment" && revision.body.type === "gap" ? [revision] : [],
+  )
+  const findings: Draft[] = []
+  const disclosed: Verdict["disclosed"][number][] = []
+  for (const [key, group] of groups) {
+    const supports = group.claims.flatMap((claim) =>
+      Tier.counting(graph, ResearchRecord.refOf(claim), at).filter((link) => link.body.role === "supports"),
+    )
+    // Evidence that reads no text (a computation over typed numbers) neither thins nor thickens: its tier shows that.
+    const reading = supports.filter((link) => fragmentsOf(graph, link).length > 0)
+    if (reading.length === 0 || !reading.every((link) => thin(graph, link))) continue
+    const kinds = new Set(reading.flatMap((link) => thinKinds(graph, link)))
+    const what = [...kinds].join(" and ")
+    const latest = Math.max(...reading.map((link) => graph.entry(ResearchRecord.refOf(link)).seq))
+    // A gap recorded after the evidence, naming a search of OpenAlex or a fetch, discloses that no better text was found.
+    const gap = gaps.findLast(
+      (item) =>
+        item.body.type === "gap" &&
+        group.subquestion !== undefined &&
+        item.body.subquestion === group.subquestion &&
+        item.body.protocol.objectId === protocol.objectId &&
+        graph.entry(ResearchRecord.refOf(item)).seq > latest &&
+        item.body.searched.some((ref) =>
+          toolsOf(graph.get(ref, "receipt")).some((tool) => tool === "library.find" || tool === "library.add"),
+        ),
+    )
+    const subject =
+      group.subquestion === undefined ? `claim ${group.claims[0].objectId}` : `sub-question ${group.subquestion}`
+    const detail = `${subject} rests only on ${what} evidence`
+    if (gap !== undefined) {
+      disclosed.push({ key, detail, by: ResearchRecord.refOf(gap) })
+      continue
+    }
+    if (input.budgetOver) {
+      disclosed.push({ key, detail, by: "budget" })
+      continue
+    }
+    findings.push({
+      key,
+      sentence: group.first,
+      detail,
+      close:
+        "find and quote the full text or the primary source, or record a gap on the sub-question naming the OpenAlex search or fetch that failed to find it",
+      rests: [...group.claims.map(ResearchRecord.refOf), ...reading.map(ResearchRecord.refOf)],
+    })
+  }
+  return { findings, disclosed }
+}
+
+/** The fragments a piece of evidence reads: its quotes', or the ones its computation's artifact names. */
+function fragmentsOf(graph: Graph.Graph, link: ResearchRecord.Revision<"evidence">) {
+  if (link.body.basis.kind === "quote")
+    return link.body.basis.cited.map((cited) => ({
+      fragment: graph.get(cited.fragment, "fragment"),
+      secondary: cited.secondary !== "no",
+    }))
+  return graph.get(link.body.basis.output, "artifact").body.inputs.flatMap((ref) => {
+    const revision = graph.get(ref)
+    return revision.kind === "fragment" ? [{ fragment: revision, secondary: false }] : []
+  })
+}
+
+function abstractOnly(graph: Graph.Graph, fragment: ResearchRecord.Revision<"fragment">) {
+  const representation = graph.get(fragment.body.representation, "representation")
+  return graph.get(representation.body.copy, "copy").body.content === "abstract"
+}
+
+/** True when every text the evidence reads is an abstract or a secondary citation. */
+function thin(graph: Graph.Graph, link: ResearchRecord.Revision<"evidence">) {
+  return fragmentsOf(graph, link).every((item) => item.secondary || abstractOnly(graph, item.fragment))
+}
+
+function thinKinds(graph: Graph.Graph, link: ResearchRecord.Revision<"evidence">) {
+  return fragmentsOf(graph, link).map((item) => (abstractOnly(graph, item.fragment) ? "abstract-only" : "secondary"))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Record reads, all fenced at the check's sequence
+
+function inRun(graph: Graph.Graph, run: string, asOfSeq: number) {
+  return graph
+    .inRun(run)
+    .filter((entry) => entry.seq <= asOfSeq && graph.isHead(entry, asOfSeq))
+    .map((entry) => entry.revision)
+}
+
+function protocolOf(graph: Graph.Graph, run: string, asOfSeq: number) {
+  return inRun(graph, run, asOfSeq).findLast(
+    (revision): revision is ResearchRecord.Revision<"protocol"> => revision.kind === "protocol",
+  )
+}
+
+function evidenceOf(graph: Graph.Graph, claim: Ref.Exact, asOfSeq: number) {
+  return Tier.referring(graph, claim.objectId, asOfSeq).filter(
+    (revision): revision is ResearchRecord.Revision<"evidence"> =>
+      revision.kind === "evidence" && Ref.equals(revision.body.claim, claim),
+  )
+}
+
+/** The distinct sources a claim's evidence reads. */
+function sourcesOf(graph: Graph.Graph, claim: Ref.Exact, asOfSeq: number) {
+  const found = new Map<string, ResearchRecord.Revision<"source">>()
+  for (const link of evidenceOf(graph, claim, asOfSeq))
+    for (const item of fragmentsOf(graph, link)) {
+      const representation = graph.get(item.fragment.body.representation, "representation")
+      const source = graph.get(graph.get(representation.body.copy, "copy").body.source, "source")
+      found.set(source.objectId, source)
+    }
+  return [...found.values()]
+}
+
+/** The source objects `library.add` wrote in the run. */
+function addedIn(graph: Graph.Graph, run: string, asOfSeq: number) {
+  const ids = new Set<string>()
+  for (const revision of inRun(graph, run, asOfSeq)) {
+    if (revision.kind !== "receipt" || revision.body.outcome.status !== "ok") continue
+    if (!toolsOf(revision).includes("library.add")) continue
+    for (const ref of revision.body.written) if (graph.get(ref).kind === "source") ids.add(ref.objectId)
+  }
+  return [...ids]
+}
+
+/** The tools a receipt ran: its own, or each one a script called. */
+function toolsOf(receipt: ResearchRecord.Revision<"receipt">) {
+  const step = receipt.body.step
+  if (step.kind === "tool") return [step.tool]
+  if (step.kind === "script") return step.calls.map((call) => call.tool)
+  return []
+}
+
+/** The standing, attested acceptances of findings in this protocol's run. */
+function acceptances(graph: Graph.Graph, protocol: ResearchRecord.Revision<"protocol">, asOfSeq: number) {
+  return Tier.attested(graph, asOfSeq).flatMap((revision) =>
+    revision.body.type === "integrity-acceptance" && revision.body.protocol.objectId === protocol.objectId
+      ? [
+          revision as ResearchRecord.Revision<"decision"> & {
+            body: Extract<ResearchRecord.Body<"decision">, { type: "integrity-acceptance" }>
+          },
+        ]
+      : [],
+  )
+}
+
+/** A computation's recorded result, read from its stored file; undefined when it cannot be read. */
+function resultOf(store: Store.Reader, graph: Graph.Graph, run: Ref.Exact) {
+  const step = graph.get(run, "receipt").body.step
+  if (step.kind !== "script" || step.result === "none") return undefined
+  try {
+    return new TextDecoder().decode(store.readBlob(step.result.digest as Canonical.Digest))
+  } catch {
+    return undefined
+  }
+}

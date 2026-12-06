@@ -208,6 +208,23 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
             reason: Flag.String("reason").pipe(Flag.withDescription("Why you reject it"), Flag.optional),
           },
         }),
+        Spec.make("accept", {
+          description:
+            "Accept one integrity finding in a verdict, with a reason, confirmed at the terminal; without a number, list the open findings",
+          params: {
+            directory: ResearchDirectory,
+            verdict: Argument.String("verdict").pipe(
+              Argument.withDescription(
+                "The verdict's id, as a refused answer names it, such as artifact-0123456789abcdef",
+              ),
+            ),
+            finding: Argument.Int("finding").pipe(
+              Argument.withDescription("The open finding's number, as the list shows it"),
+              Argument.optional,
+            ),
+            reason: Flag.String("reason").pipe(Flag.withDescription("Why you accept it"), Flag.optional),
+          },
+        }),
         Spec.make("run", {
           description: "Research a question with the research agent (needs the research flag on the server)",
           globalFlags: ServerFlags,

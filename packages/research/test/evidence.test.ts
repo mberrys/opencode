@@ -716,14 +716,14 @@ describe("the answer renderer", () => {
     expect(html).not.toContain("<script")
   })
 
-  test("marks numbers a sentence states that its evidence does not", async () => {
-    const run = await answered((claim) => [
-      { text: "Union density fell from 35% to 11% between 1979 and 2019.", claim },
-      { text: "It fell to 9% by 2020.", claim },
-    ])
-    const view = Answer.read(run.lib.store, run.written.answer)
-    expect(view.sentences.map((sentence) => sentence.unbacked)).toEqual([[], ["9", "2020"]])
-    expect(run.written.markdown).toContain("_(numbers 9, 2020 not in its evidence)_")
+  test("refuses numbers a sentence states that its evidence does not, and reads a year in context as a year", async () => {
+    // The integrity check (#63) refuses the draft; an accepted finding is marked in the render (integrity.test.ts).
+    await expect(
+      answered((claim) => [
+        { text: "Union density fell from 35% to 11% between 1979 and 2019.", claim },
+        { text: "It fell to 9% by 2020.", claim },
+      ]),
+    ).rejects.toThrow(/sentence 2: "9%" is in no quote/)
     expect(Evidence.unbacked("about 67% of it", [0.6667])).toEqual([])
     expect(Evidence.unbacked("1.5 points", [1.46])).toEqual([])
     expect(Evidence.unbacked("1.5 points", [1.4])).toEqual(["1.5"])

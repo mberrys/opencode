@@ -9,6 +9,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Effect, Option, Schema } from "effect"
 import path from "node:path"
 import { Evidence } from "./evidence.js"
+import { Integrity } from "./integrity.js"
 import { sources } from "./skills.js"
 
 export const PROGRAM = "research@2.3.0"
@@ -722,14 +723,21 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     editor.add({
       name: "status",
       description:
-        "What this run still owes: sub-questions with neither a claim nor a gap, claims the critic has not passed over, and claims with no evidence. Also what the run has spent against its budget: minutes, model calls and input tokens (fresh, cache read and cache write apart). Once the budget is spent, what is left is listed as unfinished, and the answer discloses it.",
+        "What this run still owes: sub-questions with neither a claim nor a gap, claims the critic has not passed over, and claims with no evidence. Also the integrity check's verdict on the last draft composed (invented numbers, misdescribed method, thin evidence), and what the run has spent against its budget: minutes, model calls and input tokens (fresh, cache read and cache write apart). Once the budget is spent, what is left is listed as unfinished, and the answer discloses it.",
       options: { namespace: "research", permission: "research" },
       input: Schema.Struct({}),
       output: StatusOutput,
       execute: (_input, tool) =>
         Effect.flatMap(runOf(tool.sessionID), usageFor).pipe(
           Effect.flatMap((usage) =>
-            run(tool, (call) => Evidence.status(store().graph(), call.context.run, new Date(), usage)),
+            run(tool, (call) => {
+              const graph = store().graph()
+              const integrity = Integrity.latest(store(), graph, call.context.run)
+              return {
+                ...Evidence.status(graph, call.context.run, new Date(), usage),
+                ...(integrity === undefined ? {} : { integrity }),
+              }
+            }),
           ),
           Effect.map((result) => ({
             output: result,
@@ -747,6 +755,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
                           "Left unfinished, because the budget is spent (the answer discloses these):",
                           ...result.unfinished.map((item) => `- ${item.detail}`),
                         ]),
+                    ...integrityLines(result.integrity),
                     budgetLine(result.budget),
                   ]
                     .filter((line) => line !== "")
@@ -981,7 +990,45 @@ const StatusOutput = Schema.Struct({
     ),
     over: Schema.Boolean,
   }),
+  integrity: Schema.optional(
+    Schema.Struct({
+      verdict: Schema.String,
+      checks: Schema.Array(
+        Schema.Struct({
+          check: Schema.String,
+          status: Schema.String,
+          findings: Schema.Array(
+            Schema.Struct({
+              key: Schema.String,
+              sentence: Schema.optional(Schema.Number),
+              detail: Schema.String,
+              close: Schema.String,
+              rests: Schema.Array(Ref.Exact),
+              accepted: Schema.optional(Schema.Struct({ decision: Ref.Exact, reason: Schema.String })),
+            }),
+          ),
+        }),
+      ),
+      disclosed: Schema.Array(Schema.Struct({ key: Schema.String, detail: Schema.String })),
+    }),
+  ),
 })
+
+/** The last draft's integrity verdict as `research_status` prints it. */
+function integrityLines(integrity: ReturnType<typeof Integrity.latest>) {
+  if (integrity === undefined) return []
+  return [
+    `integrity check on the last draft (verdict ${integrity.verdict}):`,
+    ...integrity.checks.flatMap((result) => [
+      `- ${result.check}: ${result.status}`,
+      ...result.findings.map(
+        (finding) =>
+          `  - ${finding.sentence === undefined ? "" : `sentence ${finding.sentence}: `}${finding.detail}${finding.accepted === undefined ? `. To fix: ${finding.close}.` : `. Accepted by the researcher: ${finding.accepted.reason}`}`,
+      ),
+    ]),
+    ...integrity.disclosed.map((item) => `- disclosed: ${item.detail}`),
+  ]
+}
 
 const of = (spent: { readonly used: number; readonly limit?: number }) =>
   spent.limit === undefined ? `${spent.used}` : `${spent.used} of ${spent.limit}`

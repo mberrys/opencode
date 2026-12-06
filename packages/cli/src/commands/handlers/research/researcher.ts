@@ -1,4 +1,5 @@
 import { confirm, isCancel } from "@clack/prompts"
+import { Integrity } from "@opencode/research/integrity"
 import { Add, Receipt } from "@opencode/research-library"
 import { type Graph, Ref, ResearchRecord } from "@opencode/research-record"
 import type { Store } from "@opencode/research-store"
@@ -89,6 +90,84 @@ export async function rule(
     [decision],
   )
   return { decision: ResearchRecord.refOf(decision), receipt: written.receipt }
+}
+
+/** A verdict's findings that are neither fixed nor accepted, numbered from 1 as `accept` names them. */
+export function findings(store: Store.Reader, verdict: string) {
+  const graph = store.graph()
+  const artifact = graph.latest(verdict)?.revision
+  const read = artifact?.kind === "artifact" ? Integrity.read(store, graph, artifact) : undefined
+  if (read === undefined) throw new Error(`no integrity verdict has the id ${verdict}`)
+  const open = read.checks.flatMap((result) =>
+    result.findings
+      .filter((finding) => finding.accepted === undefined)
+      .map((finding) => ({ ...finding, check: result.check })),
+  )
+  return { ...read, open }
+}
+
+/**
+ * Records the researcher's acceptance of one integrity finding, so the answer may be composed with it standing. Like a
+ * ruling it is written only when confirmed at a terminal, and it needs a reason. It holds only while the finding rests
+ * on the same revisions: changed evidence or a revised claim reopens it.
+ */
+export async function accept(
+  store: Store.Store,
+  input: { readonly verdict: string; readonly finding: number; readonly reason: string; readonly researcher: string },
+  prompt: Terminal,
+) {
+  const read = findings(store, input.verdict)
+  const finding = read.open[input.finding - 1]
+  if (finding === undefined)
+    throw new Error(
+      read.open.length === 0
+        ? `verdict ${input.verdict} has no open finding`
+        : `verdict ${input.verdict} has ${read.open.length} open findings; name one from 1 to ${read.open.length}`,
+    )
+  if (input.reason.trim() === "")
+    throw new Error("say why you accept it with --reason; an acceptance records its reason")
+  const surface = "opencode research accept"
+  if (!prompt.interactive())
+    throw new Error(`${surface} records an acceptance only when you confirm it at a terminal; an agent cannot accept`)
+  const shown = [
+    `Accept this ${finding.check} finding in verdict ${input.verdict}:`,
+    `  ${finding.sentence === undefined ? "" : `sentence ${finding.sentence}: `}${finding.detail}`,
+    `  it rests on: ${finding.rests.length === 0 ? "the sentence alone" : finding.rests.map((ref) => ref.objectId).join(", ")}`,
+    `Reason: ${input.reason}`,
+    "The answer may then be composed with it standing. Record this acceptance as yours?",
+  ].join("\n")
+  if (!(await prompt.confirm(shown))) return undefined
+  const started = new Date().toISOString()
+  const body = {
+    type: "integrity-acceptance" as const,
+    reason: input.reason,
+    attestation: { level: "tty" as const, surface },
+    protocol: read.protocol,
+    check: finding.check,
+    finding: finding.key,
+    rests: finding.restsDigest,
+    verdict: read.artifact,
+  }
+  const objectId = ResearchRecord.decisionObjectId(body)
+  const previous = store.latest(objectId)
+  const decision = ResearchRecord.create({
+    projectId: store.projectId,
+    kind: "decision",
+    schema: "decision@1",
+    objectId,
+    parent: previous === undefined ? "none" : ResearchRecord.refOf(previous),
+    author: { voice: "researcher", id: input.researcher },
+    context: "none",
+    body,
+  })
+  const written = Receipt.command(
+    store,
+    actor(input.researcher),
+    started,
+    { command: "research.accept", input: { verdict: input.verdict, finding: finding.key, reason: input.reason } },
+    [decision],
+  )
+  return { decision: ResearchRecord.refOf(decision), receipt: written.receipt, finding }
 }
 
 /**

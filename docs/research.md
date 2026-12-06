@@ -35,7 +35,12 @@ builds and off in releases.
 The goal is to assess what the sources support, not to find support: a sub-question the sources support only in part,
 disagree on, or do not support is answered by a claim that says so. Answered plus disclosed must equal asked:
 `research_answer` refuses until every sub-question has a claim that cites evidence, a gap, or (once the budget is
-spent) a place among the unfinished, and `opencode research run` exits 2 when its run ended without an answer. Only
+spent) a place among the unfinished, and `opencode research run` exits 2 when its run ended without an answer.
+It then runs the integrity check, with no model: a number no quote or computation result states, a method the record
+does not show ("we searched PubMed", "a systematic review"), or a sub-question resting only on abstracts or secondary
+citations refuses the draft. The writer fixes it, or the researcher accepts the finding with a reason at a terminal
+(`opencode research accept`); an agent cannot. Each verdict is recorded as an artifact that replay reruns, and the
+answer lists the checks it passed. Only
 the lead starts a run: `research_protocol` has its own permission, which the reader, critic and writer are not given,
 and it refuses a session that works in its parent's run.
 

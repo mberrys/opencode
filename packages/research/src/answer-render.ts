@@ -23,6 +23,44 @@ export interface View {
   readonly gaps: readonly { readonly subquestion: string; readonly missing: string; readonly close: string }[]
   readonly open: readonly { readonly detail: string; readonly close: string }[]
   readonly unfinished: readonly { readonly detail: string }[]
+  /** The integrity check the answer passed before it was written (#63); absent for an answer written before it. */
+  readonly integrity?: Integrity
+}
+
+/** The deterministic integrity checks, as the answer's verdict recorded them, with any finding the researcher accepted. */
+export interface Integrity {
+  /** The verdict artifact's id. */
+  readonly verdict: string
+  readonly checks: readonly {
+    readonly check: string
+    readonly status: "pass" | "accepted" | "fail"
+    readonly findings: readonly {
+      readonly sentence?: number
+      readonly detail: string
+      /** The researcher's reason, when they accepted the finding. */
+      readonly accepted?: string
+    }[]
+  }[]
+  /** Thin evidence the answer discloses rather than refuses: a gap was recorded, or the budget was spent. */
+  readonly disclosed: readonly { readonly detail: string }[]
+}
+
+const CHECK_NAMES: Record<string, string> = {
+  "invented-number": "Every number is in a quote or a computation result",
+  method: "The method is described as the record shows it",
+  "thin-evidence": "No sub-question rests only on abstracts or secondary citations",
+}
+
+const checkName = (check: string) => CHECK_NAMES[check] ?? check
+
+function integrityLines(integrity: Integrity) {
+  return integrity.checks.flatMap((item) => [
+    `- ${checkName(item.check)}: **${item.status === "pass" ? "passed" : item.status === "accepted" ? "accepted by the researcher" : "failed"}**`,
+    ...item.findings.map(
+      (finding) =>
+        `  - ${finding.sentence === undefined ? "" : `Sentence ${finding.sentence}: `}${finding.detail}.${finding.accepted === undefined ? "" : ` Accepted: ${finding.accepted}`}`,
+    ),
+  ])
 }
 
 export interface Sentence {
@@ -141,6 +179,15 @@ export function markdown(view: View) {
     ...(view.unfinished.length === 0
       ? []
       : ["", "## Not finished: the run's budget was spent", "", ...view.unfinished.map((item) => `- ${item.detail}.`)]),
+    ...(view.integrity === undefined
+      ? []
+      : [
+          "",
+          "## Integrity checks",
+          "",
+          ...integrityLines(view.integrity),
+          ...view.integrity.disclosed.map((item) => `- Disclosed: ${item.detail}.`),
+        ]),
     "",
   ].join("\n")
 }
@@ -245,6 +292,24 @@ export function fragment(view: View) {
       "Not finished: the run's budget was spent",
       view.unfinished.map((item) => `${escape(item.detail)}.`),
     ),
+    ...(view.integrity === undefined
+      ? []
+      : list("integrity", "Integrity checks", [
+          ...view.integrity.checks.map(
+            (item) =>
+              `${escape(checkName(item.check))}: <strong class="check-${item.status}">${item.status === "pass" ? "passed" : item.status === "accepted" ? "accepted by the researcher" : "failed"}</strong>${
+                item.findings.length === 0
+                  ? ""
+                  : `<ul>${item.findings
+                      .map(
+                        (finding) =>
+                          `<li>${finding.sentence === undefined ? "" : `<a href="#s-${finding.sentence}">Sentence ${finding.sentence}</a>: `}${escape(finding.detail)}.${finding.accepted === undefined ? "" : ` Accepted: ${escape(finding.accepted)}`}</li>`,
+                      )
+                      .join("")}</ul>`
+              }`,
+          ),
+          ...view.integrity.disclosed.map((item) => `Disclosed: ${escape(item.detail)}.`),
+        ])),
     `</article>`,
   ].join("\n")
 }
@@ -272,7 +337,8 @@ h2 { border-bottom: 1px solid var(--rule); padding-bottom: .25rem; margin-top: 2
 figure { margin: .75rem 0 .75rem 1rem; }
 blockquote { margin: 0; padding-left: .75rem; border-left: 3px solid var(--rule); }
 .detractor blockquote { border-left-color: #f59e0b; }
-.warning { color: #b91c1c; }
+.warning, .check-fail { color: #b91c1c; }
+.check-accepted { color: #92400e; }
 pre { white-space: pre-wrap; margin: 0; }
 `.trim()
 
