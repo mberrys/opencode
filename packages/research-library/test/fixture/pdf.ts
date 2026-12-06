@@ -7,7 +7,7 @@ export interface Drawn {
 }
 
 /** A minimal PDF with a text layer in Helvetica, one US Letter page per array, so tests need no binary fixtures. */
-export function makePdf(pages: readonly (readonly Drawn[])[]): Uint8Array {
+export function makePdf(pages: readonly (readonly Drawn[])[], mediaBox = [0, 0, 612, 792]): Uint8Array {
   const objects: string[] = []
   const add = (body: string) => objects.push(body)
   const font = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
@@ -18,7 +18,7 @@ export function makePdf(pages: readonly (readonly Drawn[])[]): Uint8Array {
       .join("\n")
     const content = add(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
     return add(
-      `<< /Type /Page /Parent ${parent} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${content} 0 R >>`,
+      `<< /Type /Page /Parent ${parent} 0 R /MediaBox [${mediaBox.join(" ")}] /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${content} 0 R >>`,
     )
   })
   objects[parent - 1] = `<< /Type /Pages /Kids [${kids.map((kid) => `${kid} 0 R`).join(" ")}] /Count ${kids.length} >>`
