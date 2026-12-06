@@ -6,6 +6,8 @@ import { DeepLinksOpened } from "../../shared/ipc-rpc/events"
 import { emitIpcEvent } from "../ipc-events"
 import { getWindowByID, onMainWindow } from "../windows"
 import { createDeepLinkState, transitionDeepLinks, type DeepLinkEvent } from "./machine"
+import { URL_SCHEME } from "../constants"
+import { toAppLink } from "./scheme"
 
 export interface Interface {
   readonly receive: (urls: readonly string[]) => void
@@ -44,7 +46,8 @@ export const make = Effect.fn("DeepLinks.make")(function* (focus: (win: BrowserW
   yield* Effect.addFinalizer(() => Effect.sync(stop))
 
   return {
-    receive: (urls) => dispatch({ type: "links.received", urls }),
+    // A brand's links reach the renderer in its own `opencode:` language.
+    receive: (urls) => dispatch({ type: "links.received", urls: urls.map((url) => toAppLink(url, URL_SCHEME)) }),
     ready: (windowID, clientID) => dispatch({ type: "window.ready", windowID, clientID }),
     acknowledge: (clientID, attempt) => dispatch({ type: "delivery.acknowledged", clientID, attempt }),
     disconnect: (clientID) => dispatch({ type: "client.disconnected", clientID }),

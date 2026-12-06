@@ -10,6 +10,7 @@
     "summary": "An example & test brand",
     "description": "Used by brand.test.ts.",
     "developer": { "id": "org.example", "name": "Example <Org>" },
-    "license": "MIT"
+    "license": "MIT",
+    "homepage": "https://example.org"
   }
 }

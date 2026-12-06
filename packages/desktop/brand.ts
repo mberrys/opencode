@@ -44,7 +44,8 @@ const BrandSchema = Schema.Struct({
     description: Schema.NonEmptyString,
     developer: Schema.Struct({ id: Schema.NonEmptyString, name: Schema.NonEmptyString }),
     license: Schema.NonEmptyString,
-    homepage: Schema.optional(Schema.String),
+    /** Required: it becomes the Linux packages' homepage, which would otherwise be OpenCode's. */
+    homepage: Schema.NonEmptyString,
     bugtracker: Schema.optional(Schema.String),
     vcs: Schema.optional(Schema.String),
     screenshot: Schema.optional(Schema.String),
@@ -95,15 +96,27 @@ export function loadBrand(file = process.env.OPENCODE_DESKTOP_BRAND): Brand {
   const brand = Schema.decodeUnknownResult(BrandFile)(readFileSync(resolved, "utf8"))
 
   if (Result.isFailure(brand)) throw new Error(`${resolved}: not a valid brand file\n${brand.failure.message}`)
-  const channels = ["dev", "beta", "prod"] as const
-
+  // Any channel against any channel: a brand's dev id equal to OpenCode's prod id still shares its settings, and an rpm
+  // named like one of OpenCode's replaces it.
+  const taken = (mine: Brand["appId"], theirs: Brand["appId"]) =>
+    Object.values(mine).some((value) => Object.values(theirs).includes(value))
   if (
     brand.success.scheme === OPENCODE.scheme ||
-    channels.some((channel) => brand.success.appId[channel] === OPENCODE.appId[channel])
+    taken(brand.success.appId, OPENCODE.appId) ||
+    taken(brand.success.packageName, OPENCODE.packageName)
   )
-    throw new Error(`${resolved}: a brand must not reuse OpenCode's scheme or app ids`)
+    throw new Error(`${resolved}: a brand must not reuse OpenCode's scheme, app ids or package names`)
 
   return { ...brand.success, icons: path.resolve(path.dirname(resolved), brand.success.icons) }
+}
+
+/**
+ * Makes OPENCODE_DESKTOP_BRAND absolute, from the current directory. Scripts call it before they chdir or start other
+ * processes, so every step of a build reads the brand file the caller named.
+ */
+export function pinBrandPath() {
+  const file = process.env.OPENCODE_DESKTOP_BRAND
+  if (file) process.env.OPENCODE_DESKTOP_BRAND = path.resolve(file)
 }
 
 /** What the main process needs at run time, embedded by electron.vite.config.ts. */

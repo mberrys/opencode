@@ -2,7 +2,7 @@
 import { $ } from "bun"
 import { cp, mkdir, readdir, rm } from "node:fs/promises"
 import path from "node:path"
-import { loadBrand } from "../brand"
+import { loadBrand, pinBrandPath } from "../brand"
 import { getConfig } from "../electron-builder.config"
 import { getCurrentCli, resolveChannel } from "./utils"
 
@@ -10,6 +10,9 @@ import { getCurrentCli, resolveChannel } from "./utils"
 // macOS: the .app as a tarball. Windows: the unpacked app in app/, or with OPENCODE_DESKTOP_APP, the NSIS
 // installer around that (signed) app. Linux: AppImage, deb and rpm. The release workflow signs afterwards.
 const dir = path.resolve(import.meta.dir, "..")
+
+// Before the chdir below, so electron-builder, run from this package, reads the same brand file as this script.
+pinBrandPath()
 
 const out = path.resolve(dir, "../../dist/desktop")
 
@@ -69,10 +72,13 @@ if (!app && os === "win") {
 // electron-updater reads its feed from that file, so write the one those targets would. A brand without an update
 // feed has no publish config: write nothing, so the updater stays off.
 async function writeUpdateConfig(resources: string) {
-  const publish = getConfig().publish
+  const config = getConfig()
+  const publish = config.publish
 
   if (!publish) return
-  const name: string = (await Bun.file("package.json").json()).name
+  // The name electron-builder's own targets use: a brand's, else package.json's.
+  const name: string =
+    (config.extraMetadata as { name?: string } | undefined)?.name ?? (await Bun.file("package.json").json()).name
   await Bun.write(
     path.join(resources, "app-update.yml"),
     [

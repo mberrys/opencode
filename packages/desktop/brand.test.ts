@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { Configuration } from "electron-builder"
-import { loadBrand, OPENCODE, runtimeBrand } from "./brand"
+import { loadBrand, OPENCODE, pinBrandPath, runtimeBrand } from "./brand"
 import { getConfig } from "./electron-builder.config"
 
 const fixture = path.join(import.meta.dirname, "script/fixtures/brand/brand.json")
@@ -25,7 +25,15 @@ function withEnv<T>(env: Record<string, string | undefined>, run: () => T): T {
 }
 
 const config = (channel: string, brand?: string): Configuration =>
-  withEnv({ OPENCODE_CHANNEL: channel, OPENCODE_DESKTOP_BRAND: brand, OPENCODE_TARGET: undefined }, getConfig)
+  withEnv(
+    {
+      OPENCODE_CHANNEL: channel,
+      OPENCODE_DESKTOP_BRAND: brand,
+      OPENCODE_TARGET: undefined,
+      OPENCODE_VERSION: undefined,
+    },
+    getConfig,
+  )
 
 test("without OPENCODE_DESKTOP_BRAND the app keeps OpenCode's identity", () => {
   expect(withEnv({ OPENCODE_DESKTOP_BRAND: undefined }, () => loadBrand())).toBe(OPENCODE)
@@ -52,8 +60,11 @@ test("a brand file sets the identity and resolves its icons next to it", () => {
     expect(built.productName).toBe(brand.name[channel])
     expect(built.extraMetadata).toEqual({
       desktopName: `${brand.appId[channel]}.desktop`,
+      // The channel's package name, which names the deb package and the updater's cache folder.
+      name: brand.packageName[channel],
       author: { name: "Example <Org>" },
       description: "An example & test brand",
+      homepage: "https://example.org",
     })
     expect(built.linux?.desktop?.entry?.StartupWMClass).toBe(brand.appId[channel])
     expect(built.rpm?.packageName).toBe(brand.packageName[channel])
@@ -87,9 +98,12 @@ test("a brand may name its own update feed", async () => {
 })
 
 test.each([
-  ["scheme", { scheme: "opencode" }, /OpenCode's scheme or app ids/],
+  ["scheme", { scheme: "opencode" }, /OpenCode's scheme, app ids or package names/],
   ["scheme", { scheme: "Not A Scheme://" }, /not a valid brand file/],
-  ["app id", { appId: { dev: "x.dev", beta: "x.beta", prod: "ai.opencode.desktop" } }, /OpenCode's scheme or app ids/],
+  ["app id", { appId: { dev: "x.dev", beta: "x.beta", prod: "ai.opencode.desktop" } }, /OpenCode's scheme, app ids/],
+  // Another channel's id is still OpenCode's: a dev build would share OpenCode's prod settings.
+  ["app id", { appId: { dev: "ai.opencode.desktop", beta: "x.beta", prod: "x" } }, /OpenCode's scheme, app ids/],
+  ["package name", { packageName: { dev: "x-dev", beta: "x-beta", prod: "opencode" } }, /package names/],
   ["name", { name: { dev: "A", beta: "", prod: "C" } }, /not a valid brand file/],
   ["cli", { cli: "maybe" }, /not a valid brand file/],
 ])("rejects a brand with a bad %s", async (_, patch, error) => {
@@ -102,4 +116,16 @@ test.each([
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test("a relative brand path is pinned to where the build was started, before any chdir", () => {
+  const relative = path.relative(process.cwd(), fixture)
+  withEnv({ OPENCODE_DESKTOP_BRAND: relative }, () => {
+    pinBrandPath()
+    expect(process.env.OPENCODE_DESKTOP_BRAND).toBe(fixture)
+  })
+  withEnv({ OPENCODE_DESKTOP_BRAND: undefined }, () => {
+    pinBrandPath()
+    expect(process.env.OPENCODE_DESKTOP_BRAND).toBeUndefined()
+  })
 })

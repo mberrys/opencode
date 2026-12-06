@@ -65,6 +65,7 @@ function linuxExecutableName(appId: string): string {
 
 interface PackageMetadata {
   desktopName: string
+  name?: string
   version?: string
   author?: { name: string }
   description?: string
@@ -73,21 +74,24 @@ interface PackageMetadata {
 
 // A brand replaces package.json's OpenCode author, homepage and description, which become the Linux packages'
 // maintainer, vendor, homepage and description. Release builds take their version from OPENCODE_VERSION.
-function packageMetadata(brand: Brand, desktopName: string): PackageMetadata {
+function packageMetadata(brand: Brand, channel: "dev" | "beta" | "prod", desktopName: string): PackageMetadata {
   const metadata: PackageMetadata = { desktopName }
 
   if (process.env.OPENCODE_VERSION) metadata.version = process.env.OPENCODE_VERSION
 
   if (isOpenCode(brand)) return metadata
+  // The channel's package name: the deb package's name, as rpm's, and the updater's cache folder (<name>-updater), so a
+  // brand's downloads never land in OpenCode's.
+  metadata.name = brand.packageName[channel]
   metadata.author = { name: brand.metainfo.developer.name }
   metadata.description = brand.metainfo.summary
-
-  if (brand.metainfo.homepage) metadata.homepage = brand.metainfo.homepage
+  // A brand must name its own homepage (brand.ts), so package.json's opencode.ai never reaches its packages.
+  metadata.homepage = brand.metainfo.homepage
 
   return metadata
 }
 
-const getBase = (brand: Brand, appId: string): Configuration => {
+const getBase = (brand: Brand, channel: "dev" | "beta" | "prod", appId: string): Configuration => {
   const target = getCurrentCli()
   const binding = previewBinding(target.os, target.cpu)
   const desktopName = `${appId}.desktop`
@@ -104,7 +108,7 @@ const getBase = (brand: Brand, appId: string): Configuration => {
     // https://developer.gnome.org/documentation/guidelines/maintainer/integrating.html
     // https://www.electron.build/docs/linux/
     // Release builds take their version from OPENCODE_VERSION instead of rewriting package.json.
-    extraMetadata: packageMetadata(brand, desktopName),
+    extraMetadata: packageMetadata(brand, channel, desktopName),
     files: [
       "out/**/*",
       "resources/**/*",
@@ -264,7 +268,7 @@ export function getConfig() {
   const brand = loadBrand()
   const channel = resolveChannel()
   const appId = brand.appId[channel]
-  const base = getBase(brand, appId)
+  const base = getBase(brand, channel, appId)
   const packageName = brand.packageName[channel]
   const publish = publishFor(brand, channel)
 
