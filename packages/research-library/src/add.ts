@@ -280,7 +280,8 @@ async function commitHeld(store: Store.Store, input: Input, options: Options, st
 
 async function commit(store: Store.Store, input: Input, options: Options, started: string, draft: Draft) {
   const copyBytes = draft.copy?.bytes
-  const existing = copyBytes === undefined ? undefined : store.copiesOf(Canonical.blobDigest(copyBytes)).at(0)
+  const existing =
+    copyBytes === undefined ? undefined : store.copiesOf(Canonical.blobDigest(copyBytes, store.algorithm)).at(0)
   if (existing !== undefined) {
     const graph = store.graph()
     // A copy stored before its format could be read (a PDF before PDFs were) gets its text now; nothing else changes.
@@ -379,30 +380,33 @@ function again(
   const changed = sorted(identifiers) !== sorted(head.body.identifiers)
   const source = !changed
     ? head
-    : (ResearchRecord.create({
-        projectId: store.projectId,
-        kind: "source",
-        schema: "source@1",
-        objectId: head.objectId,
-        parent: ResearchRecord.refOf(head),
-        author: { voice: "program", id: options.program },
-        context: options.context,
-        body: {
-          type: cited?.type ?? head.body.type,
-          identifiers,
-          fields:
-            cited === undefined
-              ? head.body.fields
-              : {
-                  ...head.body.fields,
-                  ...originate(cited.fields, {
-                    by: "service",
-                    service: cited.name,
-                    response: store.admit(cited.response).digest,
-                  }),
-                },
+    : (ResearchRecord.create(
+        {
+          projectId: store.projectId,
+          kind: "source",
+          schema: "source@1",
+          objectId: head.objectId,
+          parent: ResearchRecord.refOf(head),
+          author: { voice: "program", id: options.program },
+          context: options.context,
+          body: {
+            type: cited?.type ?? head.body.type,
+            identifiers,
+            fields:
+              cited === undefined
+                ? head.body.fields
+                : {
+                    ...head.body.fields,
+                    ...originate(cited.fields, {
+                      by: "service",
+                      service: cited.name,
+                      response: store.admit(cited.response).digest,
+                    }),
+                  },
+          },
         },
-      }) as ResearchRecord.Revision<"source">)
+        store.algorithm,
+      ) as ResearchRecord.Revision<"source">)
   const verdict = written(store, options, checked, [source, copy, representation], kept)
   return {
     source: ResearchRecord.refOf(source),
@@ -1178,20 +1182,23 @@ function title(store: Store.Store, options: Options, source: ResearchRecord.Revi
       }
     : { ...body, reason: "the agent gave the title when adding the work" }
   const objectId = decision
-    ? ResearchRecord.decisionObjectId(content as ResearchRecord.Body<"decision">)
+    ? ResearchRecord.decisionObjectId(content as ResearchRecord.Body<"decision">, store.algorithm)
     : Receipt.objectId("judgment")
   // A decision's object id is derived from its subject, so a second title for the same source revises the first.
   const previous = decision ? store.latest(objectId) : undefined
-  return ResearchRecord.create({
-    projectId: store.projectId,
-    kind: decision ? "decision" : "judgment",
-    schema: decision ? "decision@1" : "judgment@1",
-    objectId,
-    parent: previous === undefined ? "none" : ResearchRecord.refOf(previous),
-    author: initiator,
-    context: options.context,
-    body: content,
-  })
+  return ResearchRecord.create(
+    {
+      projectId: store.projectId,
+      kind: decision ? "decision" : "judgment",
+      schema: decision ? "decision@1" : "judgment@1",
+      objectId,
+      parent: previous === undefined ? "none" : ResearchRecord.refOf(previous),
+      author: initiator,
+      context: options.context,
+      body: content,
+    },
+    store.algorithm,
+  )
 }
 
 function tool(input: Input, output: unknown): Receipt.Tool {

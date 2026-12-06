@@ -101,10 +101,10 @@ afterEach(() => {
   made.splice(0).forEach((directory) => fs.rmSync(directory, { recursive: true, force: true }))
 })
 
-function library() {
+function library(algorithm?: Canonical.Algorithm) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "research-library-"))
   made.push(directory)
-  const store = Store.open(directory, { projectId: "project-1" })
+  const store = Store.open(directory, { projectId: "project-1", ...(algorithm === undefined ? {} : { algorithm }) })
   opened.push(store)
   return { directory, store }
 }
@@ -363,6 +363,45 @@ describe("a proposed title", () => {
     const graph = lib.store.graph()
     const decision = graph.heads(graph.lastSeq).find((entry) => entry.revision.kind === "decision")!.revision
     expect(decision.body).toMatchObject({ type: "metadata", attestation: { level: "tty" } })
+  })
+})
+
+describe("a SHA3-256 project (#110)", () => {
+  test("adds files, PDFs, DOIs and a researcher's title with SHA3-256 throughout, and verifies", async () => {
+    const lib = library("sha3-256")
+    const researcher = agent({
+      context: {
+        run: "none",
+        session: "none",
+        message: "none",
+        call: "none",
+        initiator: { voice: "researcher", id: "me" },
+      },
+      attestation: { level: "tty", surface: "opencode research add" },
+    })
+    const added = await Add.add(lib.store, { file: file(lib.directory, "paper.md", PAPER), title: "Notes" }, researcher)
+    expect(added.status).toBe("added")
+    await Add.add(lib.store, { file: file(lib.directory, "paper.pdf", PDF_PAPER) }, agent())
+    await Add.add(lib.store, { doi: "10.1093/sf/soaa001" }, agent())
+    // The same bytes again resolve to the source that holds them, found by their SHA3-256 digest.
+    const again = await Add.add(lib.store, { file: file(lib.directory, "copy.md", PAPER) }, agent())
+    expect(again.source).toEqual(added.source)
+    const graph = lib.store.graph()
+    expect(Graph.algorithmOf(graph)).toBe("sha3-256")
+    const digests = graph.entries.flatMap((entry) => [
+      entry.revision.revisionId,
+      ...ResearchRecord.digests(entry.revision),
+    ])
+    expect(digests.length).toBeGreaterThan(graph.entries.length)
+    expect(digests.every((digest) => Canonical.algorithmOf(digest) === "sha3-256")).toBe(true)
+    // Skill pins in receipts are SHA3-256 too.
+    const pins = graph.entries.flatMap((entry) => (entry.revision.kind === "receipt" ? entry.revision.body.skills : []))
+    expect(pins.every((pin) => pin.digest.startsWith("sha3-256:"))).toBe(true)
+    const outline = Find.outline(lib.store, added.source)
+    expect(Find.read(lib.store, { address: `${outline.short}:1/p1/s2` }).sentences[0].text).toBe(
+      "The rest comes from changes in the returns to education.",
+    )
+    expect(lib.store.verify()).toMatchObject({ ok: true, problems: [] })
   })
 })
 

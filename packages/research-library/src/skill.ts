@@ -30,18 +30,18 @@ export interface Prepared {
 }
 
 /** A skill's pin, its files as bytes and its file map as bytes. Paths are sorted, so one skill has one pin. */
-export function prepare(source: Source): Prepared {
+export function prepare(source: Source, algorithm: Canonical.Algorithm = Canonical.DEFAULT_ALGORITHM): Prepared {
   const files = Object.keys(source.files)
     .toSorted()
     .map((path) => {
       const bytes = new TextEncoder().encode(source.files[path])
-      return { path, bytes, digest: Canonical.blobDigest(bytes) }
+      return { path, bytes, digest: Canonical.blobDigest(bytes, algorithm) }
     })
   const map = Object.fromEntries(files.map((file) => [file.path, file.digest]))
   return {
     pin: {
       name: source.name,
-      digest: ResearchRecord.skillDigest(Object.fromEntries(files.map((file) => [file.path, file.bytes]))),
+      digest: ResearchRecord.skillDigest(Object.fromEntries(files.map((file) => [file.path, file.bytes])), algorithm),
     },
     files,
     map: new TextEncoder().encode(Canonical.json(map)),

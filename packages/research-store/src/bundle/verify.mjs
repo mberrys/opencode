@@ -13,6 +13,9 @@ export const BUNDLE = "research-bundle@2"
 // `@1` holds every file in blobs/; `@2` packs the small ones into packed.bin, indexed by packed.json.
 export const BUNDLES = ["research-bundle@1", BUNDLE]
 export const CHAIN = "research-commit@1"
+// The hash algorithms a record may use. A bundle's manifest names its project's; one without the field is SHA-256.
+export const ALGORITHMS = ["sha256", "sha3-256"]
+const DIGEST = /^(sha256|sha3-256):[0-9a-f]{64}$/
 export const PREIMAGE_FIELDS = ["projectId", "kind", "schema", "objectId", "parent", "author", "context", "body"]
 
 // Which voices may write each kind. Kept apart from the TypeScript table on purpose, so the two can disagree visibly.
@@ -60,16 +63,24 @@ export function canonical(value) {
   throw new VerifyError("unsupported-value", `canonical JSON cannot hold ${typeof value}`)
 }
 
-export function digest(value) {
-  return `sha256:${createHash("sha256").update(canonical(value), "utf8").digest("hex")}`
+/** The algorithm a digest names, or `undefined` when it is not a digest. */
+export function algorithmOf(value) {
+  return typeof value === "string" && DIGEST.test(value) ? value.slice(0, value.indexOf(":")) : undefined
 }
 
-export function blobDigest(bytes) {
-  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`
+export function digest(value, algorithm = "sha256") {
+  return `${algorithm}:${createHash(algorithm).update(canonical(value), "utf8").digest("hex")}`
 }
 
-/** Checks a revision's envelope and returns the digest of its preimage: exactly the eight fields. */
-export function revisionId(revision) {
+export function blobDigest(bytes, algorithm = "sha256") {
+  return `${algorithm}:${createHash(algorithm).update(bytes).digest("hex")}`
+}
+
+/**
+ * Checks a revision's envelope and returns the digest of its preimage: exactly the eight fields, hashed with the
+ * algorithm its revisionId names, or with `algorithm` when it has none.
+ */
+export function revisionId(revision, algorithm = "sha256") {
   const fields = revision !== null && typeof revision === "object" ? Object.keys(revision) : []
   const preimage = fields.filter((field) => field !== "revisionId")
   if (preimage.length !== PREIMAGE_FIELDS.length || !PREIMAGE_FIELDS.every((field) => preimage.includes(field)))
@@ -80,7 +91,10 @@ export function revisionId(revision) {
     throw new VerifyError("unsupported-schema", `unsupported schema ${JSON.stringify(revision.schema)}`)
   if (!writers.includes(revision.author?.voice))
     throw new VerifyError("invalid-author", `${revision.kind} is written by ${writers.join(" or ")}`)
-  const id = digest(Object.fromEntries(PREIMAGE_FIELDS.map((field) => [field, revision[field]])))
+  const named = "revisionId" in revision ? algorithmOf(revision.revisionId) : algorithm
+  if (named === undefined)
+    throw new VerifyError("digest-mismatch", "revisionId is not the digest of the revision's preimage")
+  const id = digest(Object.fromEntries(PREIMAGE_FIELDS.map((field) => [field, revision[field]])), named)
   if ("revisionId" in revision && revision.revisionId !== id)
     throw new VerifyError("digest-mismatch", "revisionId is not the digest of the revision's preimage")
   return id
@@ -98,7 +112,8 @@ export function verifyFragment(representationDigest, selector, bytes) {
     typeof selector.quote === "string"
   if (!shaped) throw new VerifyError("selector-mismatch", "a selector is utf8-bytes@1 with integer offsets and a quote")
   if (/\p{Cs}/u.test(selector.quote)) throw new VerifyError("selector-mismatch", "the quote is not well-formed text")
-  if (blobDigest(bytes) !== representationDigest)
+  const algorithm = algorithmOf(representationDigest)
+  if (algorithm === undefined || blobDigest(bytes, algorithm) !== representationDigest)
     throw new VerifyError("digest-mismatch", "the representation's bytes do not match its digest")
   const boundary = (offset) => offset === bytes.length || (bytes[offset] & 0xc0) !== 0x80
   const start = selector.start
@@ -154,15 +169,20 @@ export function verifyBundle(directory) {
   const problems = []
   const report = (problem) => problems.push(problem)
   const manifest = readJson(path.join(directory, "manifest.json"))
-  if (!BUNDLES.includes(manifest?.format) || typeof manifest.projectId !== "string") {
+  const algorithm = manifest?.algorithm ?? "sha256"
+  if (
+    !BUNDLES.includes(manifest?.format) ||
+    typeof manifest.projectId !== "string" ||
+    !ALGORITHMS.includes(algorithm)
+  ) {
     report({ reason: "manifest-invalid", message: `manifest.json is not a ${BUNDLE} manifest` })
     return { ok: false, headSeq: 0, headDigest: undefined, problems }
   }
   const commits = readLog(path.join(directory, "log.jsonl"), report)
-  const genesis = digest({ chain: CHAIN, projectId: manifest.projectId })
+  const genesis = digest({ chain: CHAIN, projectId: manifest.projectId }, algorithm)
   const head = commits.reduce(
     (previous, commit) => {
-      checkCommit(commit, previous, report)
+      checkCommit(commit, previous, algorithm, report)
       return { seq: commit.seq, digest: commit.digest }
     },
     { seq: 0, digest: genesis },
@@ -171,6 +191,8 @@ export function verifyBundle(directory) {
     commit.revisions.flatMap((revision) => {
       try {
         revisionId(revision)
+        if (algorithmOf(revision.revisionId) !== algorithm)
+          throw new VerifyError("algorithm-mismatch", `the project hashes with ${algorithm}`)
         if (revision.projectId !== manifest.projectId)
           throw new VerifyError("cross-project-ref", "the revision belongs to another project")
         return [{ seq: commit.seq, revision }]
@@ -185,42 +207,47 @@ export function verifyBundle(directory) {
       }
     }),
   )
-  const files = checkBlobs(directory, revisions, report)
+  const files = checkBlobs(directory, revisions, algorithm, report)
   revisions.forEach((entry) => checkContent(entry, files, report))
   if (manifest.headSeq !== head.seq || manifest.headDigest !== head.digest)
     report({ reason: "head-mismatch", seq: head.seq, message: "the log does not end at the manifest's head" })
   return { ok: problems.length === 0, headSeq: head.seq, headDigest: head.digest, problems }
 }
 
-function checkCommit(commit, previous, report) {
+function checkCommit(commit, previous, algorithm, report) {
   const at = { seq: commit.seq }
   if (commit.seq !== previous.seq + 1) report({ reason: "seq-gap", ...at })
   if (commit.prev !== previous.digest) report({ reason: "prev-mismatch", ...at })
   const ids = commit.revisions.map((revision) => revision?.revisionId)
-  if (safeDigest(ids) !== commit.request) report({ reason: "request-mismatch", ...at })
+  if (safeDigest(ids, algorithm) !== commit.request) report({ reason: "request-mismatch", ...at })
   const link = { chain: CHAIN, seq: commit.seq, prev: commit.prev, key: commit.key, request: commit.request }
-  if (safeDigest(link) !== commit.digest) report({ reason: "digest-mismatch", ...at })
+  if (safeDigest(link, algorithm) !== commit.digest) report({ reason: "digest-mismatch", ...at })
 }
 
 /**
  * Hashes each needed file once and keeps the quoted texts. A file is read from packed.bin when packed.json lists it,
  * else from blobs/; a packed file and a loose one that are missing or damaged are reported alike.
  */
-function checkBlobs(directory, revisions, report) {
+function checkBlobs(directory, revisions, algorithm, report) {
   const files = new Map()
   const packed = packedOf(directory)
   revisions.forEach((entry) =>
     blobsOf(entry.revision).forEach((wanted) => {
       if (files.has(wanted)) return
-      const hex = String(wanted).slice("sha256:".length)
+      // Files are named by hex alone: one project, one algorithm. A digest of another algorithm cannot be one of them.
+      if (algorithmOf(wanted) !== algorithm) {
+        files.set(wanted, undefined)
+        return report({ reason: "blob-missing", seq: entry.seq, digest: wanted })
+      }
+      const hex = String(wanted).slice(String(wanted).indexOf(":") + 1)
       const file = path.join(directory, "blobs", hex)
       const bytes =
         packed(hex) ??
         (fs.existsSync(file) && fs.statSync(file).isFile() ? new Uint8Array(fs.readFileSync(file)) : undefined)
-      files.set(wanted, bytes !== undefined && blobDigest(bytes) === wanted ? bytes : undefined)
+      const intact = bytes !== undefined && blobDigest(bytes, algorithm) === wanted
+      files.set(wanted, intact ? bytes : undefined)
       if (bytes === undefined) report({ reason: "blob-missing", seq: entry.seq, digest: wanted })
-      if (bytes !== undefined && blobDigest(bytes) !== wanted)
-        report({ reason: "blob-corrupt", seq: entry.seq, digest: wanted })
+      if (bytes !== undefined && !intact) report({ reason: "blob-corrupt", seq: entry.seq, digest: wanted })
     }),
   )
   return files
@@ -291,9 +318,9 @@ function parseJson(text) {
   }
 }
 
-function safeDigest(value) {
+function safeDigest(value, algorithm) {
   try {
-    return digest(value)
+    return digest(value, algorithm)
   } catch {
     return undefined
   }

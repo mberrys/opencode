@@ -70,18 +70,21 @@ export async function rule(
     ruling: input.ruling,
   }
   // A decision's object id is derived from the claim, so a later ruling on the same claim revises the earlier one.
-  const objectId = ResearchRecord.decisionObjectId(body)
+  const objectId = ResearchRecord.decisionObjectId(body, store.algorithm)
   const previous = store.latest(objectId)
-  const decision = ResearchRecord.create({
-    projectId: store.projectId,
-    kind: "decision",
-    schema: "decision@1",
-    objectId,
-    parent: previous === undefined ? "none" : ResearchRecord.refOf(previous),
-    author: { voice: "researcher", id: input.researcher },
-    context: "none",
-    body,
-  })
+  const decision = ResearchRecord.create(
+    {
+      projectId: store.projectId,
+      kind: "decision",
+      schema: "decision@1",
+      objectId,
+      parent: previous === undefined ? "none" : ResearchRecord.refOf(previous),
+      author: { voice: "researcher", id: input.researcher },
+      context: "none",
+      body,
+    },
+    store.algorithm,
+  )
   const written = Receipt.command(
     store,
     actor(input.researcher),
@@ -145,18 +148,21 @@ export async function accept(
     rests: finding.restsDigest,
     verdict: read.artifact,
   }
-  const objectId = ResearchRecord.decisionObjectId(body)
+  const objectId = ResearchRecord.decisionObjectId(body, store.algorithm)
   const previous = store.latest(objectId)
-  const decision = ResearchRecord.create({
-    projectId: store.projectId,
-    kind: "decision",
-    schema: "decision@1",
-    objectId,
-    parent: previous === undefined ? "none" : ResearchRecord.refOf(previous),
-    author: { voice: "researcher", id: input.researcher },
-    context: "none",
-    body,
-  })
+  const decision = ResearchRecord.create(
+    {
+      projectId: store.projectId,
+      kind: "decision",
+      schema: "decision@1",
+      objectId,
+      parent: previous === undefined ? "none" : ResearchRecord.refOf(previous),
+      author: { voice: "researcher", id: input.researcher },
+      context: "none",
+      body,
+    },
+    store.algorithm,
+  )
   const written = Receipt.command(
     store,
     actor(input.researcher),

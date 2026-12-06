@@ -45,6 +45,15 @@ export interface Graph {
   writers(ref: Ref.Exact): readonly Entry[]
 }
 
+/**
+ * The project's hash algorithm, as its first revision's id names it; the default for a graph with no revisions yet.
+ * The graph refuses revisions of any other algorithm, so this is every revision's.
+ */
+export function algorithmOf(graph: Graph): Canonical.Algorithm {
+  const first = graph.entries[0]?.revision.revisionId
+  return first !== undefined && Canonical.isDigest(first) ? Canonical.algorithmOf(first) : Canonical.DEFAULT_ALGORITHM
+}
+
 export function make(projectId: string, input: readonly Entry[]): Graph {
   Ref.parse({ projectId, objectId: "project", revisionId: "project" })
   return build(
@@ -166,6 +175,18 @@ function build(shared: Lineage, added: readonly Entry[]): Graph {
       const ref = Ref.parse(ResearchRecord.refOf(entry.revision), projectId)
       const key = Ref.key(ref)
       if (shared.byRef.has(key)) history("a revision is accepted only once")
+      // One project, one hash algorithm: the first revision's id fixes it for the rest.
+      const first = shared.entries[0]?.revision.revisionId
+      if (
+        first !== undefined &&
+        Canonical.isDigest(first) &&
+        Canonical.isDigest(entry.revision.revisionId) &&
+        Canonical.algorithmOf(entry.revision.revisionId) !== Canonical.algorithmOf(first)
+      )
+        throw new ContractError(
+          "algorithm-mismatch",
+          `the project hashes with ${Canonical.algorithmOf(first)}; ${entry.revision.revisionId} uses another algorithm`,
+        )
       const head = shared.byObject.get(ref.objectId)?.at(-1)
       if (head === undefined && entry.revision.parent !== "none") history("an object's first revision has no parent")
       if (head !== undefined) {

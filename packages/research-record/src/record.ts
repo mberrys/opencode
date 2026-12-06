@@ -10,8 +10,10 @@ export const CONTRACT = "research-record@1"
  * The contract's revision. A revision only adds variants to a closed union; every revision written under an earlier
  * one still parses, with the same id. Changing an existing variant or field needs a new schema, never a revision.
  * Revision 2 added the `integrity` and `disputed-part` judgments and the `integrity-acceptance` decision.
+ * Revision 3 let a digest name SHA3-256 as well as SHA-256 (`sha3-256:`). A project uses one algorithm throughout, and a
+ * revision whose digests name two is refused. Every revision 2 record is a SHA-256 record and keeps its ids.
  */
-export const REVISION = 2
+export const REVISION = 3
 
 const check = <T>(predicate: (value: T) => boolean, message: string) =>
   Schema.makeFilter<T>((value) => predicate(value) || message)
@@ -35,7 +37,9 @@ const Time = Schema.String.check(
     "an RFC 3339 UTC time",
   ),
 )
-const Digest = Schema.String.check(check(Canonical.isDigest, "sha256: followed by 64 lowercase hex digits"))
+const Digest = Schema.String.check(
+  check(Canonical.isDigest, "sha256: or sha3-256: followed by 64 lowercase hex digits"),
+)
 const None = Schema.Literal("none")
 const orNone = <S extends Schema.Top>(schema: S) => Schema.Union([schema, None])
 
@@ -377,9 +381,10 @@ export function parse(input: unknown): Revision {
     throw new ContractError("invalid-record", "a revision has a revisionId")
   const { revisionId, ...rest } = input
   const preimage = parsePreimage(rest)
-  if (revisionId !== Canonical.digest(preimage))
+  if (!Canonical.isDigest(revisionId) || !Canonical.digestMatches(preimage, revisionId))
     throw new ContractError("digest-mismatch", "revisionId is not the digest of the revision's preimage")
-  return { ...preimage, revisionId: revisionId as Canonical.Digest }
+  assertAlgorithm(preimage, Canonical.algorithmOf(revisionId))
+  return { ...preimage, revisionId }
 }
 
 const decodeSelector = Schema.decodeUnknownExit(Selector, { onExcessProperty: "error" })
@@ -396,10 +401,36 @@ export function parseSelector(input: unknown): Selector {
   return result.value
 }
 
-/** Builds a revision from a preimage, parsing it first. */
-export function create(input: unknown): Revision {
+/** Builds a revision from a preimage, parsing it first. Its id is hashed with `algorithm`, which is the project's. */
+export function create(input: unknown, algorithm: Canonical.Algorithm = Canonical.DEFAULT_ALGORITHM): Revision {
   const preimage = parsePreimage(input)
-  return { ...preimage, revisionId: Canonical.digest(preimage) }
+  assertAlgorithm(preimage, algorithm)
+  return { ...preimage, revisionId: Canonical.digest(preimage, algorithm) }
+}
+
+/**
+ * The digests a revision names besides its own id: the files it cites, the exact revisions it depends on, a decision's
+ * object id and an integrity acceptance's `rests`. In one project they all use the project's algorithm.
+ */
+export function digests(revision: Preimage): readonly Canonical.Digest[] {
+  const named = [
+    ...blobs(revision),
+    ...refs(revision).map((dependency) => dependency.ref.revisionId),
+    ...(revision.parent === "none" ? [] : [revision.parent.revisionId]),
+    ...(revision.kind === "decision" ? [revision.objectId] : []),
+    ...(revision.kind === "decision" && revision.body.type === "integrity-acceptance" ? [revision.body.rests] : []),
+  ]
+  return named.filter(Canonical.isDigest)
+}
+
+/** Refuses a revision that names a digest of another algorithm than `algorithm`. */
+export function assertAlgorithm(revision: Preimage, algorithm: Canonical.Algorithm) {
+  const other = digests(revision).find((digest) => Canonical.algorithmOf(digest) !== algorithm)
+  if (other !== undefined)
+    throw new ContractError(
+      "algorithm-mismatch",
+      `the revision is hashed with ${algorithm} but names ${other}; a project uses one hash algorithm`,
+    )
 }
 
 export function refOf(revision: Revision): Ref.Exact {
@@ -410,8 +441,11 @@ export function refOf(revision: Revision): Ref.Exact {
  * A decision's object id is derived from what it rules on, so the object's head is the latest ruling on that subject
  * and two rulings on one subject can never sit side by side as separate objects.
  */
-export function decisionObjectId(decision: Body<"decision">) {
-  return Canonical.digest({ type: decision.type, subject: subjectOf(decision) })
+export function decisionObjectId(
+  decision: Body<"decision">,
+  algorithm: Canonical.Algorithm = Canonical.DEFAULT_ALGORITHM,
+) {
+  return Canonical.digest({ type: decision.type, subject: subjectOf(decision) }, algorithm)
 }
 
 function subjectOf(decision: Body<"decision">) {
@@ -598,7 +632,11 @@ function validate(revision: Preimage) {
   if (revision.kind === "judgment" && revision.body.type === "lens-choice") sortedRefs(revision.body.subject, "subject")
   if (revision.kind === "judgment" && revision.body.type === "integrity") sortedRefs(revision.body.rests, "rests")
   if (revision.kind === "decision") {
-    if (revision.objectId !== decisionObjectId(revision.body))
+    // The object id names its own algorithm; `parse` checks that it is the revision's.
+    if (
+      !Canonical.isDigest(revision.objectId) ||
+      revision.objectId !== decisionObjectId(revision.body, Canonical.algorithmOf(revision.objectId))
+    )
       throw new ContractError("invalid-record", "a decision's object id is derived from its type and subject")
     if (revision.body.type === "adoption") sortedRefs(revision.body.evidence, "evidence")
     if (revision.body.type === "lens-setting") sortedRefs(revision.body.subject, "subject")
@@ -654,9 +692,13 @@ function kindOf(input: unknown) {
   return input.kind as Kind
 }
 
-/** The digest of a skill: the canonical digest of its `{ path: blobDigest }` file map. */
-export function skillDigest(files: Readonly<Record<string, Uint8Array>>) {
+/** The digest of a skill: the canonical digest of its `{ path: blobDigest }` file map, in the project's algorithm. */
+export function skillDigest(
+  files: Readonly<Record<string, Uint8Array>>,
+  algorithm: Canonical.Algorithm = Canonical.DEFAULT_ALGORITHM,
+) {
   return Canonical.digest(
-    Object.fromEntries(Object.entries(files).map(([path, bytes]) => [path, Canonical.blobDigest(bytes)])),
+    Object.fromEntries(Object.entries(files).map(([path, bytes]) => [path, Canonical.blobDigest(bytes, algorithm)])),
+    algorithm,
   )
 }

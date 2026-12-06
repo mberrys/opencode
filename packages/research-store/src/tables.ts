@@ -1,6 +1,7 @@
 export * as Tables from "./tables.js"
 
 import { Database } from "bun:sqlite"
+import { Canonical } from "@opencode/research-record"
 import fs from "node:fs"
 import { StoreError, codeOf } from "./error.js"
 
@@ -59,7 +60,7 @@ const SCHEMA = [
  * transaction, so processes opening it at once agree on one schema. Opening waits for locks in its own short steps, as
  * `immediate` does, not in SQLite's backoff; the connection gets its busy timeout once it is open.
  */
-export function openWriter(file: string, projectId: string, busyTimeoutMs: number) {
+export function openWriter(file: string, projectId: string, busyTimeoutMs: number, algorithm?: Canonical.Algorithm) {
   const deadline = Date.now() + busyTimeoutMs
   const db = new Database(file, { create: true, strict: true })
   const ready = () => {
@@ -79,7 +80,7 @@ export function openWriter(file: string, projectId: string, busyTimeoutMs: numbe
     // Processes opening a new record at once find it empty; one creates it, and the rest find its schema with a read
     // instead of queueing for the write lock behind its first commits.
     if (existing || retry(() => hasMeta(db), deadline)) {
-      retry(() => assertMatches(db, projectId), deadline)
+      retry(() => assertMatches(db, projectId, algorithm), deadline)
       const version = retry(() => Number(meta(db, "schema_version")), deadline)
       if (version !== SCHEMA_VERSION) retry(() => upgrade(db), deadline)
       return ready()
@@ -88,13 +89,15 @@ export function openWriter(file: string, projectId: string, busyTimeoutMs: numbe
       () =>
         db
           .transaction(() => {
-            if (hasMeta(db)) return assertMatches(db, projectId)
+            if (hasMeta(db)) return assertMatches(db, projectId, algorithm)
             SCHEMA.forEach((statement) => db.run(statement))
-            db.query("INSERT INTO meta(key, value) VALUES (?, ?), (?, ?)").run(
+            db.query("INSERT INTO meta(key, value) VALUES (?, ?), (?, ?), (?, ?)").run(
               "schema_version",
               String(SCHEMA_VERSION),
               "project_id",
               projectId,
+              "hash_algorithm",
+              algorithm ?? Canonical.DEFAULT_ALGORITHM,
             )
           })
           .immediate(),
@@ -120,11 +123,23 @@ export function openReader(file: string, busyTimeoutMs: number) {
     const projectId = meta(db, "project_id")
     if (projectId === undefined) throw new StoreError("store-mismatch", `${file} names no project`)
     assertSchema(db)
-    return { db, projectId }
+    return { db, projectId, algorithm: algorithmOf(db) }
   } catch (error) {
     db.close()
     throw notARecord(error, file)
   }
+}
+
+/**
+ * The record's hash algorithm, fixed when it was created. A record made before the choice existed names none and is
+ * SHA-256.
+ */
+export function algorithmOf(db: Database): Canonical.Algorithm {
+  const stored = meta(db, "hash_algorithm")
+  if (stored === undefined) return "sha256"
+  if (!Canonical.isAlgorithm(stored))
+    throw new StoreError("unsupported-schema", `the record hashes with ${stored}, which this build does not know`)
+  return stored
 }
 
 export function meta(db: Database, key: string) {
@@ -199,11 +214,15 @@ function hasMeta(db: Database) {
   return db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get() !== null
 }
 
-function assertMatches(db: Database, projectId: string) {
+function assertMatches(db: Database, projectId: string, algorithm: Canonical.Algorithm | undefined) {
   const stored = meta(db, "project_id")
   if (stored !== projectId)
     throw new StoreError("store-mismatch", `the record belongs to project ${stored ?? "none"}, not ${projectId}`)
   assertSchema(db)
+  const found = algorithmOf(db)
+  // An existing record keeps the algorithm it was created with; asking for another is refused, never converted.
+  if (algorithm !== undefined && algorithm !== found)
+    throw new StoreError("algorithm-mismatch", `the record hashes with ${found}, not ${algorithm}`)
 }
 
 function assertSchema(db: Database) {

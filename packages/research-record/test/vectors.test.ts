@@ -209,3 +209,95 @@ describe("a disputed part (revision 2)", () => {
     expect(refused(swap("Two of the five sources", refOf("evidence computed")))).toBe("invalid-record")
   })
 })
+
+const sha3: typeof file = await Bun.file(new URL("./vectors/revisions-sha3-256.json", import.meta.url)).json()
+
+describe("a SHA3-256 project (revision 3)", () => {
+  const sha3Entries = sha3.revisions.map((entry) => ({
+    seq: entry.seq,
+    revision: ResearchRecord.parse(entry.revision),
+  }))
+  const sha3Named = (name: string) => sha3.revisions.find((entry) => entry.name === name)!.revision
+
+  test.each(sha3.revisions)("$name", (entry) => {
+    expect(entry.revision.revisionId.startsWith("sha3-256:")).toBe(true)
+    expect(ResearchRecord.parse(entry.revision).revisionId).toBe(entry.revision.revisionId)
+  })
+
+  test("names no SHA-256 digest anywhere", () => {
+    expect(JSON.stringify(sha3)).not.toContain('"sha256:')
+  })
+
+  test("is the same project as the SHA-256 vectors, with the same rules and derivations", () => {
+    const sha3Graph = Graph.make(sha3.projectId, sha3Entries)
+    expect(sha3Graph.entries).toHaveLength(graph.entries.length)
+    const snapshot = sha3Graph.get(ResearchRecord.refOf(sha3Named("snapshot")), "snapshot")
+    const membership = Basis.claim(sha3Graph, { selected: snapshot.body.selected, asOfSeq: snapshot.body.asOfSeq })
+    expect(membership.basis).toEqual(snapshot.body.members.basis)
+    const claim = ResearchRecord.refOf(sha3Named("claim"))
+    expect(Tier.derive({ graph: sha3Graph, claim, asOfSeq: sha3Graph.lastSeq, facts: all })).toEqual({
+      tier: "adopted",
+      flags: ["agent-metadata"],
+    })
+  })
+
+  test.each(sha3.refusals)("refuse $name", (vector) => {
+    expect(refusal(() => ResearchRecord.parse(vector.revision))).toBe(vector.code)
+  })
+
+  test.each(sha3.fragments)("fragment: $name", (vector) => {
+    const bytes = encoder.encode(vector.text)
+    expect(
+      refusal(() =>
+        Fragment.verify({ representationDigest: vector.representationDigest, selector: vector.selector, bytes }),
+      ),
+    ).toBe(vector.result)
+  })
+
+  test.each(sha3.skills)("skill: $name", (vector) => {
+    const files = Object.fromEntries(Object.entries(vector.files).map(([path, text]) => [path, encoder.encode(text)]))
+    expect(ResearchRecord.skillDigest(files, "sha3-256")).toBe(vector.digest as Canonical.Digest)
+  })
+
+  test("refuses a revision that names a digest of the other algorithm", () => {
+    const { revisionId: _id, ...preimage } = sha3Named("evidence") as ResearchRecord.Revision<"evidence">
+    const mixed = { ...preimage, body: { ...preimage.body, claim: refOf("claim") } }
+    expect(refusal(() => ResearchRecord.create(mixed, "sha3-256"))).toBe("algorithm-mismatch")
+    expect(refusal(() => ResearchRecord.parse({ ...mixed, revisionId: Canonical.digest(mixed, "sha3-256") }))).toBe(
+      "algorithm-mismatch",
+    )
+  })
+
+  test("refuses a graph that mixes the two algorithms", () => {
+    const { revisionId: _id, ...preimage } = sha3Named("protocol")
+    const other = ResearchRecord.create({ ...preimage, objectId: "protocol-sha256" })
+    const mixed = [...sha3Entries, { seq: Graph.make(sha3.projectId, sha3Entries).lastSeq + 1, revision: other }]
+    expect(refusal(() => Graph.make(sha3.projectId, mixed))).toBe("algorithm-mismatch")
+  })
+
+  test("checks a decision's object id in the algorithm it names", () => {
+    const decision = sha3Named("decision adoption") as ResearchRecord.Revision<"decision">
+    expect(decision.objectId).toBe(ResearchRecord.decisionObjectId(decision.body, "sha3-256"))
+    const { revisionId: _id, ...preimage } = decision
+    const relabeled = { ...preimage, objectId: ResearchRecord.decisionObjectId(decision.body, "sha256") }
+    expect(refusal(() => ResearchRecord.create(relabeled, "sha3-256"))).toBe("algorithm-mismatch")
+  })
+})
+
+describe("digests", () => {
+  test("name their algorithm", () => {
+    expect(Canonical.algorithmOf(Canonical.digest("x"))).toBe("sha256")
+    expect(Canonical.algorithmOf(Canonical.digest("x", "sha3-256"))).toBe("sha3-256")
+    expect(Canonical.hexOf(Canonical.digest("x", "sha3-256"))).toHaveLength(64)
+    expect(Canonical.isDigest(`sha3-256:${"0".repeat(64)}`)).toBe(true)
+    expect(Canonical.isDigest(`sha512:${"0".repeat(64)}`)).toBe(false)
+    expect(Canonical.isDigest(`sha3-256:${"0".repeat(63)}`)).toBe(false)
+  })
+
+  test("match the published SHA3-256 test vector", () => {
+    // FIPS 202: SHA3-256 of the empty string.
+    expect(Canonical.blobDigest(new Uint8Array(), "sha3-256")).toBe(
+      "sha3-256:a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a",
+    )
+  })
+})

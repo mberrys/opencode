@@ -265,7 +265,7 @@ export function revisions(
       return notes.push(`${name} answered for ${doi}, not ${asked.doi}, so its answer was not used`)
     if (service === "openalex" && openalex(text)?.retracted === undefined)
       return notes.push(`OpenAlex's answer about ${asked.doi} says nothing of retraction, so it was not used`)
-    if (stored[service]?.artifact.body.output.digest === Canonical.blobDigest(answer.bytes)) return
+    if (stored[service]?.artifact.body.output.digest === Canonical.blobDigest(answer.bytes, store.algorithm)) return
     written.push(
       Receipt.program(store, actor, "artifact", {
         inputs: [ResearchRecord.refOf(source)],
@@ -376,7 +376,7 @@ function keyOf(notices: readonly Pick<Notice, "kind" | "notice" | "date">[], ret
       ...(retracted === true ? ["openalex-retracted"] : []),
     ]),
   ].toSorted()
-  return Canonical.digest(items).slice("sha256:".length, "sha256:".length + 12)
+  return Canonical.hexOf(Canonical.digest(items)).slice(0, 12)
 }
 
 /** What the standing says, in a line: the status and the notices behind it, with who recorded each. */
