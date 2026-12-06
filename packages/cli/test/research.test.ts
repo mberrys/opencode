@@ -73,6 +73,8 @@ describe("opencode research", () => {
     const refused = await cli(root, ["research", "verify", "--directory", missing])
     expect(refused.exitCode).toBe(1)
     expect(refused.stderr + refused.stdout).toContain("no research record")
+    // One line for the user, not a stack trace.
+    expect(refused.stderr).not.toMatch(/^\s+at /m)
     expect(fs.existsSync(path.join(missing, ".research"))).toBe(false)
     // Three CLI boots, each about 8s of start-up on Windows, so this needs more than the package's 30s.
   }, 90_000)

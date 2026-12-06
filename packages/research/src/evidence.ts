@@ -6,6 +6,7 @@ import { Replay, type Store } from "@opencode/research-store"
 import { Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
 import { AnswerRender } from "./answer-render.js"
+import { cutIn, facts } from "./facts.js"
 import { Integrity } from "./integrity.js"
 import { sources } from "./skills.js"
 
@@ -336,7 +337,12 @@ export function gap(
 /**
  * One setting sets every budget, and it is written into the protocol so two runs can be compared. The deep setting is
  * the run the layer gates were sized for (board #21, #27): 8 sub-questions with 12 sources each, read in full text, in
- * up to 3 loop passes, inside 60 minutes, 500 model calls and 25 million input tokens.
+ * up to 3 loop passes, inside 60 minutes, 500 model calls and 60 million input tokens (Michael, 2026-12-06: every input
+ * token counts, cache reads included, and the 25M first set left a deep run 4 of its 8 sub-questions).
+ *
+ * `reserve` is the share of each limit kept for the wrap-up: once a run has used the rest of any limit, it stops
+ * researching (no searching, no readers, no critics; running readers and critics are stopped) and the lead and writer
+ * compose the answer from what the run holds. At the limit itself, every model call of the run is stopped.
  */
 export function budgets(effort: Effort) {
   if (effort === "fast")
@@ -348,6 +354,7 @@ export function budgets(effort: Effort) {
       minutes: 10,
       modelCalls: 60,
       inputTokens: 2_000_000,
+      reserve: RESERVE,
     }
   if (effort === "deep")
     return {
@@ -357,7 +364,8 @@ export function budgets(effort: Effort) {
       gapRounds: 3,
       minutes: 60,
       modelCalls: 500,
-      inputTokens: 25_000_000,
+      inputTokens: 60_000_000,
+      reserve: RESERVE,
     }
   return {
     subquestions: 4,
@@ -367,8 +375,12 @@ export function budgets(effort: Effort) {
     minutes: 30,
     modelCalls: 200,
     inputTokens: 10_000_000,
+    reserve: RESERVE,
   }
 }
+
+/** The share of each limit a run keeps for its wrap-up: the lead's last calls and one writer composing the answer. */
+export const RESERVE = 0.1
 
 /** Starts a run: the protocol is written under a new run id, which every later call in the run carries. */
 export function protocol(
@@ -631,12 +643,17 @@ function spent(
   )
   const minutes = opened === undefined ? 0 : Math.floor((now.getTime() - Math.min(...first)) / 60_000)
   const limit = { minutes: number("minutes"), modelCalls: number("modelCalls"), inputTokens: number("inputTokens") }
+  // A protocol written before the reserve existed keeps none: its run stopped researching at the limit, as it did then.
+  const reserve = Math.min(Math.max(number("reserve") ?? 0, 0), 0.5)
+  const wrapUp = (value: number | undefined) => (value === undefined ? undefined : Math.floor(value * (1 - reserve)))
+  const at = (value: number | undefined) => (value === undefined ? {} : { wrapUp: wrapUp(value)! })
   const tokens =
     usage === undefined
       ? undefined
       : {
           used: inputOf(usage),
           ...(limit.inputTokens === undefined ? {} : { limit: limit.inputTokens }),
+          ...at(limit.inputTokens),
           fresh: usage.input,
           cacheRead: usage.cacheRead,
           cacheWrite: usage.cacheWrite,
@@ -645,15 +662,22 @@ function spent(
           unread: usage.unread,
         }
   return {
-    minutes: { used: minutes, ...(limit.minutes === undefined ? {} : { limit: limit.minutes }) },
+    minutes: { used: minutes, ...(limit.minutes === undefined ? {} : { limit: limit.minutes }), ...at(limit.minutes) },
     modelCalls: {
       used: models.length,
       ...(limit.modelCalls === undefined ? {} : { limit: limit.modelCalls }),
+      ...at(limit.modelCalls),
       missing: holes(models),
     },
     ...(tokens === undefined ? {} : { inputTokens: tokens }),
+    // Past the wrap-up point of any limit: the run stops researching and discloses what is left.
     over:
-      (limit.minutes !== undefined && minutes >= limit.minutes) ||
+      (limit.minutes !== undefined && minutes >= wrapUp(limit.minutes)!) ||
+      (limit.modelCalls !== undefined && models.length >= wrapUp(limit.modelCalls)!) ||
+      (limit.inputTokens !== undefined && tokens !== undefined && tokens.used >= wrapUp(limit.inputTokens)!),
+    // At the limit of model calls or input tokens: no model call of the run may be made, the wrap-up's included.
+    // Minutes are not a stop: they keep counting after a run, and a lead's later chat must not be cut off by them.
+    exhausted:
       (limit.modelCalls !== undefined && models.length >= limit.modelCalls) ||
       (tokens?.limit !== undefined && tokens.used >= tokens.limit),
   }
@@ -788,20 +812,7 @@ export function replay(store: Store.Reader, run: string | undefined) {
   })
 }
 
-/**
- * The facts a tier needs that the record cannot state about itself, from the store and the session's own cuts. A
- * computation counts only when its script runs again here to the recorded result.
- */
-export function facts(store: Store.Reader, graph: Graph.Graph): Tier.Facts {
-  return {
-    verified: (fragment) => verifies(store, graph.get(fragment, "fragment")),
-    shown: (evidence, fragment) => {
-      const link = graph.get(evidence)
-      return cutIn(graph, link.context === "none" ? "none" : link.context.session, fragment, graph.entry(evidence).seq)
-    },
-    replayed: (run) => Replay.receipt(store, run, { script: Compute.replay }).status === "match",
-  }
-}
+export { facts }
 
 export interface Sentence {
   readonly text: string
@@ -1239,21 +1250,6 @@ export function protocolOf(graph: Graph.Graph, run: string) {
     .findLast((revision): revision is ResearchRecord.Revision<"protocol"> => revision.kind === "protocol")
 }
 
-/** True when the session cut this fragment itself with `evidence.quote`, at or before `asOfSeq`. */
-function cutIn(graph: Graph.Graph, session: string, fragment: Ref.Exact, asOfSeq = graph.lastSeq) {
-  return graph
-    .writers(fragment)
-    .some(
-      (entry) =>
-        entry.seq <= asOfSeq &&
-        entry.revision.kind === "receipt" &&
-        entry.revision.context !== "none" &&
-        entry.revision.context.session === session &&
-        entry.revision.body.step.kind === "tool" &&
-        entry.revision.body.step.tool === "evidence.quote",
-    )
-}
-
 /** The numbers a quote states, such as 35 in "35%" and 1234.5 in "1,234.5". */
 function numbersIn(quote: string) {
   return (quote.match(NUMBER) ?? []).map((match) => Number(match.replaceAll(",", "")))
@@ -1313,20 +1309,6 @@ function citationOf(graph: Graph.Graph, source: Ref.Exact) {
   const year = issued?.["date-parts"]?.[0]?.[0]
   const title = typeof fields.title?.value === "string" ? fields.title.value : source.objectId
   return `${first ?? "Anonymous"} (${year ?? "n.d."}). ${title}.`
-}
-
-/** True when the quote equals its stored bytes. A missing or damaged text is a quote that does not verify. */
-function verifies(store: Store.Reader, fragment: ResearchRecord.Revision<"fragment">) {
-  try {
-    Fragment.verify({
-      representationDigest: fragment.body.representationDigest as Canonical.Digest,
-      selector: fragment.body.selector,
-      bytes: store.readBlob(fragment.body.representationDigest as Canonical.Digest),
-    })
-    return true
-  } catch {
-    return false
-  }
 }
 
 /** The receipt that keeps a request an unattended run denied because nobody was present to approve it (unattended.ts). */

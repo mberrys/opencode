@@ -87,6 +87,7 @@ const CHECK_NAMES: Record<string, string> = {
   method: "The method is described as the record shows it",
   "thin-evidence": "No sub-question rests only on abstracts or secondary citations",
   "source-standing": "No claim rests on a retracted source or one under an expression of concern",
+  "unsupported-claim": "No sentence cites a claim its quotes do not support",
 }
 
 const checkName = (check: string) => CHECK_NAMES[check] ?? check
@@ -232,7 +233,7 @@ export function markdown(view: View) {
       : ["", "## Open", "", ...view.open.map((item) => `- ${item.detail}. To close: ${item.close}.`)]),
     ...(view.unfinished.length === 0
       ? []
-      : ["", "## Not finished: the run's budget was spent", "", ...view.unfinished.map((item) => `- ${item.detail}.`)]),
+      : ["", "## Not finished: the run reached its budget", "", ...view.unfinished.map((item) => `- ${item.detail}.`)]),
     ...((view.denied ?? []).length === 0
       ? []
       : ["", `## ${DENIED_HEADING}`, "", ...(view.denied ?? []).map((item) => `- ${item.detail}.`)]),
@@ -352,7 +353,7 @@ export function fragment(view: View) {
     ),
     ...list(
       "unfinished",
-      "Not finished: the run's budget was spent",
+      "Not finished: the run reached its budget",
       view.unfinished.map((item) => `${escape(item.detail)}.`),
     ),
     ...list(

@@ -4,7 +4,7 @@ import { Replay } from "@opencode/research-store"
 import { Effect, Option } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
-import { open, print } from "./shared"
+import { open, print, scopedReported } from "./shared"
 
 export default Runtime.handler(
   Commands.commands.research.commands.replay,
@@ -29,5 +29,5 @@ export default Runtime.handler(
         : `${report.entries.length} steps, ${report.mismatches} mismatches, ${report.unverifiable} unverifiable`,
     ])
     if (!report.ok) process.exitCode = 2
-  }, Effect.scoped),
+  }, scopedReported),
 )

@@ -184,6 +184,7 @@ describe("the integrity check before an answer", () => {
       ["method", "pass"],
       ["thin-evidence", "pass"],
       ["source-standing", "pass"],
+      ["unsupported-claim", "pass"],
     ])
     expect(written.markdown).toContain("## Integrity checks")
     expect(AnswerRender.markdown(view)).toBe(written.markdown)
@@ -356,7 +357,7 @@ describe("the integrity check before an answer", () => {
     const latest = Integrity.latest(lib.store, lib.store.graph(), lib.started.run)!
     const finding = latest.checks.find((item) => item.check === "invented-number")!.findings[0]
     expect(finding.rests.map((ref) => ref.objectId)).toContain(lib.claimed.claim)
-    expect(latest.checks.map((item) => item.status)).toEqual(["fail", "pass", "pass", "pass"])
+    expect(latest.checks.map((item) => item.status)).toEqual(["fail", "pass", "pass", "pass", "pass"])
     expect(Canonical.isDigest(finding.restsDigest)).toBe(true)
   })
 })
@@ -637,6 +638,54 @@ describe("sources with a notice (#59)", () => {
     expect(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "1", bytes)!)).toBe(Canonical.json(v1))
     const v2 = JSON.parse(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "2", bytes)!))
     expect(v2.checks.at(-1)).toMatchObject({ check: "source-standing", status: "fail" })
-    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "3", bytes)).toBeUndefined()
+    const v3 = JSON.parse(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "3", bytes)!))
+    expect(v3.checks.map((item: { check: string }) => item.check)).toEqual([...Integrity.CHECKS])
+    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "4", bytes)).toBeUndefined()
+  })
+})
+
+describe("unsupported claims (version 3)", () => {
+  test("a sentence citing a claim its quotes only qualify is refused; uncited, the sentence passes", async () => {
+    const lib = await run()
+    // The quote is real and shown, but it only qualifies the claim: nothing supports it.
+    const weak = Evidence.claim(lib.store, lib.reader(), {
+      text: "Unions explain most of the rise in inequality.",
+      evidence: [{ fragment: lib.quoted.fragment, role: "qualifies" }],
+      subquestion: "unions",
+    })
+    const draft = (claim?: string) => [
+      { text: "Union density fell by about two thirds.", claim: lib.claimed.claim },
+      { text: "Unions explain most of the rise in inequality.", ...(claim === undefined ? {} : { claim }) },
+    ]
+    const refusal = refused(() => lib.compose(draft(weak.claim)))
+    expect(refusal.message).toContain(`unsupported-claim, sentence 2: claim ${weak.claim}`)
+    expect(refusal.message).toContain("its evidence only qualifies it")
+    const verdict = Integrity.latest(lib.store, lib.store.graph(), lib.started.run)!
+    const finding = verdict.checks.find((item) => item.check === "unsupported-claim")!.findings[0]
+    expect(finding.rests.map((ref) => ref.objectId)).toContain(weak.claim)
+    // Left without a claim, the sentence is marked unsupported in the answer, and the check passes.
+    const answered = lib.compose(draft())
+    expect(answered.markdown).toContain("Unions explain most of the rise in inequality. _(unsupported)_")
+  })
+
+  test("the researcher can accept the finding, and version 2 never raised it", async () => {
+    const lib = await run()
+    const weak = Evidence.claim(lib.store, lib.reader(), {
+      text: "Unions explain most of the rise in inequality.",
+      evidence: [{ fragment: lib.quoted.fragment, role: "challenges" }],
+      subquestion: "unions",
+    })
+    const sentences = [{ text: "Unions explain most of the rise in inequality.", claim: weak.claim }]
+    const refusal = refused(() => lib.compose(sentences))
+    const graph = lib.store.graph()
+    const input: Integrity.Input = {
+      run: lib.started.run,
+      asOfSeq: graph.lastSeq,
+      sentences: [{ text: sentences[0].text, claim: ResearchRecord.refOf(graph.latest(weak.claim)!.revision) }],
+      budgetOver: false,
+    }
+    expect(Integrity.check(lib.store, graph, input, "2").checks.every((item) => item.status === "pass")).toBe(true)
+    accept(lib.store, refusal.verdict, `unsupported:${weak.claim}`, "tty", "The sentence reports the detractor itself.")
+    expect(lib.compose(sentences).answer).toMatch(/^artifact-/)
   })
 })

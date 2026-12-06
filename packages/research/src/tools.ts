@@ -7,7 +7,7 @@ import type { Store } from "@opencode/research-store"
 import type { Session } from "@opencode/schema/session"
 import { unattended } from "@opencode/schema/session-metadata"
 import { Tool } from "@opencode/schema/tool"
-import { Effect, Option, Schema } from "effect"
+import { Cause, Duration, Effect, Option, Schema } from "effect"
 import path from "node:path"
 import { Evidence } from "./evidence.js"
 import { GATE } from "./gate.js"
@@ -15,6 +15,9 @@ import { Integrity } from "./integrity.js"
 import { sources } from "./skills.js"
 
 export const PROGRAM = "research@2.3.0"
+
+/** How long a model call the budget stopped waits for its session's interruption to land, so it is never sent. */
+const STOP_WAIT = Duration.seconds(5)
 
 /** The permission that starts a run, apart from the rest of `research`: only a lead is given it. */
 export const PROTOCOL = "research_protocol"
@@ -181,38 +184,108 @@ export const install = Effect.fn("ResearchTools.install")(function* (
           ),
         )
 
-  // Once a run's budget is spent, nothing in it may search, add or read another source, or send another reader or
-  // critic. The lead can still read what is open and send the writer, which composes the answer from what the run holds.
-  const overBudget = (sessionID: Session.ID) =>
+  /** True once the run has an answer: its budget no longer binds, so a lead's later chat is never cut off by it. */
+  const answered = (run: string) =>
+    store()
+      .graph()
+      .inRun(run)
+      .some(
+        (entry) =>
+          entry.revision.kind === "receipt" &&
+          entry.revision.body.step.kind === "tool" &&
+          entry.revision.body.step.tool === "research.answer" &&
+          entry.revision.body.outcome.status === "ok",
+      )
+
+  /** What the session's unanswered run has spent, or none when it is in no run, is answered, or cannot be counted. */
+  const spentBy = (sessionID: Session.ID) =>
     runOf(sessionID).pipe(
       Effect.flatMap((run) =>
-        run === "none"
-          ? Effect.succeed(false)
-          : Effect.map(usageFor(run), (usage) => Evidence.budget(store().graph(), run, new Date(), usage).over),
+        run === "none" || answered(run)
+          ? Effect.succeed(undefined)
+          : Effect.map(usageFor(run), (usage) => Evidence.budget(store().graph(), run, new Date(), usage)),
       ),
-      Effect.orElseSucceed(() => false),
+      Effect.orElseSucceed(() => undefined),
     )
   const SPENDS = new Set(["reader", "critic"])
+  // Looking up a cited source's standing spends no model call, and the lead must do it before the writer composes.
+  const FREE = new Set(["library_standing"])
   const spends = (event: { readonly tool: string; readonly input: unknown }) =>
-    event.tool.startsWith("library_") ||
+    (event.tool.startsWith("library_") && !FREE.has(event.tool)) ||
     (event.tool === "subagent" &&
       typeof event.input === "object" &&
       event.input !== null &&
       SPENDS.has(String((event.input as { agent?: unknown }).agent)))
 
+  // Once a run reaches the wrap-up point of its budget (the limit less its reserve), nothing in it may search, add or
+  // read another source, or send another reader or critic. The lead can still read what is open, record a claim or a
+  // gap, and send the writer, which composes the answer from what the run holds.
   yield* ctx.tool.hook("execute.before", (event) =>
     spends(event)
-      ? Effect.flatMap(overBudget(event.sessionID), (over) =>
-          over
+      ? Effect.flatMap(spentBy(event.sessionID), (spent) =>
+          spent?.over === true
             ? Effect.fail(
                 new Tool.Error({
                   message:
-                    "This run's budget is spent: no more searching, reading, readers or critics. Check research_status, then send the writer, which composes the answer from what the run holds.",
+                    "This run has reached its budget: no more searching, reading, readers or critics. Check research_status, then send the writer, which composes the answer from what the run holds.",
                 }),
               )
             : Effect.void,
         )
-      : Effect.void,
+      : sendsWriter(event)
+        ? accounted(event.sessionID)
+        : Effect.void,
+  )
+
+  // The writer cannot search or record a gap, so it cannot act on research_answer's refusal while a sub-question is
+  // neither answered nor disclosed (#22). The lead can: its call to send the writer is refused until answered plus
+  // disclosed equals asked, counted as research_answer counts it, with the run's usage (past the wrap-up point, what is
+  // left is disclosed as unfinished).
+  const sendsWriter = (event: { readonly tool: string; readonly input: unknown }) =>
+    event.tool === "subagent" &&
+    typeof event.input === "object" &&
+    event.input !== null &&
+    (event.input as { agent?: unknown }).agent === "writer"
+  const accounted = (sessionID: Session.ID) =>
+    Effect.gen(function* () {
+      const run = yield* runOf(sessionID).pipe(Effect.orElseSucceed(() => "none"))
+      if (run === "none") return
+      const usage = yield* usageFor(run)
+      const graph = store().graph()
+      const account = Evidence.status(graph, run, new Date(), usage).account
+      if (account.asked.length === 0 || account.missing.length === 0) return
+      return yield* Effect.fail(new Tool.Error({ message: Evidence.unaccounted(graph, run, account) }))
+    })
+
+  // A refused tool does not stop a model call already under way: a reader or critic sent before the wrap-up point keeps
+  // calling the model, and so does everyone once the limit itself is reached (gate #27: 15 calls ran past it). So the
+  // model call is stopped where it starts. Past the wrap-up point a reader's or critic's session is interrupted, and its
+  // lead hears that it was cancelled; at the limit of model calls or input tokens every session of the run is. Only a
+  // session's own turn is interrupted: a title or compaction call runs in another fiber and is counted, not stopped.
+  yield* ctx.session.hook("http.request", (event) =>
+    event.kind !== "primary"
+      ? Effect.void
+      : Effect.gen(function* () {
+          const spent = yield* spentBy(event.sessionID)
+          if (spent === undefined) return
+          if (!spent.exhausted && !(spent.over && SPENDS.has(String(event.agent)))) return
+          const stopped = yield* ctx.session
+            .interrupt({ sessionID: event.sessionID } as never)
+            .pipe(Effect.orElseSucceed(() => ({ interrupted: false })))
+          yield* Effect.logWarning("research stopped a model call: the run's budget is spent", {
+            sessionID: event.sessionID,
+            agent: event.agent,
+            exhausted: spent.exhausted,
+          })
+          // The interrupt is forked; wait here so this call is never sent. Without one under way, nothing waits.
+          if ((stopped as { interrupted?: unknown }).interrupted === true) yield* Effect.sleep(STOP_WAIT)
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("research could not check a model call against its run's budget", { cause }),
+          ),
+        ),
   )
 
   /**
@@ -291,16 +364,26 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       options: { namespace: "library", permission: "library" },
       input: Schema.Struct({
         query: Schema.String.annotate({ description: "Keywords in the field's own vocabulary." }),
-        limit: Schema.optional(Schema.Number.annotate({ description: "How many works, up to 50." })),
+        limit: Schema.optional(Schema.Number.annotate({ description: "How many works, from 1 to 50." })),
       }),
       output: FindOutput,
-      execute: (input, tool) =>
+      execute: (raw, tool) =>
         Effect.gen(function* () {
+          // A Code Mode program's call reaches here undecoded, so a limit may arrive as "5". The receipt keeps the
+          // number the search used, never the string.
+          const limit = findLimit(raw.limit)
+          if (limit === undefined)
+            return yield* Effect.fail(
+              new Tool.Error({
+                message: `limit must be a whole number from 1 to 50, not ${JSON.stringify(raw.limit)}`,
+              }),
+            )
+          const input = { ...raw, limit }
           const call = yield* callOf(tool)
           const started = Receipt.now(call)
           const asked = yield* allow(tool)
           const works = yield* Effect.tryPromise({
-            try: () => scholar(input.query, input.limit ?? 20, (url) => asked(url).catch(() => false)),
+            try: () => scholar(input.query, limit, (url) => asked(url).catch(() => false)),
             catch: failure,
           })
           const written = yield* Effect.try({
@@ -1041,7 +1124,12 @@ const CheckOutput = Schema.Struct({
 
 const ProtocolOutput = Schema.Struct({ protocol: Schema.String, run: Schema.String, receipt: Schema.String })
 
-const Spent = Schema.Struct({ used: Schema.Number, limit: Schema.optional(Schema.Number) })
+const Spent = Schema.Struct({
+  used: Schema.Number,
+  limit: Schema.optional(Schema.Number),
+  /** Where the wrap-up starts: the limit less the protocol's reserve. Absent on budgets recorded before it existed. */
+  wrapUp: Schema.optional(Schema.Number),
+})
 
 const ClaimsOutput = Schema.Struct({
   claims: Schema.Array(
@@ -1104,6 +1192,7 @@ const StatusOutput = Schema.Struct({
       }),
     ),
     over: Schema.Boolean,
+    exhausted: Schema.optional(Schema.Boolean),
   }),
   integrity: Schema.optional(
     Schema.Struct({
@@ -1209,6 +1298,18 @@ function integrityLines(integrity: ReturnType<typeof Integrity.latest>) {
 const of = (spent: { readonly used: number; readonly limit?: number }) =>
   spent.limit === undefined ? `${spent.used}` : `${spent.used} of ${spent.limit}`
 
+/** Where the wrap-up starts for each limit that keeps a reserve, such as "54 model calls". */
+const wrapUps = (budget: Evidence.Budget) =>
+  (
+    [
+      [budget.minutes, "minutes"],
+      [budget.modelCalls, "model calls"],
+      [budget.inputTokens, "input tokens"],
+    ] as const
+  ).flatMap(([spent, unit]) =>
+    spent?.wrapUp === undefined || spent.wrapUp === spent.limit ? [] : [`${spent.wrapUp} ${unit}`],
+  )
+
 function budgetLine(budget: Evidence.Budget) {
   const tokens = budget.inputTokens
   const line = [
@@ -1217,8 +1318,12 @@ function budgetLine(budget: Evidence.Budget) {
       ? "input tokens not counted (session usage could not be read)"
       : `${of(tokens)} input tokens (fresh ${tokens.fresh}, cache read ${tokens.cacheRead}, cache write ${tokens.cacheWrite}; output ${tokens.output}${tokens.unread === 0 ? "" : `; ${tokens.unread} sessions could not be read`})`,
   ].join(", ")
+  const reserve = wrapUps(budget)
+  if (!budget.over && reserve.length > 0) return `${line}. The wrap-up starts at ${reserve.join(", ")}.`
+  if (budget.exhausted === true)
+    return `${line}. The budget is spent: no model call of this run may be made, and every session in it is stopped.`
   return budget.over
-    ? `${line}. The budget is spent: searching, reading, readers and critics are refused. Send the writer to compose the answer; what is left is disclosed as unfinished.`
+    ? `${line}. The run has reached its wrap-up point: searching, reading, readers and critics are refused, and running readers and critics are stopped. Send the writer now to compose the answer from what the run holds; what is left is disclosed as unfinished. At the limit itself every session of the run is stopped, the writer's too.`
     : line
 }
 
@@ -1283,6 +1388,15 @@ const OpenAlexAnswer = Schema.Struct({
 })
 
 const decodeOpenAlex = Schema.decodeUnknownOption(Schema.fromJsonString(OpenAlexAnswer))
+
+/** A search's size: 20 when none is given; a number or numeric string, rounded and capped at 50; else undefined. */
+export function findLimit(value: unknown) {
+  if (value === undefined || value === null) return 20
+  const number =
+    typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN
+  if (!Number.isFinite(number) || number < 1) return undefined
+  return Math.min(Math.round(number), 50)
+}
 
 /** Works on OpenAlex matching `query`. The request asks the session's rules first, like any fetch. */
 async function scholar(query: string, limit: number, allow: Fetch.Options["allow"]) {

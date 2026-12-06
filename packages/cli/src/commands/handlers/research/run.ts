@@ -1,6 +1,6 @@
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/effect/service"
-import { Effect, Option } from "effect"
+import { Duration, Effect, Option, Schedule } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { ServerConnection } from "../../../services/server-connection"
@@ -8,6 +8,9 @@ import { waitForPlugins } from "../../../services/plugin-startup"
 import { Evidence } from "@opencode/research/evidence"
 import { UNATTENDED } from "@opencode/schema/session-metadata"
 import { open, runsSince } from "./shared"
+import { Preflight } from "./preflight"
+
+const AGENT_WAIT = Duration.seconds(30)
 
 const PROMPT = [
   "Assess what the sources support; a sub-question they support only in part, or not at all, is a finding too.",
@@ -28,11 +31,24 @@ export default Runtime.handler(
     // The research agent exists only where the server runs the research plugin, which the research flag turns on.
     const client = OpenCode.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
     yield* waitForPlugins(client, process.cwd())
-    const agents = yield* Effect.promise(() => client.agent.list({ location: { directory: process.cwd() } }))
-    if (!agents.data.some((agent) => agent.id === "research"))
+    // A server that has just started lists its agents before the research plugin has added its own: wait for them.
+    const agents = yield* Effect.tryPromise((signal) =>
+      client.agent.list({ location: { directory: process.cwd() } }, { signal }),
+    ).pipe(
+      Effect.repeat({
+        until: (listed) => listed.data.some((agent) => agent.id === "research"),
+        schedule: Schedule.spaced("100 millis").pipe(Schedule.upTo({ duration: AGENT_WAIT })),
+      }),
+      Effect.orElseSucceed(() => undefined),
+    )
+    if (agents === undefined || !agents.data.some((agent) => agent.id === "research"))
       return yield* report(
-        "the server has no research agent; turn the research flag on with OPENCODE_FLAGS=research or experimental.research",
+        `the server has no research agent after ${Duration.format(AGENT_WAIT)}; turn the research flag on with OPENCODE_FLAGS=research or experimental.research`,
       )
+    // A user's config adds its permission rules after the research plugin's, so it can take away what a run needs. Say
+    // so and stop, rather than override the user's config or run a team that cannot work.
+    const blocked = Preflight.blocked(agents.data)
+    if (blocked.length > 0) return yield* report(Preflight.message(blocked))
     // SIGINT and SIGTERM interrupt this fiber; the abort signal cancels the run first. A failed run is reported.
     const since = new Date()
     yield* Effect.tryPromise({

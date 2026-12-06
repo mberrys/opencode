@@ -3,6 +3,7 @@ export * as Integrity from "./integrity.js"
 import { Canonical, type Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
 import { Standing } from "@opencode/research-library"
 import type { Store } from "@opencode/research-store"
+import { facts } from "./facts.js"
 
 /**
  * The integrity check an answer passes before it renders (board issue #63, slice A): three checks the record decides
@@ -18,16 +19,19 @@ import type { Store } from "@opencode/research-store"
  * Version 2 adds a fourth check (#59): a claim citing a source that was retracted, drew an expression of concern, or
  * carries a notice the rules cannot settle is a finding; a corrected source is disclosed. Version 1 receipts still
  * replay as version 1, with three checks.
+ *
+ * Version 3 adds a fifth (gate #27 run): a sentence citing a claim of tier `unsupported` is a finding, since the answer
+ * would present as support a claim no shown quote supports. Version 2 receipts replay as version 2.
  */
 
 export const TOOL = "research.integrity"
-export const VERSION = "2"
-export const VERSIONS = ["1", "2"] as const
+export const VERSION = "3"
+export const VERSIONS = ["1", "2", "3"] as const
 export type Version = (typeof VERSIONS)[number]
 export const SCHEMA = "research-integrity@1"
 export const TRANSFORMATION = "research.integrity@1"
 
-export const CHECKS = ["invented-number", "method", "thin-evidence", "source-standing"] as const
+export const CHECKS = ["invented-number", "method", "thin-evidence", "source-standing", "unsupported-claim"] as const
 export type Check = (typeof CHECKS)[number]
 
 /** What the check reads besides the record: the draft's sentences with the exact claims they cite, and the budget. */
@@ -141,7 +145,11 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input, ver
     schema: SCHEMA,
     run: input.run,
     protocol: ResearchRecord.refOf(protocol),
-    checks: [...checks, decide("source-standing", standing.findings)],
+    checks: [
+      ...checks,
+      decide("source-standing", standing.findings),
+      ...(version === "2" ? [] : [decide("unsupported-claim", unsupportedFindings(store, graph, input, claims))]),
+    ],
     disclosed: [...thin.disclosed, ...standing.disclosed],
     standing: standing.read,
   }
@@ -649,6 +657,44 @@ function thinFindings(graph: Graph.Graph, input: Input, protocol: ResearchRecord
     })
   }
   return { findings, disclosed }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Unsupported claims (version 3)
+
+/**
+ * A sentence citing a claim of tier `unsupported` is a finding: the answer would cite as support a claim that no quote
+ * this run was shown, verified and left standing supports. That is a claim whose evidence only qualifies or challenges
+ * it, cites a quote that fails verification or that its session never cut, or rests on a computation that does not
+ * replay, or evidence a ruling upheld a challenge to. The tier is derived at the draft's fence, as replay derives it.
+ * Not disclosable by budget: it is a misstatement, not thin evidence. One finding per claim, at its first sentence.
+ */
+function unsupportedFindings(store: Store.Reader, graph: Graph.Graph, input: Input, claims: Claims) {
+  const at = input.asOfSeq
+  const known = facts(store, graph)
+  const findings: Draft[] = []
+  claims.forEach((claim, index) => {
+    if (claim === undefined) return
+    const ref = ResearchRecord.refOf(claim)
+    if (Tier.derive({ graph, claim: ref, asOfSeq: at, facts: known }).tier !== "unsupported") return
+    const evidence = Tier.counting(graph, ref, at)
+    const roles = [...new Set(evidence.map((link) => link.body.role))]
+    findings.push({
+      key: `unsupported:${claim.objectId}`,
+      sentence: index + 1,
+      detail: `claim ${claim.objectId} ("${claim.body.text}") is unsupported: ${
+        roles.length === 0
+          ? "it has no standing evidence"
+          : roles.includes("supports")
+            ? "its supporting evidence does not hold (a quote that fails verification or was never shown to its session, or a computation that does not replay)"
+            : `its evidence only ${roles.join(" and ")} it`
+      }`,
+      close:
+        "cite a claim whose quotes support what the sentence says, such as one stating what the sources do find, or leave the sentence without a claim so the answer marks it unsupported",
+      rests: [ref, ...evidence.map(ResearchRecord.refOf)],
+    })
+  })
+  return findings
 }
 
 // ---------------------------------------------------------------------------------------------------------------

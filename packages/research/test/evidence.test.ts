@@ -424,6 +424,20 @@ describe("a computation", () => {
     })
   }
 
+  /** A draft citing a claim that is now unsupported is refused (integrity v3); its rendering still shows why. */
+  const refused = (lib: Awaited<ReturnType<typeof project>>, run: string, claim: string) => {
+    expect(() => answer(lib, run, claim)).toThrow(`unsupported-claim, sentence 1: claim ${claim}`)
+    const revision = lib.store.graph().latest(claim)!.revision as ResearchRecord.Revision<"claim">
+    return AnswerRender.markdown(
+      Evidence.view(lib.store, {
+        answer: "draft",
+        run,
+        sentences: [{ text: "Union density fell by about two thirds." }],
+        claims: [revision],
+      }),
+    )
+  }
+
   test("backs a claim at the computed tier, and replays to its recorded result", async () => {
     const run = await computing()
     const computed = Evidence.compute(run.lib.store, run.reader(), share(run.quoted.fragment))
@@ -508,9 +522,9 @@ describe("a computation", () => {
       .query("UPDATE blobs SET bytes = ? WHERE digest = ?")
       .run(new TextEncoder().encode('{"expression":"1","inputs":{}}'), receipt.body.step.script.digest)
     raw.close()
-    const answered = answer(run.lib, run.started.run, claimed.claim)
-    expect(answered.markdown).toContain("Tier: **unsupported**")
-    expect(answered.markdown).toContain("the computation does not replay to its recorded result")
+    const markdown = refused(run.lib, run.started.run, claimed.claim)
+    expect(markdown).toContain("Tier: **unsupported**")
+    expect(markdown).toContain("the computation does not replay to its recorded result")
     expect((await Evidence.check(run.lib.store, run.started.run)).replay).toMatchObject({ ok: false, mismatches: 1 })
   })
 
@@ -546,7 +560,7 @@ describe("a computation", () => {
       text: "Union density fell by 99 percent.",
       evidence: [{ computation: artifact.objectId, role: "supports" }],
     })
-    expect(answer(run.lib, run.started.run, claimed.claim).markdown).toContain("Tier: **unsupported**")
+    expect(refused(run.lib, run.started.run, claimed.claim)).toContain("Tier: **unsupported**")
     expect((await Evidence.check(run.lib.store, run.started.run)).replay.entries).toContainEqual(
       expect.objectContaining({ step: "script research.compute", status: "mismatch" }),
     )
