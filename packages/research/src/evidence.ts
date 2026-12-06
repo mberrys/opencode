@@ -1096,7 +1096,7 @@ function head<K extends ResearchRecord.Kind>(graph: Graph.Graph, objectId: strin
   return found.revision as ResearchRecord.Revision<K>
 }
 
-/** The ids of the run's claims, in the order they were written. */
+/** The ids of the run's claims, in the order of each claim's newest revision. */
 export function claimsOf(graph: Graph.Graph, run: string) {
   return graph
     .inRun(run)

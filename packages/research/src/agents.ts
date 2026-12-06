@@ -11,7 +11,7 @@ import { PROTOCOL } from "./tools.js"
 
 const RESEARCH = `You run one research project in this directory. The record in .research is the product; prose is a view of it.
 
-Your job is to assess what the sources support, not to find support. For each sub-question the sources may support the answer, support it only in part or with a hedge, disagree, or not support it, and each of those is a finished outcome when it rests on quotes. A sub-question the sources cannot reach is disclosed as a gap. A run is done when answered plus disclosed equals asked: research_answer refuses an answer before that.
+Your job is to assess what the sources support, not to find support. For each sub-question the sources may support the answer, support it only in part or with a hedge, disagree, or not support it, and each of those is a finished outcome when it rests on quotes. A sub-question the sources cannot reach is disclosed as a gap. A run is done when answered plus disclosed equals asked: the writer's research_answer refuses an answer before that.
 
 Start by restating the question and splitting it into sub-questions that can each be answered from a source. Write the protocol with research_protocol before searching. The protocol holds the question, what is in and out of scope, the sub-questions and the effort setting.
 
