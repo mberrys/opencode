@@ -14,6 +14,12 @@ import { GATE } from "./gate.js"
 import { Integrity } from "./integrity.js"
 import { sources } from "./skills.js"
 
+/**
+ * A count the model passes. Models often send it as a string ("10"); in C8 that refused about 900 calls in 16 standard
+ * runs, each one a retry against the call budget, so a numeric string is read as its number.
+ */
+export const Count = Schema.Union([Schema.Number, Schema.NumberFromString.check(Schema.isFinite())])
+
 export const PROGRAM = "research@2.3.0"
 
 /** True once a count has reached the point where its run's wrap-up starts. */
@@ -397,7 +403,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       options: { namespace: "library", permission: "library" },
       input: Schema.Struct({
         query: Schema.String.annotate({ description: "Keywords in the field's own vocabulary." }),
-        limit: Schema.optional(Schema.Number.annotate({ description: "How many works, from 1 to 50." })),
+        limit: Schema.optional(Count.annotate({ description: "How many works, from 1 to 50." })),
       }),
       output: FindOutput,
       execute: (raw, tool) =>
@@ -606,7 +612,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       options: { namespace: "library", permission: "library" },
       input: Schema.Struct({
         address: Schema.String.annotate({ description: "ab12, ab12:2 or ab12:2/p3/s1" }),
-        limit: Schema.optional(Schema.Number),
+        limit: Schema.optional(Count),
       }),
       output: ReadOutput,
       execute: (input, tool) =>
@@ -636,7 +642,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       input: Schema.Struct({
         pattern: Schema.String,
         source: Schema.optional(Schema.String),
-        limit: Schema.optional(Schema.Number),
+        limit: Schema.optional(Count),
       }),
       output: GrepOutput,
       execute: (input, tool) =>
@@ -663,7 +669,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       input: Schema.Struct({
         query: Schema.String,
         source: Schema.optional(Schema.String),
-        limit: Schema.optional(Schema.Number),
+        limit: Schema.optional(Count),
       }),
       output: SearchOutput,
       execute: (input, tool) =>
@@ -705,7 +711,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       options: { namespace: "evidence", permission: "evidence" },
       input: Schema.Struct({
         address: Schema.String,
-        sentences: Schema.optional(Schema.Number.annotate({ description: "How many sentences, 1 to 20." })),
+        sentences: Schema.optional(Count.annotate({ description: "How many sentences, 1 to 20." })),
       }),
       output: QuoteOutput,
       execute: (input, tool) =>

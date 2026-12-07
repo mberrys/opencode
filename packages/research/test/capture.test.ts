@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test"
 import { Receipt, Script } from "@opencode/research-library"
 import { Replay, Store } from "@opencode/research-store"
-import { Effect, Exit, Option, Scope } from "effect"
+import { Effect, Exit, Option, Schema, Scope } from "effect"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -302,6 +302,14 @@ describe("library_find's limit", () => {
     expect(Tools.findLimit("five")).toBeUndefined()
     expect(Tools.findLimit(0)).toBeUndefined()
     expect(Tools.findLimit("")).toBeUndefined()
+  })
+
+  test("a count's schema reads a numeric string as its number, so the call is not refused before it runs", () => {
+    const input = Schema.Struct({ limit: Schema.optional(Tools.Count) })
+    expect(Schema.decodeUnknownSync(input)({ limit: "10" })).toEqual({ limit: 10 })
+    expect(Schema.decodeUnknownSync(input)({ limit: 10 })).toEqual({ limit: 10 })
+    expect(Schema.decodeUnknownSync(input)({})).toEqual({})
+    expect(() => Schema.decodeUnknownSync(input)({ limit: "ten" })).toThrow()
   })
 })
 
