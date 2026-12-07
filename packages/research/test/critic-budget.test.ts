@@ -202,29 +202,29 @@ describe("the critic's share of the budget", () => {
     expect(await run.allowed("subagent", { agent: "reader" }, "session-lead", "research")).toBe(true)
   })
 
-  test("a critic that has spent its share may record and judge but no longer search; a quarter more stops it", async () => {
+  test("a critic that has spent three quarters of its share may record and judge but no longer search; its share stops it", async () => {
     const run = await standard()
     run.join("session-critic")
-    for (let n = 0; n < 15; n += 1) run.spend("session-critic")
+    for (let n = 0; n < 11; n += 1) run.spend("session-critic")
     expect(await run.allowed("library_find", {}, "session-critic", "critic")).toBe(true)
     run.spend("session-critic")
     const refusal = await run.refusal("library_find", {}, "session-critic", "critic")
     expect(refusal).toContain("judge the sub-question's evidence with evidence_thin now")
     expect(await run.allowed("evidence_thin", {}, "session-critic", "critic")).toBe(true)
     expect(await run.request("session-critic", "critic")).toBe(true)
-    for (let n = 16; n < 20; n += 1) run.spend("session-critic")
+    for (let n = 12; n < 16; n += 1) run.spend("session-critic")
     expect(await run.request("session-critic", "critic")).toBe(false)
     expect(run.interrupted).toEqual(["session-critic"])
   })
 
-  test("a reader is stopped a quarter of a share past the readers' stop point; a critic there is not", async () => {
+  test("a reader is stopped an eighth of a share past the readers' stop point; a critic there is not", async () => {
     const run = await standard()
     run.join("session-reader")
     run.join("session-critic")
     for (let n = 0; n < 116; n += 1) run.spend("session-reader")
     // Past the stop point the reader may still write the claims for what it quoted.
     expect(await run.request("session-reader", "reader")).toBe(true)
-    for (let n = 0; n < 4; n += 1) run.spend("session-reader")
+    for (let n = 0; n < 2; n += 1) run.spend("session-reader")
     expect(await run.request("session-critic", "critic")).toBe(true)
     expect(await run.request("session-reader", "reader")).toBe(false)
     expect(run.interrupted).toEqual(["session-reader"])

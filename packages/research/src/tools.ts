@@ -28,6 +28,9 @@ const reached = (spent: { readonly used: number; readonly wrapUp?: number; reado
   return at !== undefined && spent.used >= at
 }
 
+/** The part of its share a critic may spend searching and reading; the rest is for recording and judging. */
+const CRITIC_SEARCHES = 0.75
+
 /** How long a model call the budget stopped waits for its session's interruption to land, so it is never sent. */
 const STOP_WAIT = Duration.seconds(10)
 
@@ -253,7 +256,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
           const critic = event.agent === "critic" || sendsAgent(event, "critic")
           if (spent.readersOver && !critic) return readersStopped(spent, event.sessionID)
           return event.agent === "critic" && event.tool.startsWith("library_")
-            ? Effect.flatMap(criticSpent(event.sessionID, spent, 1), (done) =>
+            ? Effect.flatMap(criticSpent(event.sessionID, spent, CRITIC_SEARCHES), (done) =>
                 done
                   ? Effect.fail(
                       new Tool.Error({
@@ -286,8 +289,8 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       Effect.flatMap((run) => {
         // By their words: an operator never reads a sub-question's id.
         const subquestions = Evidence.protocolOf(store().graph(), run)?.body.subquestions ?? []
-        const texts = (spent.critic?.owed ?? []).map(
-          (id) => subquestions.find((item) => item.id === id)?.text ?? id,
+        const texts = (spent.critic?.owed ?? []).flatMap((id) =>
+          subquestions.flatMap((item) => (item.id === id ? [item.text] : [])),
         )
         const which =
           texts.length === 0
@@ -295,7 +298,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
             : ` to judge ${texts.length === 1 ? "this sub-question" : `these ${texts.length} sub-questions`}: ${texts.map((text) => `"${text}"`).join("; ")}`
         return Effect.fail(
           new Tool.Error({
-            message: `Readers have stopped: the rest of this run's budget before the wrap-up is kept for the critic${which}. Send the critic now for each sub-question that has claims, and record a gap for one that has none. Each judgment frees room for readers again.`,
+            message: `Readers have stopped: the program keeps the rest of this run's budget before the wrap-up for the critic${which}. Send the critic now for each sub-question that has claims, and record a gap for one that has none. Each judgment gives readers room again.`,
           }),
         )
       }),
@@ -303,7 +306,8 @@ export const install = Effect.fn("ResearchTools.install")(function* (
 
   /**
    * True once a critic's own session has spent `factor` times one critic's share of the model calls or input tokens:
-   * at one share it may no longer search or read, at a quarter more it is stopped.
+   * at three quarters of it it may no longer search or read, so it has room to record and judge, and at the whole share
+   * it is stopped. The run keeps exactly one share per sub-question owed, so no critic eats into another's.
    */
   const criticSpent = (sessionID: Session.ID, spent: Evidence.Budget, factor: number) =>
     Effect.gen(function* () {
@@ -364,13 +368,14 @@ export const install = Effect.fn("ResearchTools.install")(function* (
               ? "wrap-up"
               : spent.readersStopped && agent === "reader"
                 ? "readers"
-                : agent === "critic" && (yield* criticSpent(event.sessionID, spent, 1.25))
+                : agent === "critic" && (yield* criticSpent(event.sessionID, spent, 1))
                   ? "critic-share"
                   : undefined
           if (level === undefined) return
           const run = yield* runOf(event.sessionID).pipe(Effect.orElseSucceed(() => "none"))
           // Keyed by level too: a reader stopped at the wrap-up point and then continued is stopped again at the limit.
-          const key = `${run}:${event.sessionID}:${level}`
+          // Readers can stop again once a judgment has let them go on: each stop has fewer sub-questions owed.
+          const key = `${run}:${event.sessionID}:${level === "readers" ? `readers-${spent.critic?.owed.length}` : level}`
           if (stopped.has(key)) return
           stopped.add(key)
           if (stopped.size > 1024) stopped.delete(stopped.values().next().value!)
@@ -1495,7 +1500,7 @@ function budgetLine(budget: Evidence.Budget) {
       ? ""
       : ` Readers stop at ${stops.join(", ")}, so the critic can still judge the ${owed === 1 ? "sub-question" : `${owed} sub-questions`} not judged yet; send the critic for a sub-question as soon as its reader returns.`
   if (!budget.over && budget.readersOver === true)
-    return `${line}. Readers have stopped: the rest before the wrap-up (${reserve.join(", ")}) is kept for the critic. Send the critic now for each sub-question that has claims, and record a gap for one that has none.`
+    return `${line}. Readers have stopped: the program keeps the rest before the wrap-up${reserve.length === 0 ? "" : ` (${reserve.join(", ")})`} for the critic. Send the critic now for each sub-question that has claims, and record a gap for one that has none.`
   if (!budget.over && reserve.length > 0) return `${line}. The wrap-up starts at ${reserve.join(", ")}.${critics}`
   if (budget.exhausted === true)
     return `${line}. The budget is spent: no model call of this run may be made, and every session in it is stopped.`

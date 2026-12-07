@@ -883,7 +883,7 @@ describe("author citations", () => {
 
   test("reads et al., narrative and bracketed citations, and leaves out words and acronyms", () => {
     expect(Attribution.mentions("In Ranehill et al.'s replication, the effect vanished.")).toEqual([
-      { written: "Ranehill et al.'s", names: ["Ranehill"], strong: true },
+      { written: "Ranehill et al.'s", names: ["Ranehill"], strong: true, listed: [], afterArticle: false },
     ])
     expect(
       Attribution.mentions("The rise is large (Western and Rosenfeld, 2011; see also Card et al., 2004).").map(
@@ -898,7 +898,6 @@ describe("author citations", () => {
       ["van der Berg"],
     ])
     for (const text of [
-      "Density in the United States (2019) fell.",
       "The OECD (2019) agrees.",
       "Cohen's d was 0.4 and Cronbach's alpha 0.8.",
       "Wage inequality rose after 1980.",
@@ -906,14 +905,31 @@ describe("author citations", () => {
       expect(Attribution.mentions(text)).toEqual([])
   })
 
-  test("a single name before a year is an author's only when the library holds one by that name", () => {
-    // Brexit is no author in the library: a thing, not a citation.
+  test("a single name before a year is an author's only when the library holds one by that name, or the quote names it", () => {
+    // Brexit is no author in the library: a thing, not a citation; so is a place after "the".
     expect(check("Union decline sped up after Brexit (2016).")).toEqual([undefined])
+    expect(check("Density in the United States (2019) fell.", [western], "the United States")).toEqual([undefined])
+    // The one-author form of the C8 case: the quote reports Ranehill, and the sentence credits Ranehill alone.
+    const quoted = "Ranehill et al. (2015) found no effect on testosterone."
+    expect(check("Ranehill (2015) found no effect.", [western], quoted)).toEqual([{ kind: "author", name: "Ranehill" }])
+    expect(check("(Ranehill, 2015) found no effect.", [western], quoted)).toEqual([{ kind: "author", name: "Ranehill" }])
     expect(check("Smith (2016) finds the same.", [western], "", [western, { authors: [{ family: "Smith" }] }])).toEqual([
       { kind: "author", name: "Smith" },
     ])
     // "et al." is a citation whatever the name.
     expect(check("Smith et al. find the same.")).toEqual([{ kind: "author", name: "Smith" }])
+  })
+
+  test("a word before a comma is not read as a co-author; a given name never matches", () => {
+    for (const text of [
+      "Similarly, Western (2011) finds a fifth.",
+      "Moreover, Western et al. (2011) find a fifth.",
+      "In Sweden, Western et al. (2011) find a fifth.",
+      "In the United States, Western et al. find a fifth.",
+      "Western's (2011) estimate is a fifth.",
+    ])
+      expect(check(text)).toEqual([undefined])
+    expect(check("Bruce et al. (2011) find a fifth.")).toEqual([{ kind: "author", name: "Bruce" }])
   })
 
   test("a finding reported second-hand passes when the sentence says who reports it", () => {

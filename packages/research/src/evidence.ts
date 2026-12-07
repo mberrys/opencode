@@ -821,9 +821,9 @@ function spent(
     ...(critic === undefined ? {} : { critic }),
     // Past the readers' stop point: no reader may be sent or search, and the rest before the wrap-up is the critics'.
     readersOver: !over && past(() => 0),
-    // A quarter of a critic's share past it: a reader still running is stopped, after a little room to write its
+    // An eighth of a critic's share past it: a reader still running is stopped, after a little room to write its
     // claims for what it has quoted.
-    readersStopped: !over && past((share) => Math.ceil(share / 4)),
+    readersStopped: !over && past((share) => Math.ceil(share / 8)),
     // Past the wrap-up point of any limit: the run stops researching and discloses what is left.
     over,
     // At the limit of model calls or input tokens: no model call of the run may be made, the wrap-up's included.

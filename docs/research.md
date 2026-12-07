@@ -50,7 +50,9 @@ C8 found quotes from a 2024 paper credited to "Ranehill et al."): a name none of
 years from that author's source, refuses the draft. It passes a name from the source's title, an author of a source
 another sentence cites (a contrast), and a second-hand report the sentence owns up to ("Smith (2024), citing Ranehill
 et al. (2015)", with the name in the quote). A single name before a year counts as an author only when the library
-holds a work by that name, so "Brexit (2016)" is left alone; a source with no stored authors leaves the sentence
+holds a work by that name, or when the claim's quotes name it and the sentence names no author of the cited sources
+(the one-author form of the C8 case), so "Brexit (2016)" and "the United States (2019)" are left alone; words before
+a comma ("Similarly, Western (2011)") are not read as co-authors, and a given name never matches; a source with no stored authors leaves the sentence
 unchecked, and only the program's and the researcher's metadata count, never an agent's. The finding names the
 sources by author, year and title. The writer fixes it, or the researcher accepts the finding with a reason at a terminal
 (`opencode research accept`); an agent cannot. Each verdict is recorded as an artifact that replay reruns, and the
@@ -99,11 +101,12 @@ Each budget also keeps the critic's share (`critic` in the protocol's budgets, 0
 had neither a critic's `evidence_thin` judgment nor a gap, 35% of that sub-question's even slice of the model calls
 and input tokens before the wrap-up (16 calls and about 0.8M tokens at standard effort, 20 calls and 2.4M at deep).
 Readers stop at the wrap-up point less those shares: past it no reader may be sent, the lead and readers may not search
-or read, and a reader still running is stopped a quarter of a share later, after room to write claims for what it
-quoted. Critics may still be sent and search until the wrap-up. A sub-question leaves the count at its first judgment,
+or read, and the program stops a reader still running an eighth of a share later, after room to write claims for what
+it quoted. Critics may still be sent and search until the wrap-up. A sub-question leaves the count at its first judgment,
 enough or thin, or its gap, and never comes back, so the stop point only moves later and readers get its room back.
-Each critic session may spend one share: after that its searches and reads are refused and it can only record and
-judge, and a quarter more stops it. The lead is told to send the critic for a sub-question as soon as its reader
+Each critic session may spend one share: at three quarters of it the program refuses its searches and reads, so it
+can still record and judge, and at the whole share it stops the critic. The run keeps exactly one share per
+sub-question owed, so no critic eats into another's (the lead's own calls still come out of it). The lead is told to send the critic for a sub-question as soon as its reader
 returns. A protocol written before the share existed keeps none. C8 (2026-12-07) is why: at standard effort 15 of 16
 runs reached the wrap-up with readers still running, and only 11 of 54 sub-questions got the critic's judgment. The
 35% is an estimate (the deep gate run spent 48% of its calls on critics), to be measured on the next live runs. The deep run's input-token limit is 60M (Michael, 2026-12-06; it was 25M, which left a deep run with 4 of

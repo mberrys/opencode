@@ -999,7 +999,7 @@ function unsupportedFindings(store: Store.Reader, graph: Graph.Graph, input: Inp
 /**
  * A sentence that names an author or a year as a citation ("Ranehill et al. (2015)", "(Western, 2011)") is held to
  * the stored metadata of the sources its claim's quotes come from: each name must be an author of one of them, and a
- * year given with the first name must be within a year of that source's. A source with no stored authors leaves the
+ * year given with the first name must be within three years of that source's. A source with no stored authors leaves the
  * citation unchecked, and a sentence with no claim is left to the answer, which already marks it unsupported.
  *
  * The finding's key names the claim and the citation as written, so it survives a redraft of the rest of the

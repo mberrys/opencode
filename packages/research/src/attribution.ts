@@ -31,6 +31,13 @@ export interface Mention {
    * ("Brexit (2016)", "(Germany, 2015)") is read as an author's only when it is one in the library.
    */
   readonly strong: boolean
+  /**
+   * Names listed before a comma ("Similarly, Western (2024)", "In Sweden, Smith et al."): a word in front of the
+   * citation may be one, so each counts only when the library holds a work by that name.
+   */
+  readonly listed: readonly string[]
+  /** True when "the" or "of" comes right before it ("the United States (2019)", "the results of Ranehill (2015)"). */
+  readonly afterArticle: boolean
 }
 
 // A family name as written: a capital, then letters, apostrophes or hyphens ("O'Brien", "Lévi-Strauss"), optionally
@@ -71,7 +78,11 @@ const NOT_NAMES = new Set(
 export function mentions(text: string): Mention[] {
   const found: (Mention & { readonly at: number; readonly end: number })[] = []
   const add = (at: number, written: string, names: string, year: string | undefined, etAl: boolean) => {
-    const list = split(names)
+    // The last comma group is the citation's own ("Western and Rosenfeld"); groups before it may be words in front.
+    const groups = names.split(/\s*,\s*(?!\s*(?:and|&)\s)/)
+    const core = split(groups.at(-1)!)
+    const listed = groups.slice(0, -1).flatMap(split)
+    const list = [...listed, ...core]
     if (list.length === 0) return
     const end = at + written.length
     // One citation is read once: "(Ranehill et al., 2015)" is both an "et al." and a bracketed citation.
@@ -80,18 +91,16 @@ export function mentions(text: string): Mention[] {
       at,
       end,
       // Shown from the first name: "In Ranehill et al." is read as "Ranehill et al.".
-      written: written.slice(Math.max(0, written.indexOf(list[0]!))).trim(),
-      names: list,
+      written: written.slice(Math.max(0, written.indexOf((core[0] ?? list.at(-1))!))).trim(),
+      names: core.length === 0 ? listed.slice(-1) : core,
       ...(year === undefined ? {} : { year: Number(year) }),
-      strong: etAl || list.length > 1,
+      strong: etAl || core.length > 1,
+      listed: core.length === 0 ? listed.slice(0, -1) : listed,
+      afterArticle: /\b(?:the|of)\s+$/i.test(text.slice(0, at)),
     })
   }
   for (const match of text.matchAll(ET_AL)) add(match.index, match[0], match[1]!, match[2] ?? match[3], true)
-  for (const match of text.matchAll(NARRATIVE)) {
-    // "the United States (2019)", "Bureau of Labor Statistics (2020)": a place or a body, not an author.
-    if (/\b(?:the|of)\s+$/i.test(text.slice(0, match.index))) continue
-    add(match.index, match[0], match[1]!, match[2], false)
-  }
+  for (const match of text.matchAll(NARRATIVE)) add(match.index, match[0], match[1]!, match[2], false)
   for (const group of text.matchAll(/\(([^()]*)\)/g)) {
     let offset = group.index + 1
     for (const part of group[1]!.split(";")) {
@@ -113,7 +122,7 @@ function split(names: string) {
     .map((name) => {
       const tokens = name.trim().split(/\s+/)
       while (tokens.length > 0 && NOT_NAMES.has(words(tokens[0]!).join(" "))) tokens.shift()
-      return tokens.join(" ")
+      return tokens.join(" ").replace(/['’]s?$/, "")
     })
     .filter((name) => name !== "" && !/^[\p{Lu}\d\-]+$/u.test(name.replace(/\s+/g, "")))
 }
@@ -160,14 +169,12 @@ function person(value: unknown) {
 }
 
 /**
- * True when a name as written is one of the source's authors: a word of it is a word of their family name, or of
- * their given name when a page stored the name in the other order ("Wang Li" read as given Wang, family Li).
+ * True when a name as written is one of the source's authors: a word of it is a word of their family name. Given
+ * names never count: "Thomas et al." is not a paper by Thomas Smith.
  */
 export function authored(name: string, source: Cited) {
   const wanted = surname(name)
-  return source.authors.some((item) =>
-    [...surname(item.family), ...words(item.given ?? "")].some((word) => wanted.includes(word)),
-  )
+  return source.authors.some((item) => surname(item.family).some((word) => wanted.includes(word)))
 }
 
 /** The problem with one citation, or undefined when the record backs it or cannot check it. */
@@ -196,15 +203,24 @@ export interface Context {
  * names an author of a cited source: "Smith (2024), citing Ranehill et al. (2015)" says who reports it. A name that is
  * an author of a source another sentence cites passes, as a contrast. A year fails only when no cited source by that
  * author is within `YEARS` of it.
+ *
+ * A single name before a year is read as an author's when the library holds a work by that name, or when the claim's
+ * quotes name it and the sentence names no author of the cited sources: the C8 case in its one-author form,
+ * "Ranehill (2015)" credited with what a 2024 paper reports. Otherwise "Brexit (2016)" and "the United States (2019)"
+ * are left alone.
  */
 export function problem(mention: Mention, sources: readonly Cited[], context: Context): Problem | undefined {
   if (sources.length === 0 || sources.some((source) => source.authors.length === 0)) return undefined
-  if (!mention.strong && !context.library().some((source) => authored(mention.names[0]!, source))) return undefined
   const sentence = new Set(words(context.sentence))
   const quoted = new Set(words(context.quoted))
+  const inLibrary = (name: string) => context.library().some((source) => authored(name, source))
   const named = (source: Cited) =>
     source.authors.some((item) => surname(item.family).every((word) => sentence.has(word)))
-  for (const name of mention.names) {
+  if (!mention.strong && !inLibrary(mention.names[0]!)) {
+    const reported = surname(mention.names[0]!).every((word) => quoted.has(word)) && !sources.some(named)
+    if (mention.afterArticle || !reported) return undefined
+  }
+  for (const name of [...mention.listed.filter(inLibrary), ...mention.names]) {
     const by = sources.filter((source) => authored(name, source))
     if (by.length > 0) {
       if (mention.year === undefined || name !== mention.names[0]) continue
