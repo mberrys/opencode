@@ -46,6 +46,8 @@ def algorithm_of(digest):
 
 def hash_hex(data, algorithm='sha256'):
     """`<algorithm>:` and the hex hash of raw bytes."""
+    if algorithm not in ALGORITHMS:
+        raise CanonicalJsonError('unknown-algorithm', f'{algorithm!r} is not a hash algorithm a record uses')
     return algorithm + ':' + ALGORITHMS[algorithm](bytes(data)).hexdigest()
 
 

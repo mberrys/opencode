@@ -5,9 +5,18 @@ import { Canonical } from "@opencode/research-record"
 import fs from "node:fs"
 import { StoreError, codeOf } from "./error.js"
 
-/** Schema 2 added the `blobs` table. A schema 1 record still opens: a writer adds the table, a reader reads its files. */
+/**
+ * Schema 2 added the `blobs` table. A schema 1 record still opens: a writer adds the table, a reader reads its files.
+ * Schema 3 is schema 2 hashed with an algorithm other than SHA-256 (`hash_algorithm` in `meta`). A SHA-256 record
+ * stays at 2, so builds from before the choice still read it; they refuse a schema 3 record as unsupported instead of
+ * reporting each of its ids as damaged.
+ */
 export const SCHEMA_VERSION = 2
-const READABLE = [1, SCHEMA_VERSION]
+const SCHEMA_OTHER_HASH = 3
+const READABLE = [1, SCHEMA_VERSION, SCHEMA_OTHER_HASH]
+
+const schemaFor = (algorithm: Canonical.Algorithm) =>
+  algorithm === Canonical.DEFAULT_ALGORITHM ? SCHEMA_VERSION : SCHEMA_OTHER_HASH
 
 export interface CommitRow {
   readonly seq: number
@@ -60,7 +69,15 @@ const SCHEMA = [
  * transaction, so processes opening it at once agree on one schema. Opening waits for locks in its own short steps, as
  * `immediate` does, not in SQLite's backoff; the connection gets its busy timeout once it is open.
  */
-export function openWriter(file: string, projectId: string, busyTimeoutMs: number, algorithm?: Canonical.Algorithm) {
+export function openWriter(
+  file: string,
+  projectId: string,
+  busyTimeoutMs: number,
+  algorithm?: Canonical.Algorithm,
+  /** The algorithm a record created by this call uses when `algorithm` names none; an existing record keeps its own. */
+  prefer?: Canonical.Algorithm,
+) {
+  const created = algorithm ?? prefer ?? Canonical.DEFAULT_ALGORITHM
   const deadline = Date.now() + busyTimeoutMs
   const db = new Database(file, { create: true, strict: true })
   const ready = () => {
@@ -82,7 +99,7 @@ export function openWriter(file: string, projectId: string, busyTimeoutMs: numbe
     if (existing || retry(() => hasMeta(db), deadline)) {
       retry(() => assertMatches(db, projectId, algorithm), deadline)
       const version = retry(() => Number(meta(db, "schema_version")), deadline)
-      if (version !== SCHEMA_VERSION) retry(() => upgrade(db), deadline)
+      if (version === 1) retry(() => upgrade(db), deadline)
       return ready()
     }
     retry(
@@ -93,11 +110,11 @@ export function openWriter(file: string, projectId: string, busyTimeoutMs: numbe
             SCHEMA.forEach((statement) => db.run(statement))
             db.query("INSERT INTO meta(key, value) VALUES (?, ?), (?, ?), (?, ?)").run(
               "schema_version",
-              String(SCHEMA_VERSION),
+              String(schemaFor(created)),
               "project_id",
               projectId,
               "hash_algorithm",
-              algorithm ?? Canonical.DEFAULT_ALGORITHM,
+              created,
             )
           })
           .immediate(),
@@ -194,7 +211,7 @@ function retry<T>(run: () => T, deadline: number): T {
  */
 function upgrade(db: Database) {
   db.transaction(() => {
-    if (Number(meta(db, "schema_version")) === SCHEMA_VERSION) return
+    if (Number(meta(db, "schema_version")) !== 1) return
     db.run(BLOBS)
     db.query("UPDATE meta SET value = ? WHERE key = 'schema_version'").run(String(SCHEMA_VERSION))
   }).immediate()

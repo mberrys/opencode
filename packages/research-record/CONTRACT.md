@@ -30,7 +30,7 @@ Kept from Ivory unchanged.
 A digest names its algorithm before the colon. The registry is closed: `sha256` (SHA-256, FIPS 180-4) and `sha3-256` (SHA3-256, FIPS 202). Both are in Node's `crypto` and Python's `hashlib`, so outside verifiers need no package.
 
 - A project uses one algorithm, fixed when its record is created. SHA-256 is the default; a project created with `sha3-256` (the store's `algorithm` option) hashes everything with it.
-- Every digest in a project names that algorithm: revision ids, blob digests, the exact refs and parent a revision names, a decision's derived object id, an integrity acceptance's `rests`, skill pins, and the commit chain from its genesis. A revision that names two algorithms is refused (`algorithm-mismatch`), and so is a graph whose revisions use two.
+- Every digest in a project names that algorithm: revision ids, blob digests, the exact refs and parent a revision names, a decision's derived object id, an integrity acceptance's `rests`, skill and lens pins, and the commit chain from its genesis. A revision that names two algorithms is refused (`algorithm-mismatch`), and so is a graph whose revisions use two.
 - A digest is checked with the algorithm it names: `parse` recomputes a revision id with its own prefix, and a fragment's text is hashed with its representation digest's.
 - Not done: hashing everything twice (it would double every id), BLAKE3 (outside readers would need a third-party package), and signatures (the record has none; if added, use ML-DSA or SLH-DSA).
 - When to create new projects with `sha3-256`: when a published attack on SHA-256 crosses the thresholds board issue #110 lists, or NIST or NCSC guidance deprecates SHA-256. Existing projects keep their algorithm; their records stay verifiable.

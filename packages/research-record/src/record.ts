@@ -410,7 +410,8 @@ export function create(input: unknown, algorithm: Canonical.Algorithm = Canonica
 
 /**
  * The digests a revision names besides its own id: the files it cites, the exact revisions it depends on, a decision's
- * object id and an integrity acceptance's `rests`. In one project they all use the project's algorithm.
+ * object id, an integrity acceptance's `rests`, and its skill and lens pins. In one project they all use the project's
+ * algorithm.
  */
 export function digests(revision: Preimage): readonly Canonical.Digest[] {
   const named = [
@@ -419,8 +420,19 @@ export function digests(revision: Preimage): readonly Canonical.Digest[] {
     ...(revision.parent === "none" ? [] : [revision.parent.revisionId]),
     ...(revision.kind === "decision" ? [revision.objectId] : []),
     ...(revision.kind === "decision" && revision.body.type === "integrity-acceptance" ? [revision.body.rests] : []),
+    ...pins(revision),
   ]
   return named.filter(Canonical.isDigest)
+}
+
+/** The skill and lens pins a revision carries: a receipt's, a lens choice's and a lens setting's. */
+function pins(revision: Preimage): readonly string[] {
+  const lens = (pin: LensPin | "none") => (pin === "none" ? [] : [pin.digest])
+  if (revision.kind === "receipt")
+    return [...revision.body.skills.map((pin) => pin.digest), ...revision.body.lenses.map((pin) => pin.digest)]
+  if (revision.kind === "judgment" && revision.body.type === "lens-choice") return lens(revision.body.chosen)
+  if (revision.kind === "decision" && revision.body.type === "lens-setting") return lens(revision.body.lens)
+  return []
 }
 
 /** Refuses a revision that names a digest of another algorithm than `algorithm`. */

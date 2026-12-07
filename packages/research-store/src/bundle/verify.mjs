@@ -234,10 +234,11 @@ function checkBlobs(directory, revisions, algorithm, report) {
   revisions.forEach((entry) =>
     blobsOf(entry.revision).forEach((wanted) => {
       if (files.has(wanted)) return
-      // Files are named by hex alone: one project, one algorithm. A digest of another algorithm cannot be one of them.
+      // Files are named by hex alone: one project, one algorithm. A digest of another algorithm cannot be one of them:
+      // the revision mixes algorithms, which is reported as such rather than as a lost file.
       if (algorithmOf(wanted) !== algorithm) {
         files.set(wanted, undefined)
-        return report({ reason: "blob-missing", seq: entry.seq, digest: wanted })
+        return report({ reason: "algorithm-mismatch", seq: entry.seq, digest: wanted })
       }
       const hex = String(wanted).slice(String(wanted).indexOf(":") + 1)
       const file = path.join(directory, "blobs", hex)

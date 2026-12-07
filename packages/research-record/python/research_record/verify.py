@@ -4,7 +4,7 @@ It recomputes a revision's id from its eight preimage fields, checks a quote aga
 skill digest. It shares no code with the TypeScript implementation; both are held to test/vectors/revisions.json.
 """
 
-from .canonical_json import algorithm_of, canonical_digest, hash_hex
+from .canonical_json import ALGORITHMS, algorithm_of, canonical_digest, hash_hex
 
 __all__ = ['PREIMAGE_FIELDS', 'WRITERS', 'VerifyError', 'blob_digest', 'revision_id', 'verify_fragment', 'skill_digest']
 
@@ -35,9 +35,16 @@ class VerifyError(ValueError):
         self.code = code
 
 
+def _known(algorithm):
+    """Refuses an algorithm outside the closed registry, as the TypeScript implementation does."""
+    if type(algorithm) is not str or algorithm not in ALGORITHMS:
+        raise VerifyError('digest-mismatch', repr(algorithm) + ' is not a hash algorithm a record uses')
+    return algorithm
+
+
 def blob_digest(data, algorithm='sha256'):
     """`<algorithm>:` and the hex hash (SHA-256 unless named) of raw bytes. A byte identity is never a JSON identity."""
-    return hash_hex(data, algorithm)
+    return hash_hex(data, _known(algorithm))
 
 
 def revision_id(revision, algorithm='sha256'):
@@ -60,7 +67,7 @@ def revision_id(revision, algorithm='sha256'):
         algorithm = algorithm_of(revision['revisionId'])
         if algorithm is None:
             raise VerifyError('digest-mismatch', "revisionId is not the digest of the revision's preimage")
-    digest = canonical_digest({field: revision[field] for field in PREIMAGE_FIELDS}, algorithm)
+    digest = canonical_digest({field: revision[field] for field in PREIMAGE_FIELDS}, _known(algorithm))
     if 'revisionId' in revision and revision['revisionId'] != digest:
         raise VerifyError('digest-mismatch', "revisionId is not the digest of the revision's preimage")
     return digest
@@ -104,4 +111,4 @@ def verify_fragment(representation_digest, selector, data):
 
 def skill_digest(files, algorithm='sha256'):
     """The canonical digest of a skill's {path: blob digest} file map, in the project's algorithm."""
-    return canonical_digest({path: blob_digest(data, algorithm) for path, data in files.items()}, algorithm)
+    return canonical_digest({path: blob_digest(data, algorithm) for path, data in files.items()}, _known(algorithm))

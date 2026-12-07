@@ -89,6 +89,12 @@ export interface Options {
    * naming another is refused with `algorithm-mismatch`.
    */
   readonly algorithm?: Canonical.Algorithm
+  /**
+   * The hash algorithm of a record created by this call when `algorithm` names none. Unlike `algorithm`, an existing
+   * record of another algorithm is opened as it is, not refused: the choice is made once, inside the transaction that
+   * creates the record.
+   */
+  readonly preferAlgorithm?: Canonical.Algorithm
   /** How long a commit waits for another writer before it is refused with `writer-busy`. */
   readonly busyTimeoutMs?: number
 }
@@ -100,13 +106,21 @@ const MAX_KEY_LENGTH = 256
 export function open(directory: string, options: Options): Store {
   if (!validProjectId(options.projectId))
     throw new StoreError("invalid-argument", "a project id is a non-blank string of at most 256 characters")
+  // Checked before anything is written, so a refused open leaves no directory behind.
+  for (const named of [options.algorithm, options.preferAlgorithm])
+    if (named !== undefined && !Canonical.isAlgorithm(named))
+      throw new StoreError("invalid-argument", `a record hashes with ${Canonical.ALGORITHMS.join(" or ")}`)
   const layout = Layout.of(directory)
   fs.mkdirSync(layout.root, { recursive: true })
   const swept = Blobs.sweep(layout)
   const busyTimeoutMs = options.busyTimeoutMs ?? BUSY_TIMEOUT_MS
-  if (options.algorithm !== undefined && !Canonical.isAlgorithm(options.algorithm))
-    throw new StoreError("invalid-argument", `a record hashes with ${Canonical.ALGORITHMS.join(" or ")}`)
-  const db = Tables.openWriter(layout.database, options.projectId, busyTimeoutMs, options.algorithm)
+  const db = Tables.openWriter(
+    layout.database,
+    options.projectId,
+    busyTimeoutMs,
+    options.algorithm,
+    options.preferAlgorithm,
+  )
   const opened = read(db, layout, options.projectId, Tables.algorithmOf(db))
   const algorithm = opened.reader.algorithm
   // Small blobs admitted and not yet committed, by digest.

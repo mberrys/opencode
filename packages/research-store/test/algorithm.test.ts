@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { Canonical, ResearchRecord } from "@opencode/research-record"
+import { Database } from "bun:sqlite"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
@@ -73,6 +74,33 @@ describe("a SHA3-256 record", () => {
     expect(refusal(() => Store.open(directory, { projectId: PROJECT, algorithm: "sha256" })).code).toBe(
       "algorithm-mismatch",
     )
+  })
+
+  test("is schema 3, so a build that hashes only with SHA-256 refuses it as unsupported", () => {
+    useAlgorithm("sha3-256")
+    const { store, directory } = written()
+    store.close()
+    const raw = new Database(Layout.of(directory).database, { readonly: true })
+    const version = raw.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get()!.value
+    raw.close()
+    expect(version).toBe("3")
+  })
+
+  test("a preferred algorithm creates a record with it, and opens one of the other algorithm as it is", () => {
+    const fresh = project()
+    expect(track(Store.open(fresh, { projectId: PROJECT, preferAlgorithm: "sha3-256" })).algorithm).toBe("sha3-256")
+    useAlgorithm("sha256")
+    const { store, directory } = written()
+    store.close()
+    expect(track(Store.open(directory, { projectId: PROJECT, preferAlgorithm: "sha3-256" })).algorithm).toBe("sha256")
+  })
+
+  test("an unknown algorithm is refused before anything is written", () => {
+    const fresh = path.join(project(), "nested")
+    expect(refusal(() => Store.open(fresh, { projectId: PROJECT, algorithm: "md5" as Canonical.Algorithm })).code).toBe(
+      "invalid-argument",
+    )
+    expect(fs.existsSync(fresh)).toBe(false)
   })
 
   test("refuses a revision made with SHA-256", () => {

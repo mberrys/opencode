@@ -97,12 +97,13 @@ export function blobDigest(bytes: Uint8Array, algorithm: Algorithm = DEFAULT_ALG
 
 /** True when `expected` is the digest of the value, hashed with the algorithm `expected` names. */
 export function digestMatches(value: unknown, expected: Digest) {
-  return digest(value, algorithmOf(expected)) === expected
+  // A string that is not a digest in the closed registry never matches: `md5:` is not hashed, nor is a bare hex.
+  return isDigest(expected) && digest(value, algorithmOf(expected)) === expected
 }
 
 /** True when `expected` is the blob digest of the bytes, hashed with the algorithm `expected` names. */
 export function blobMatches(bytes: Uint8Array, expected: Digest) {
-  return blobDigest(bytes, algorithmOf(expected)) === expected
+  return isDigest(expected) && blobDigest(bytes, algorithmOf(expected)) === expected
 }
 
 /** True for object literals and `Object.create(null)`; false for arrays and class instances. */

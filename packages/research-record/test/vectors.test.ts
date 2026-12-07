@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { describe, expect, test } from "bun:test"
 import { Basis, Canonical, ContractError, Fragment, Graph, Ref, ResearchRecord, Tier } from "../src/index"
 
@@ -268,6 +269,16 @@ describe("a SHA3-256 project (revision 3)", () => {
     )
   })
 
+  test("refuses a receipt whose skill pin is in the other algorithm", () => {
+    const receipt = sha3.revisions.map((vector) => vector.revision).find((revision) => revision.kind === "receipt")
+    const { revisionId: _id, ...preimage } = receipt as ResearchRecord.Revision<"receipt">
+    const pinned = {
+      ...preimage,
+      body: { ...preimage.body, skills: [{ name: "critic", digest: Canonical.digest("skill", "sha256") }] },
+    }
+    expect(refusal(() => ResearchRecord.create(pinned, "sha3-256"))).toBe("algorithm-mismatch")
+  })
+
   test("refuses a graph that mixes the two algorithms", () => {
     const { revisionId: _id, ...preimage } = sha3Named("protocol")
     const other = ResearchRecord.create({ ...preimage, objectId: "protocol-sha256" })
@@ -292,6 +303,14 @@ describe("digests", () => {
     expect(Canonical.isDigest(`sha3-256:${"0".repeat(64)}`)).toBe(true)
     expect(Canonical.isDigest(`sha512:${"0".repeat(64)}`)).toBe(false)
     expect(Canonical.isDigest(`sha3-256:${"0".repeat(63)}`)).toBe(false)
+  })
+
+  test("never match a digest outside the registry", () => {
+    const bytes = new TextEncoder().encode("x")
+    const md5 = `md5:${createHash("md5").update(bytes).digest("hex")}` as Canonical.Digest
+    expect(Canonical.blobMatches(bytes, md5)).toBe(false)
+    expect(Canonical.blobMatches(bytes, "bogus" as Canonical.Digest)).toBe(false)
+    expect(Canonical.digestMatches("x", "bogus" as Canonical.Digest)).toBe(false)
   })
 
   test("match the published SHA3-256 test vector", () => {

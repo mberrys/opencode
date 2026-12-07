@@ -19,16 +19,16 @@ export interface Handle {
 }
 
 /**
- * The hash algorithm a new record is created with: SHA-256, or SHA3-256 when `OPENCODE_RESEARCH_HASH=sha3-256`. It is
- * read only when the record does not exist yet; an existing record keeps the algorithm it was created with.
+ * The hash algorithm a new record is created with: SHA-256, or SHA3-256 when `OPENCODE_RESEARCH_HASH=sha3-256`. The
+ * store applies it only in the transaction that creates the record, so an existing record keeps the algorithm it was
+ * created with, and a database file left by an open that failed before creating one still gets it.
  */
-function creating(directory: string): { readonly algorithm?: Canonical.Algorithm } {
-  if (existsSync(Layout.of(directory).database)) return {}
+function creating(): { readonly preferAlgorithm?: Canonical.Algorithm } {
   const named = process.env.OPENCODE_RESEARCH_HASH
   if (named === undefined || named === "") return {}
   if (!Canonical.isAlgorithm(named))
     throw new Error(`OPENCODE_RESEARCH_HASH is ${named}; a record hashes with ${Canonical.ALGORITHMS.join(" or ")}`)
-  return { algorithm: named }
+  return { preferAlgorithm: named }
 }
 
 export function handle(directory: string, projectId: string): Handle {
@@ -47,7 +47,7 @@ export function handle(directory: string, projectId: string): Handle {
         return current.store
       }
       if (options?.create === false && !existsSync(Layout.of(directory).database)) return undefined
-      const store = Store.open(directory, { projectId, ...creating(directory) })
+      const store = Store.open(directory, { projectId, ...creating() })
       open.set(key, { store, holders: 1 })
       held = true
       // Decode the library's texts in the background, so the first search or grep is as fast as later ones.
