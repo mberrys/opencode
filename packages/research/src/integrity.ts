@@ -33,11 +33,15 @@ import { facts } from "./facts.js"
  * Version 5 adds a sixth, without a model (C8 run C1-Q2-r1, where quotes from a 2024 paper were attributed to "Ranehill
  * et al."): a sentence that names an author or a year as a citation must match the stored metadata of the sources its
  * claim's quotes come from. Version 4 receipts replay as version 4.
+ *
+ * Version 6 relaxes it (Michael, 2026-12-07, after 34 of the 37 findings on C8's answers were honest second-hand
+ * reports): a name none of the cited sources' authors bears passes when the claim's quotes contain it and the sentence
+ * says the finding is reported ("as reported in", "according to", "cited by"). Version 5 receipts replay as version 5.
  */
 
 export const TOOL = "research.integrity"
-export const VERSION = "5"
-export const VERSIONS = ["1", "2", "3", "4", "5"] as const
+export const VERSION = "6"
+export const VERSIONS = ["1", "2", "3", "4", "5", "6"] as const
 export type Version = (typeof VERSIONS)[number]
 export const SCHEMA = "research-integrity@1"
 export const TRANSFORMATION = "research.integrity@1"
@@ -182,7 +186,7 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input, ver
       ...checks,
       decide("source-standing", standing.findings),
       ...(version === "2" ? [] : [decide("unsupported-claim", unsupportedFindings(store, graph, input, claims))]),
-      ...(Number(version) >= 5 ? [decide("attribution", attributionFindings(graph, input, claims))] : []),
+      ...(Number(version) >= 5 ? [decide("attribution", attributionFindings(graph, input, claims, Number(version) >= 6))] : []),
     ],
     disclosed: [...thin.disclosed, ...standing.disclosed],
     standing: standing.read,
@@ -1005,7 +1009,7 @@ function unsupportedFindings(store: Store.Reader, graph: Graph.Graph, input: Inp
  * The finding's key names the claim and the citation as written, so it survives a redraft of the rest of the
  * sentence, and it rests on the claim and its evidence: new evidence on the claim reopens an acceptance.
  */
-function attributionFindings(graph: Graph.Graph, input: Input, claims: Claims) {
+function attributionFindings(graph: Graph.Graph, input: Input, claims: Claims, reported: boolean) {
   const at = input.asOfSeq
   const citedBy = claims.map((claim) =>
     claim === undefined
@@ -1037,6 +1041,7 @@ function attributionFindings(graph: Graph.Graph, input: Input, claims: Claims) {
         .join(" "),
       elsewhere: citedBy.filter((_, other) => other !== index).flat(),
       library: held,
+      reported,
     }
     return found.flatMap((mention) => {
       const problem = Attribution.problem(mention, cited, context)

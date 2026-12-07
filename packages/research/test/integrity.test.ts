@@ -729,7 +729,7 @@ describe("sources with a notice (#59)", () => {
     )
     const v5 = JSON.parse(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "5", bytes)!))
     expect(v5.checks.map((item: { check: string }) => item.check)).toEqual([...Integrity.CHECKS])
-    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "6", bytes)).toBeUndefined()
+    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "7", bytes)).toBeUndefined()
   })
 })
 
@@ -959,5 +959,61 @@ describe("author citations", () => {
       ),
     ).toEqual([undefined])
     expect(check("Ranehill et al. find it.", [western, { authors: [] }])).toEqual([undefined])
+  })
+})
+
+describe("second-hand reports (version 6)", () => {
+  // Fixtures from #141's classification of the 37 version 5 findings on C8's answers: 1 true misattribution, 2
+  // unhedged second-hand, 34 hedged second-hand. The cited source is Barel et al. (2024), which reports Ranehill 2015.
+  const barel = { authors: [{ family: "Barel" }, { family: "Cohen" }], year: 2024, title: "Power posing revisited" }
+  const REPORTS = "Ranehill et al. (2015) found no effect of power posing on testosterone or cortisol."
+  const SILENT = "Hormonal effects of the original study did not replicate."
+  const flagged = (sentence: string, quoted: string, reported: boolean) =>
+    Attribution.mentions(sentence).flatMap((mention) => {
+      const problem = Attribution.problem(mention, [barel], {
+        sentence,
+        quoted,
+        elsewhere: [],
+        library: () => [barel],
+        reported,
+      })
+      return problem === undefined ? [] : [problem]
+    })
+
+  test("a hedged report whose quote names the author passes at version 6, and failed at version 5", () => {
+    for (const sentence of [
+      "As summarised in an umbrella review, Ranehill et al. (2015) found no hormonal effect.",
+      "A later commentary reports that Ranehill et al. found no effect on testosterone.",
+      "According to a secondary paper, Ranehill et al. (2015) found no effect.",
+      "Ranehill et al. (2015), as reported in a 2024 review, found no effect on cortisol.",
+      "The null hormonal result of Ranehill et al. is cited by a later replication.",
+      "The 2024 study describes Ranehill et al. as having failed to replicate the hormone effects.",
+      "Ranehill et al. (2015) is described as the largest replication.",
+      "Ranehill et al. is described only second-hand.",
+    ]) {
+      expect(flagged(sentence, REPORTS, true)).toEqual([])
+      expect(flagged(sentence, REPORTS, false)).toEqual([{ kind: "author", name: "Ranehill" }])
+    }
+  })
+
+  test("the C8 misattribution and unhedged second-hand reports are still refused", () => {
+    // C1-Q2-r1: the quote is Barel's and does not name Ranehill, and the sentence does not say it is reported.
+    expect(flagged("Ranehill et al. describe the original study's hormone results.", SILENT, true)).toEqual([
+      { kind: "author", name: "Ranehill" },
+    ])
+    // A hedge does not help when the quote never names the author.
+    expect(flagged("As reported in a review, Ranehill et al. found no effect.", SILENT, true)).toEqual([
+      { kind: "author", name: "Ranehill" },
+    ])
+    // The quote names Ranehill, but the sentence credits the finding as if Ranehill were cited directly.
+    expect(flagged("Ranehill et al. (2015) found no effect on testosterone.", REPORTS, true)).toEqual([
+      { kind: "author", name: "Ranehill" },
+    ])
+  })
+
+  test("the verdict is version 6 by default; \"describe\" alone does not say a finding is reported", () => {
+    expect(Integrity.VERSION).toBe("6")
+    expect(Attribution.reports("Ranehill et al. describe the original results.")).toBe(false)
+    expect(Attribution.reports("as described by Barel et al.")).toBe(true)
   })
 })

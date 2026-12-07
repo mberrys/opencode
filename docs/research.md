@@ -49,7 +49,11 @@ Rosenfeld, 2011)") must match the stored authors and year of the sources its cla
 C8 found quotes from a 2024 paper credited to "Ranehill et al."): a name none of them wrote, or a year more than three
 years from that author's source, refuses the draft. It passes a name from the source's title, an author of a source
 another sentence cites (a contrast), and a second-hand report the sentence owns up to ("Smith (2024), citing Ranehill
-et al. (2015)", with the name in the quote). A single name before a year counts as an author only when the library
+et al. (2015)", with the name in the quote). Integrity version 6 (Michael, 2026-12-07) also passes a name the claim's
+quotes contain when the sentence says the finding is reported ("as reported in", "according to", "cited by", "as
+summarised in a review", "a commentary reports that"): on C8's answers, 34 of version 5's 37 findings were such honest
+second-hand reports. A name the quotes never contain, or one credited as if cited directly, still refuses the draft;
+version 5 verdicts replay as version 5. A single name before a year counts as an author only when the library
 holds a work by that name, or when the claim's quotes name it and the sentence names no author of the cited sources
 (the one-author form of the C8 case), so "Brexit (2016)" and "the United States (2019)" are left alone; words before
 a comma ("Similarly, Western (2011)") are not read as co-authors, and a given name never matches; a source with no stored authors leaves the sentence

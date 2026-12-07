@@ -194,6 +194,36 @@ export interface Context {
    * it is an author of one of these.
    */
   readonly library: () => readonly Cited[]
+  /**
+   * Version 6 (Michael, 2026-12-07): a name none of the cited sources' authors bears passes when the claim's quotes
+   * contain it and the sentence says the finding is reported ("as reported in", "according to", "cited by").
+   */
+  readonly reported?: boolean
+}
+
+/**
+ * Words that say a finding comes second-hand: "as reported in", "according to", "cited by", "reviewed in", "as
+ * summarised in an umbrella review", "a later commentary reports that", "the 2024 study describes", "is described as",
+ * "second-hand". A sentence that has its own words for the study ("Ranehill et al. describe the original") does not. Read as version 6 reads them: a change to
+ * this list is a new check version.
+ */
+const REPORTED = new RegExp(
+  [
+    String.raw`\b(?:reported|cited|reviewed|summari[sz]ed|described|noted|discussed|quoted|recounted|surveyed|synthesi[sz]ed)\s+(?:in|by)\b`,
+    String.raw`\baccording\s+to\b`,
+    String.raw`\b(?:citing|quoting)\b`,
+    String.raw`\b(?:reports?|notes?|describes?|summari[sz]es?|recounts?|cites?)\s+that\b`,
+    String.raw`\b(?:review|reviews|commentary|comment|meta-analysis|summary|secondary\s+(?:paper|source|account|study))\b[^.;]*?\b(?:reports?|reported|notes?|noted|describes?|described|summari[sz]es?|summari[sz]ed|cites?|cited|recounts?)\b`,
+    String.raw`\b(?:study|studies|paper|papers|authors|review|reviews|commentary|replication|replications)\s+(?:describes?|identif(?:y|ies)|reports?|notes?|lists?|cites?|summari[sz]es?|says?)\b`,
+    String.raw`\b(?:is|are|was|were)\s+(?:described|reported|listed|cited|summari[sz]ed)\s+(?:as|by|in)\b`,
+    String.raw`\bsecond-?hand\b`,
+  ].join("|"),
+  "i",
+)
+
+/** True when a sentence says its finding is reported by another work, as version 6 reads it. */
+export function reports(sentence: string) {
+  return REPORTED.test(sentence)
 }
 
 /**
@@ -235,6 +265,7 @@ export function problem(mention: Mention, sources: readonly Cited[], context: Co
     })
     if (titled) continue
     if (wanted.every((word) => quoted.has(word)) && sources.some(named)) continue
+    if (context.reported === true && wanted.every((word) => quoted.has(word)) && reports(context.sentence)) continue
     if (context.elsewhere.some((source) => authored(name, source))) continue
     return { kind: "author", name }
   }
