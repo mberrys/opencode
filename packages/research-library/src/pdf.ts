@@ -52,6 +52,8 @@ interface Line {
   readonly page: number
   readonly size: number
   box: Box
+  /** Read by OCR from the page's scan, not taken from a text layer. */
+  readonly ocr?: true
 }
 
 /** A page's lines, and its height and bottom edge in the units of the lines' boxes (the bottom need not be y = 0). */
@@ -342,10 +344,12 @@ async function recognise(engine: Ocr.Engine, images: readonly Scan[], page: numb
       const base = Math.min(at(left, line.baseline)[1], at(right, line.baseline)[1])
       const size = round(line.size * scale)
       lines.push({
-        text: line.text,
+        // Tesseract reads a printed opening double quote as cent signs (`¢¢ the organic`, `1¢¢ Darwin's`).
+        text: line.text.replace(/¢[¢‘’']?(?=\s?["“‘]?\p{L})/gu, "“"),
         page,
         size,
         box: [round(Math.min(...xs)), round(base), round(Math.max(...xs)), round(base + size)],
+        ocr: true,
       })
     }
   }
@@ -816,6 +820,14 @@ const FOOTNOTE_START = /^(?:\d{1,3}|[*†‡§¹²³⁴⁵⁶⁷⁸⁹⁰]+)(?=[
  */
 const OCR_FOOTNOTE_START =
   /^(?:\d{1,3}|[*†‡§¹²³⁴⁵⁶⁷⁸⁹⁰]+|[Il'’°]\s?(?=["“‘\s]*\p{Lu})|[a-e]\s(?=\p{Lu}))(?=[\s\p{L}("“‘'])/u
+/**
+ * Our own OCR reads a superscript note number as a stray mark as well: `! New York`, `® Bul. 195`, `YE. A. Ross` (a
+ * superscript 1 before an initial). Only a line Tesseract read is tested for these.
+ */
+const READ_FOOTNOTE_START = /^(?:[!®©¢°*]\s?(?=["“‘]?[\p{Lu}\d])|Y(?=\p{Lu}\.))/u
+
+const startsNote = (line: Line) =>
+  OCR_FOOTNOTE_START.test(line.text) || (line.ocr === true && READ_FOOTNOTE_START.test(line.text))
 
 /**
  * The lines that are footnotes. On each page, the candidates are the lines set smaller than the body that sit below
@@ -881,14 +893,14 @@ function footnotes(lines: readonly Line[], body: number, leading: number) {
         leading > 0 &&
         above.box[1] - top.box[1] <= pitch * 1.25 &&
         above.box[1] - top.box[1] < leading * 0.8 &&
-        OCR_FOOTNOTE_START.test(above.text)
+        startsNote(above)
       )
         column.unshift(above)
       // The first note is the first line that starts like one. Further down than the top, that needs a second sign,
       // or a quoted list's `705 in good standing` would pass: the line before ends a sentence, or a gap wider than
       // the spacing of the lines after it sets it apart.
       const first = column.findIndex((line, at) => {
-        if (!OCR_FOOTNOTE_START.test(line.text)) return false
+        if (!startsNote(line)) return false
         const before = column[at - 1]
         const after = column[at + 1]
         if (before === undefined || SENTENCE_END.test(before.text)) return true
