@@ -1,16 +1,18 @@
 export * as Tools from "./tools.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Add, Fetch, Find, Receipt, Script, Standing } from "@opencode/research-library"
+import { Add, Fetch, Find, Pinned, Receipt, Script, Standing } from "@opencode/research-library"
 import { Ref } from "@opencode/research-record"
 import type { Store } from "@opencode/research-store"
 import type { Session } from "@opencode/schema/session"
 import { unattended } from "@opencode/schema/session-metadata"
 import { Tool } from "@opencode/schema/tool"
 import { Effect, Option, Schema } from "effect"
+import fs from "node:fs"
+import { isIP } from "node:net"
 import path from "node:path"
 import { Evidence } from "./evidence.js"
-import { GATE } from "./gate.js"
+import { GATE, local } from "./gate.js"
 import { Integrity } from "./integrity.js"
 import { sources } from "./skills.js"
 
@@ -299,8 +301,10 @@ export const install = Effect.fn("ResearchTools.install")(function* (
           const call = yield* callOf(tool)
           const started = Receipt.now(call)
           const asked = yield* allow(tool)
+          const quiet = yield* unattendedSession(tool.sessionID)
           const works = yield* Effect.tryPromise({
-            try: () => scholar(input.query, input.limit ?? 20, (url) => asked(url).catch(() => false)),
+            try: () =>
+              pinned(quiet, () => scholar(input.query, input.limit ?? 20, (url) => asked(url).catch(() => false))),
             catch: failure,
           })
           const written = yield* Effect.try({
@@ -335,6 +339,12 @@ export const install = Effect.fn("ResearchTools.install")(function* (
         Effect.gen(function* () {
           // A relative path names a file in the project, and reading it goes through the session's rules.
           const file = input.file === undefined ? undefined : path.resolve(ctx.location.directory, input.file)
+          // The record is not a work: its text is what agents wrote, and adding it would let a model's words pass for a
+          // source's (a DOI an unattended run may add, a quote).
+          if (file !== undefined && inside(store().layout.root, file))
+            return yield* Effect.fail(
+              new Tool.Error({ message: "The research record is not a work, so it cannot be added." }),
+            )
           if (file !== undefined)
             yield* ctx.permission.assert({
               sessionID: tool.sessionID,
@@ -348,14 +358,16 @@ export const install = Effect.fn("ResearchTools.install")(function* (
           const quiet = yield* unattendedSession(tool.sessionID)
           const added = yield* Effect.tryPromise({
             try: () =>
-              Add.add(
-                store(),
-                { ...input, ...(file === undefined ? {} : { file }) },
-                {
-                  ...call,
-                  allow: (url) => asked(url).catch(() => false),
-                  ...(quiet ? { render: false as const } : {}),
-                },
+              pinned(quiet, () =>
+                Add.add(
+                  store(),
+                  { ...input, ...(file === undefined ? {} : { file }) },
+                  {
+                    ...call,
+                    allow: (url) => asked(url).catch(() => false),
+                    ...(quiet ? { render: false as const } : {}),
+                  },
+                ),
               ),
             catch: failure,
           })
@@ -402,11 +414,13 @@ export const install = Effect.fn("ResearchTools.install")(function* (
           const quiet = yield* unattendedSession(tool.sessionID)
           const works = yield* Effect.tryPromise({
             try: () =>
-              Add.addMany(store(), input.works, {
-                ...call,
-                allow: (url) => asked(url).catch(() => false),
-                ...(quiet ? { render: false as const } : {}),
-              }),
+              pinned(quiet, () =>
+                Add.addMany(store(), input.works, {
+                  ...call,
+                  allow: (url) => asked(url).catch(() => false),
+                  ...(quiet ? { render: false as const } : {}),
+                }),
+              ),
             catch: failure,
           })
           return {
@@ -439,12 +453,16 @@ export const install = Effect.fn("ResearchTools.install")(function* (
         Effect.gen(function* () {
           const call = yield* callOf(tool)
           const asked = yield* allow(tool)
+          const quiet = yield* unattendedSession(tool.sessionID)
           const ids = yield* Effect.try({
             try: () => input.sources?.map((source) => Find.outline(store(), source).source.objectId),
             catch: failure,
           })
           const result = yield* Effect.tryPromise({
-            try: () => Standing.refresh(store(), ids, { ...call, allow: (url) => asked(url).catch(() => false) }),
+            try: () =>
+              pinned(quiet, () =>
+                Standing.refresh(store(), ids, { ...call, allow: (url) => asked(url).catch(() => false) }),
+              ),
             catch: failure,
           })
           return {
@@ -1249,6 +1267,18 @@ export function resolveRun<E>(
 }
 
 /**
+ * Runs a library call; in an unattended session its fetches connect only to the addresses they checked, never to this
+ * machine or a private network, so DNS rebinding cannot reach one either (`Pinned`).
+ */
+const pinned = <T>(quiet: boolean, work: () => Promise<T>) =>
+  quiet
+    ? Pinned.run(
+        { refuse: (address) => local(isIP(address) === 6 ? `http://[${address}]/` : `http://${address}/`) },
+        work,
+      )
+    : work()
+
+/**
  * A URL's site: its host name's last two labels, lower case, without a trailing dot. Two hosts of one site share it,
  * such as export.arxiv.org and arxiv.org. Text that is no URL is its own site, which then matches no request.
  */
@@ -1303,4 +1333,17 @@ async function scholar(query: string, limit: number, allow: Fetch.Options["allow
           },
         ],
   )
+}
+
+/** True when `file`, symbolic links followed where it exists, is `root` or inside it. */
+function inside(root: string, file: string) {
+  const real = (at: string) => {
+    try {
+      return fs.realpathSync(at)
+    } catch {
+      return path.resolve(at)
+    }
+  }
+  const relative = path.relative(real(root), real(file))
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
 }

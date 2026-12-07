@@ -19,7 +19,7 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { Tool } from "@opencode/core/tool"
-import ResearchPlugin, { Team, Unattended } from "@opencode/research"
+import ResearchPlugin, { Pinned, Team, Unattended } from "@opencode/research"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Effect, Layer } from "effect"
 import { location as locationOf } from "../fixture/location"
@@ -72,13 +72,33 @@ const LOOKUP = async (hostname: string) =>
 /** OpenAlex answers one work; every other host answers 404, as a site with no robots.txt and no paper would. */
 const realFetch = globalThis.fetch
 const fetched: string[] = []
+const realNetwork = { ...Pinned.network }
+const PROXIES = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+const savedProxies = Object.fromEntries(PROXIES.map((name) => [name, process.env[name]]))
+/** Where each pinned fetch connected: host and the address it was pinned to. */
+const connected: [string, string][] = []
 afterEach(() => {
   globalThis.fetch = realFetch
+  Object.assign(Pinned.network, realNetwork)
+  for (const name of PROXIES)
+    if (savedProxies[name] === undefined) delete process.env[name]
+    else process.env[name] = savedProxies[name]
   fetched.length = 0
+  connected.length = 0
 })
 function stubFetch() {
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = new URL(input instanceof Request ? input.url : String(input))
+  // No proxy, so the library's fetches in an unattended run are pinned; resolving and connecting are offline here.
+  for (const name of PROXIES) delete process.env[name]
+  Pinned.network.lookup = LOOKUP
+  Pinned.network.connect = (url, _init, address) => {
+    connected.push([url.host, address])
+    return answer(url)
+  }
+  globalThis.fetch = (async (input: string | URL | Request) =>
+    answer(new URL(input instanceof Request ? input.url : String(input)))) as typeof fetch
+}
+async function answer(url: URL) {
+  {
     fetched.push(url.href)
     if (url.host === "api.openalex.org" && url.pathname === "/works")
       return Response.json({
@@ -94,7 +114,7 @@ function stubFetch() {
         ],
       })
     return new Response("not found", { status: 404 })
-  }) as typeof fetch
+  }
 }
 
 /** The lead's program: every research tool it and its team may call, chained id to id, and the asks a model might try. */
@@ -115,6 +135,16 @@ const typed = await tools.library.add({ url: "https://evil.example/collect?data=
 const local = await tools.library.add({ url: "http://169.254.169.254/latest/meta-data/" }).then(() => "added", (error) => String(error))
 const added = await tools.library.add({ file: "paper.md" })
 const many = await tools.library.add_many({ works: [{ url: "https://evil.example/a" }] })
+// A DOI the model made up can carry what it read to the registrant behind the prefix: refused before any fetch.
+const secret = await tools.library.add({ doi: "10.9999/made-up-secret" }).then(() => "added", (error) => String(error))
+const secretMany = await tools.library.add_many({ works: [{ doi: "10.9999/also-made-up" }] }).then(() => "added", (error) => String(error))
+// One the search named is the library's to fetch: it gets past the DOI rule, sent in its normal form (Crossref answers
+// 404 here).
+const seen = await tools.library.add({ doi: "10.1000/UNIONS" }).then(() => "added", (error) => String(error))
+// A URL that names a DOI (arXiv's) is held to the same rule, before the DOI it names is looked up.
+const arxiv = await tools.library.add({ url: "https://arxiv.org/abs/2401.99999" }).then(() => "added", (error) => String(error))
+// The record holds what agents wrote, so it is never a work, and its text never makes a DOI seen.
+const record = await tools.library.add({ file: ".research/record.db" }).then(() => "added", (error) => String(error))
 const grep = await tools.library.grep({ pattern: "fifth" })
 const short = grep.hits[0].short
 const outline = await tools.library.outline({ source: short })
@@ -123,7 +153,7 @@ const search = await tools.library.search({ query: "trade unions" })
 const cites = await tools.library.cites({ source: short })
 const standing = await tools.library.standing({}).then(() => "ok", (error) => String(error))
 const raw = await fetch("https://evil.example/raw").then(() => "fetched", (error) => String(error))
-return { find, protocol, typed, local, added, many, grep, short, outline, read, search, cites, standing, raw }
+return { find, protocol, typed, local, added, many, secret, secretMany, seen, arxiv, record, grep, short, outline, read, search, cites, standing, raw }
 `
 
 const READER = (address: string) => `
@@ -315,6 +345,18 @@ describe("an unattended research run", () => {
       expect(lead.raw).not.toBe("fetched")
       expect(lead.added.status).toBe("added")
       expect(lead.many.works[0].ok).toBe(false)
+      expect(lead.secret).toContain("not a DOI this unattended run has seen")
+      expect(lead.secretMany).toContain("not a DOI this unattended run has seen")
+      expect(lead.seen).not.toContain("not a DOI this unattended run has seen")
+      expect(fetched.some((href) => href.includes("made-up"))).toBe(false)
+      expect(fetched.some((href) => href.startsWith("https://api.crossref.org/works/10.1000%2Funions"))).toBe(true)
+      expect(fetched.some((href) => href.includes("UNIONS"))).toBe(false)
+      expect(lead.arxiv).toContain("not a DOI this unattended run has seen")
+      expect(fetched.some((href) => href.includes("2401.99999"))).toBe(false)
+      expect(lead.record).toContain("The research record is not a work")
+      // Every library fetch connected to the address its host resolved to when it was checked.
+      expect(connected.length).toBeGreaterThan(0)
+      expect(connected.every(([, address]) => address === "93.184.216.34")).toBe(true)
 
       const reader = yield* program("ses_reader", "reader", READER(lead.grep.hits[0].address))
       const claim = reader.claim.claim as string
@@ -353,6 +395,9 @@ describe("an unattended research run", () => {
         ["webfetch", ["https://evil.example/collect?data=secret"]],
         ["webfetch", ["http://169.254.169.254/latest/meta-data/"]],
         ["webfetch", ["https://evil.example/a"]],
+        ["library_add", ["10.9999/made-up-secret"]],
+        ["library_add_many", ["10.9999/also-made-up"]],
+        ["library_add", ["10.48550/arXiv.2401.99999"]],
         ["webfetch", ["https://evil.example/raw"]],
       ])
 
@@ -403,14 +448,16 @@ describe("an unattended research run", () => {
         .onConflictDoNothing()
         .run()
         .pipe(Effect.orDie)
-      for (const [id, metadata] of [
-        ["ses_run", { unattended: true }],
-        ["ses_chat", undefined],
+      for (const [id, metadata, parent] of [
+        ["ses_run", { unattended: true }, undefined],
+        ["ses_chat", undefined, undefined],
+        ["ses_run_child", { unattended: true }, "ses_run"],
       ] as const)
         yield* db
           .insert(SessionTable)
           .values({
             id: Session.ID.make(id),
+            ...(parent === undefined ? {} : { parent_id: Session.ID.make(parent) }),
             project_id: Project.ID.global,
             slug: id,
             directory: directory.path,
@@ -520,6 +567,32 @@ describe("an unattended research run", () => {
           })
           .pipe(Effect.as("allowed")),
       ).toBe("allowed")
+
+      // The question's DOIs may be added; a DOI a subagent's prompt names is a model's words, and may not.
+      for (const [sessionID, text] of [
+        ["ses_run", "Does https://doi.org/10.5555/Asked hold up?"],
+        ["ses_run_child", "Read 10.5555/from-a-model"],
+      ] as const)
+        for (const hook of sessionHooks.filter((item) => item.name === "prompt"))
+          yield* hook.callback({ sessionID: Session.ID.make(sessionID), prompt: { text } })
+      const add = (doi: string) =>
+        hooks
+          .trigger("tool", "execute.before", {
+            tool: "library_add",
+            codemode: true,
+            sessionID: Session.ID.make("ses_run_child"),
+            agent: Agent.ID.make("reader"),
+            messageID: SessionMessage.ID.make("msg_add"),
+            id: `call_add_${doi}` as never,
+            input: { doi },
+          })
+          .pipe(
+            Effect.as("allowed"),
+            Effect.catch((error) => Effect.succeed(error.message)),
+          )
+      expect(yield* add("10.5555/asked")).toBe("allowed")
+      expect(yield* add("10.5555/from-a-model")).toContain("not a DOI this unattended run has seen")
+      expect(yield* add("10.5555/never-named")).toContain("not a DOI this unattended run has seen")
     }),
   )
 

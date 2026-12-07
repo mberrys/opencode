@@ -304,6 +304,39 @@ function occurrences(text: string, term: string) {
   return count
 }
 
+// Each tree's whole text, lower case, for `mentions`: kept as long as the tree is.
+const lowered = new WeakMap<Tree.Structure, string>()
+
+/**
+ * True when any work in the library prints `needle` as a whole token (compared in lower case; trailing punctuation
+ * aside), in any node: body, notes or reference list. Used to tell a DOI the library has seen from one a model made up.
+ */
+export function mentions(reader: Store.Reader, needle: string) {
+  const wanted = needle.toLowerCase()
+  if (wanted === "") return false
+  return texts(reader, undefined).some((located) => {
+    const tree = located.tree
+    const text =
+      lowered.get(tree) ??
+      lowered
+        .set(
+          tree,
+          tree.nodes
+            .map((node) => node.text)
+            .join("\n")
+            .toLowerCase(),
+        )
+        .get(tree)!
+    for (let index = text.indexOf(wanted); index !== -1; index = text.indexOf(wanted, index + 1))
+      if (
+        !/[a-z0-9._-]/.test(text[index - 1] ?? "") &&
+        /^[.,;:)\]}]*([\s"'<>\\]|$)/.test(text.slice(index + wanted.length))
+      )
+        return true
+    return false
+  })
+}
+
 function texts(reader: Store.Reader, source: string | Ref.Exact | undefined) {
   const graph = reader.graph()
   const chosen = source === undefined ? Workspace.entries(graph) : [entryOf(graph, source)]

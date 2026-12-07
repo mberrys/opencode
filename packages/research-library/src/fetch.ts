@@ -1,5 +1,6 @@
 export * as Fetch from "./fetch.js"
 
+import { Pinned } from "./pinned.js"
 import type { Polite } from "./polite.js"
 
 export interface Options {
@@ -54,7 +55,8 @@ export async function get(url: string | URL, options: Options): Promise<Fetched>
     if (admitted !== undefined && !admitted.ok) throw new FetchError("robots", admitted.reason)
     // The time limit runs from when the request is sent, not from while it waited its turn at the host.
     const signal = AbortSignal.timeout(options.timeoutMs ?? 20_000)
-    const response = await (options.fetch ?? fetch)(current, {
+    // Inside `Pinned.run`, the request goes only to the address checked for it.
+    const response = await (Pinned.current() ?? options.fetch ?? fetch)(current, {
       redirect: "manual",
       signal,
       headers: { "user-agent": "opencode-research/1" },
