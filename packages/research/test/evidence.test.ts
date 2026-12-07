@@ -373,7 +373,7 @@ describe("a run", () => {
       ],
     })
     expect(answered.markdown).toContain(
-      "Found by the critic. Contradicts the claim (the part “Union decline explains about a fifth of the rise”): Critics point to trade rather than to union decline.",
+      "The critic found this. Contradicts the claim (the part “Union decline explains about a fifth of the rise”): Critics point to trade rather than to union decline.",
     )
     expect(answered.markdown).toContain("The critic searched for sources that dispute this and found none.")
     expect(lib.store.verify().ok).toBe(true)
@@ -425,16 +425,16 @@ describe("a run", () => {
     })
     expect(answered.markdown).toContain("## Unanswered questions")
     // A source is named by what a reader knows it by, never by its record id: this file has no title or author.
-    expect(answered.markdown).toContain("Untitled document added from a file (n.d.).")
+    expect(answered.markdown).toContain("Untitled local file (n.d.).")
     expect(answered.markdown).not.toContain("source-")
     expect(answered.markdown).toContain(
       "Union decline explains about a fifth of the rise. [1, quoted] More work is needed. [**unsupported**]",
     )
-    expect(answered.markdown).toContain("Quoted. Cited once in the answer.")
+    expect(answered.markdown).toContain("Quoted. The answer cites it once.")
     expect(answered.markdown).toContain("> Union decline explains about a fifth of the rise in wage inequality.")
     expect(answered.markdown).toContain("## Open items")
     expect(answered.markdown).toContain(
-      "Note 1 has not yet been checked for sources that dispute it. **[Run Critic Now]**",
+      "Note 1: no critic has searched yet for sources that dispute it. **[Run Critic Now]**",
     )
     expect(answered.markdown).not.toContain("Next step")
     const page = Answer.render(lib.store, answered.answer, "fragment")
@@ -531,7 +531,7 @@ describe("a computation", () => {
     })
     const answered = answer(run.lib, run.started.run, claimed.claim)
     expect(answered.markdown).toContain("Union density fell by about two thirds. [1, computed]")
-    expect(answered.markdown).toContain("Computed. Cited once in the answer.")
+    expect(answered.markdown).toContain("Computed. The answer cites it once.")
     expect(answered.markdown).toContain(
       "Calculation: `(before - after) / before * 100`, with after = 11, before = 35, gives 68.57.",
     )
@@ -597,8 +597,8 @@ describe("a computation", () => {
       .run(new TextEncoder().encode('{"expression":"1","inputs":{}}'), receipt.body.step.script.digest)
     raw.close()
     const markdown = refused(run.lib, run.started.run, claimed.claim)
-    expect(markdown).toContain("Unsupported. Cited once in the answer.")
-    expect(markdown).toContain("Run again, it does not give the recorded result.")
+    expect(markdown).toContain("Unsupported. The answer cites it once.")
+    expect(markdown).toContain("Rerunning it gives a different result from the recorded one.")
     expect((await Evidence.check(run.lib.store, run.started.run)).replay).toMatchObject({ ok: false, mismatches: 1 })
   })
 
@@ -634,7 +634,7 @@ describe("a computation", () => {
       text: "Union density fell by 99 percent.",
       evidence: [{ computation: artifact.objectId, role: "supports" }],
     })
-    expect(refused(run.lib, run.started.run, claimed.claim)).toContain("Unsupported. Cited once in the answer.")
+    expect(refused(run.lib, run.started.run, claimed.claim)).toContain("Unsupported. The answer cites it once.")
     expect((await Evidence.check(run.lib.store, run.started.run)).replay.entries).toContainEqual(
       expect.objectContaining({ step: "script research.compute", status: "mismatch" }),
     )
@@ -789,7 +789,7 @@ describe("the answer renderer", () => {
       [undefined, "unsupported"],
     ])
     expect(run.written.markdown.match(/> Union density fell from 35% to 11% between 1979 and 2019\./g)).toHaveLength(1)
-    expect(run.written.markdown).toContain("Cited twice in the answer.")
+    expect(run.written.markdown).toContain("The answer cites it twice.")
     // The stored answer renders the same Markdown later, with no session and no model.
     expect(AnswerRender.markdown(view)).toBe(run.written.markdown)
 

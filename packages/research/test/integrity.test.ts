@@ -214,9 +214,7 @@ describe("the integrity check before an answer", () => {
       ["unsupported-claim", "pass"],
     ])
     expect(written.markdown).toContain("## Integrity checks")
-    expect(written.markdown).toContain(
-      "- **Judged enough:** Sub-question unions: The full text states the figures directly.",
-    )
+    expect(written.markdown).toContain("- **Sufficient evidence:** Unions. The full text states the figures directly.")
     expect(view.integrity?.judged).toHaveLength(1)
     expect(AnswerRender.markdown(view)).toBe(written.markdown)
     expect(AnswerRender.html(view)).toContain('<section class="integrity">')
@@ -250,7 +248,7 @@ describe("the integrity check before an answer", () => {
       ],
     })
     expect(written.markdown).toContain(
-      "- **! Numbers:** Accepted by you: every number appears in a quoted passage or a calculation result.",
+      "- **! Numbers:** You accepted the finding: every number appears in a quoted passage or a calculation result.",
     )
   })
 
@@ -673,7 +671,9 @@ describe("sources with a notice (#59)", () => {
     const written = lib.compose([{ text: DRAFT, claim: lib.claimed.claim }])
     const view = Answer.read(lib.store, written.answer)
     expect(view.integrity?.unchecked).toBe(1)
-    expect(written.markdown).toContain("- **Not checked:** 1 cited source, for retractions or corrections.")
+    expect(written.markdown).toContain(
+      "- **Lookup skipped:** The check did not look up 1 cited source for retractions or corrections.",
+    )
     expect(Integrity.standing(lib.store, lib.store.graph(), lib.started.run).unchecked).toHaveLength(1)
   })
 
@@ -683,7 +683,7 @@ describe("sources with a notice (#59)", () => {
     answered(lib, [RETRACTION])
     const view = Answer.read(lib.store, written.answer)
     expect(view.claims[0]?.notices?.[0]).toMatchObject({ status: "retracted", since: true })
-    expect(AnswerRender.markdown(view)).toContain("This was learned after the answer was checked.")
+    expect(AnswerRender.markdown(view)).toContain("The record learned this after the integrity check ran.")
   })
 
   test("recorded verdicts replay to the same digest after later answers land past their fence", async () => {

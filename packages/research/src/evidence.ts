@@ -1495,7 +1495,7 @@ function untitled(graph: Graph.Graph, source: Ref.Exact) {
     const url = new URL(from.body.retrieved.from)
     return `Untitled page at ${url.host}${url.pathname === "/" ? "" : url.pathname}`
   }
-  return "Untitled document added from a file"
+  return "Untitled local file"
 }
 
 /** The receipt that keeps a request an unattended run denied because nobody was present to approve it (unattended.ts). */

@@ -156,7 +156,7 @@ const TIER_LABEL: Record<Tier, string> = {
 
 const TIER_MEANING: Record<Tier, string> = {
   quoted: "a source says it, and the note quotes the passage word for word",
-  computed: "calculated from quoted figures, and the calculation gives the same result when run again",
+  computed: "a calculation on quoted figures gives it, and rerunning the calculation gives the same result",
   adopted: "you reviewed the claim and accepted it",
   unsupported: "nothing in the research record holds up as support for it",
 }
@@ -171,12 +171,12 @@ const ROLE: Record<string, string> = {
 }
 
 const FLAG: Record<string, string> = {
-  "abstract-only": "only the abstract was read",
+  "abstract-only": "the reader read only the abstract",
   secondary: "secondary source",
-  ocr: "text read by OCR",
-  "agent-metadata": "citation details were filled in by the agent, not checked",
+  ocr: "the text comes from OCR",
+  "agent-metadata": "the agent filled in the citation details and nobody checked them",
   contested: "contested",
-  stale: "the source has changed since it was quoted",
+  stale: "the source changed after the reader quoted it",
   rejected: "you rejected this claim",
 }
 
@@ -236,14 +236,14 @@ function formulaOf(computation: Computation): {
   readonly inputs?: string
   readonly result?: string
 } {
-  if (computation.script === undefined) return { missing: "the stored calculation cannot be read" }
+  if (computation.script === undefined) return { missing: "the record cannot read the stored calculation" }
   const parsed = parse(computation.script) as { expression?: unknown; inputs?: unknown } | undefined
   const value = (parse(computation.result ?? "") as { value?: unknown } | undefined)?.value
   if (typeof parsed?.expression !== "string")
     return {
       formula: computation.script,
       ...(computation.result === undefined
-        ? { missing: "its stored result cannot be read" }
+        ? { missing: "the record cannot read its stored result" }
         : { result: computation.result }),
     }
   const inputs =
@@ -254,7 +254,7 @@ function formulaOf(computation: Computation): {
     formula: parsed.expression,
     ...(inputs.length === 0 ? {} : { inputs: inputs.join(", ") }),
     ...(value === undefined
-      ? { missing: "its stored result cannot be read" }
+      ? { missing: "the record cannot read its stored result" }
       : { result: typeof value === "number" ? round(value) : JSON.stringify(value) }),
   }
 }
@@ -289,10 +289,10 @@ export type Action = keyof typeof ACTION
 function owedText(item: Owed): { text: string; action: Action } {
   const named = item.claim === undefined ? `“${item.text}”` : `Note ${item.claim}`
   if (item.kind === "critic")
-    return { text: `${named} has not yet been checked for sources that dispute it.`, action: "critic" }
+    return { text: `${named}: no critic has searched yet for sources that dispute it.`, action: "critic" }
   if (item.kind === "evidence") return { text: `${named} has no evidence.`, action: "evidence" }
   return {
-    text: `The question “${item.text}” has neither a supported claim nor a recorded gap.`,
+    text: `No claim answers the question “${item.text}”, and no gap records the search.`,
     action: "subquestion",
   }
 }
@@ -347,7 +347,7 @@ function quoteRole(quote: Quote) {
   const note = quote.note.trim() === "" ? "." : `: ${sentenceOf(quote.note)}`
   const part =
     quote.disputes === undefined || quote.disputes.trim() === "" ? "" : ` (the part “${quote.disputes.trim()}”)`
-  if (quote.detractor) return `Found by the critic. ${role(quote.role)}${part}${note}`
+  if (quote.detractor) return `The critic found this. ${role(quote.role)}${part}${note}`
   return quote.role === "supports" ? "" : `${role(quote.role)}.`
 }
 
@@ -363,7 +363,7 @@ function statusOf(claim: Claim) {
 
 const STANDING: Record<string, string> = {
   retracted: "Retracted",
-  "retracted-unconfirmed": "Flagged as retracted (OpenAlex only, not confirmed)",
+  "retracted-unconfirmed": "OpenAlex alone lists it as retracted",
   concern: "Expression of concern",
   "needs-review": "Notice needs review",
   corrected: "Corrected",
@@ -374,12 +374,12 @@ export const standingLabel = (status: string) => STANDING[status] ?? capitalize(
 /** A notice on a cited source, naming the source by its citation. */
 function noticeText(notice: Notice, references: ReadonlyMap<number, string>) {
   const source = (references.get(notice.source) ?? `Source ${notice.source}`).replace(/\.+$/, "")
-  return `${standingLabel(notice.status)}. ${source} is ${notice.detail.trim().replace(/\.$/, "")}.${notice.since ? " This was learned after the answer was checked." : ""}`
+  return `${standingLabel(notice.status)}. ${source} is ${notice.detail.trim().replace(/\.$/, "")}.${notice.since ? " The record learned this after the integrity check ran." : ""}`
 }
 
 const CHECK: Record<string, string> = {
   "invented-number": "Every number appears in a quoted passage or a calculation result",
-  method: "The method is described as the record shows it",
+  method: "The answer describes the method as the record shows it",
   "thin-evidence": "The critic judged the evidence for each question enough",
   "source-standing": "No claim rests on a retracted source or one under an expression of concern",
   "unsupported-claim": "No sentence cites a claim its quotes do not support",
@@ -399,7 +399,7 @@ const checkName = (check: string) => CHECK[check] ?? capitalize(check.replaceAll
 /** The sign and tone of a check's result, the same in Markdown and on the chip. */
 const CHECK_MARK = {
   pass: { slot: "✓", tone: "quoted", word: "passed" },
-  accepted: { slot: "!", tone: "warning", word: "accepted by you" },
+  accepted: { slot: "!", tone: "warning", word: "you accepted the finding" },
   fail: { slot: "✗", tone: "unsupported", word: "failed" },
 } as const
 
@@ -411,7 +411,7 @@ function checksSummary(integrity: Integrity | undefined) {
   if (failed === 0 && accepted === 0) return `All ${count(integrity.checks.length, "integrity check")} passed.`
   return `Integrity checks: ${and([
     ...(failed === 0 ? [] : [`${failed} failed`]),
-    ...(accepted === 0 ? [] : [`${accepted} accepted by you`]),
+    ...(accepted === 0 ? [] : [`${accepted} you accepted`]),
     `${integrity.checks.length - failed - accepted} passed`,
   ])}.`
 }
@@ -451,15 +451,23 @@ function integrityItems(view: View, integrity: Integrity) {
       ...integrity.disclosed.map((item) => note("Disclosed", sentenceOf(item.detail.trim()))),
       ...((integrity.unchecked ?? 0) === 0
         ? []
-        : [note("Not checked", `${count(integrity.unchecked!, "cited source")}, for retractions or corrections.`)]),
+        : [
+            note(
+              "Lookup skipped",
+              `The check did not look up ${count(integrity.unchecked!, "cited source")} for retractions or corrections.`,
+            ),
+          ]),
       ...(integrity.judged ?? []).map((item) => {
-        // The verdict words it "the critic judged the evidence on <subject> enough: <reason>"; the label says the first half.
-        const parts = /^the critic judged the evidence on (.+?) enough:\s*(.*)$/is.exec(item.detail.trim())
+        // The verdict words it "the critic judged the evidence on <subject> enough: <reason>"; the label says the first
+        // half, so the row reads "Sufficient evidence | Unions. The full text states the figures directly."
+        const parts = /^the critic judged the evidence on (?:sub-question )?(.+?) enough:\s*(.*)$/is.exec(
+          item.detail.trim(),
+        )
         return note(
-          "Judged enough",
+          "Sufficient evidence",
           parts === null
             ? sentenceOf(item.detail)
-            : `${capitalize(parts[1]!)}: ${sentenceOf(parts[2]!.replace(/^\w/, (first) => first.toLowerCase()))}`,
+            : `${capitalize(sentenceOf(parts[1]!))} ${capitalize(sentenceOf(parts[2]!))}`,
         )
       }),
     ],
@@ -481,7 +489,7 @@ const DENIED_HEADING = "Needed your approval"
 function summaryOf(view: View) {
   const checks = checksSummary(view.integrity)
   if (view.sentences.length === 0) return `The answer has no sentences.${checks === "" ? "" : ` ${checks}`}`
-  return `${count(view.sentences.length, "sentence")}: ${tierCounts(view)}.${checks === "" ? "" : ` ${checks}`} Each sentence ends with the number of its note and how it is backed.`
+  return `${count(view.sentences.length, "sentence")}: ${tierCounts(view)}.${checks === "" ? "" : ` ${checks}`} Each sentence ends with the number of its note and what backs it.`
 }
 
 const TIER_NAMES = new Set<string>(TIERS)
@@ -518,7 +526,7 @@ export function markdown(view: View) {
     return [
       `**${claim.number}. ${sentenceOf(claim.text)}**`,
       "",
-      `${status.tier}${status.caveats === "" ? "" : ` (${status.caveats})`}.${status.disputed === "" ? "" : ` ${status.disputed}`} Cited ${times(claim.citedBy.length)} in the answer.${claim.superseded ? " The claim has been revised since; this is the revision the answer cites." : ""}`,
+      `${status.tier}${status.caveats === "" ? "" : ` (${status.caveats})`}.${status.disputed === "" ? "" : ` ${status.disputed}`} The answer cites it ${times(claim.citedBy.length)}.${claim.superseded ? " The claim changed since; this note shows the version the answer cites." : ""}`,
       "",
       ...(claim.notices ?? []).flatMap((notice) => [
         noticeText(notice, references).replace(/^[^.]*\./, (label) => `**${label}**`),
@@ -533,7 +541,7 @@ export function markdown(view: View) {
       ...claim.computations.flatMap((computation) => {
         const shown = formulaOf(computation)
         return [
-          `Calculation${shown.formula === undefined ? "" : `: ${code(shown.formula)}${shown.inputs === undefined ? "" : `, with ${shown.inputs}`}${shown.result === undefined ? "" : `, gives ${shown.result}`}`}.${shown.missing === undefined ? "" : ` **Note that ${shown.missing}.**`}${computation.role === "supports" ? "" : ` ${role(computation.role)}.`}${computation.replayed ? "" : " **Run again, it does not give the recorded result.**"}`,
+          `Calculation${shown.formula === undefined ? "" : `: ${code(shown.formula)}${shown.inputs === undefined ? "" : `, with ${shown.inputs}`}${shown.result === undefined ? "" : `, gives ${shown.result}`}`}.${shown.missing === undefined ? "" : ` **Note that ${shown.missing}.**`}${computation.role === "supports" ? "" : ` ${role(computation.role)}.`}${computation.replayed ? "" : " **Rerunning it gives a different result from the recorded one.**"}`,
           "",
         ]
       }),
@@ -682,14 +690,14 @@ function htmlNote(claim: Claim, references: ReadonlyMap<number, string>) {
   )
   const computations = claim.computations.map((computation) => {
     const shown = formulaOf(computation)
-    return `<figure class="calculation">${shown.formula === undefined ? `<strong class="warning">The stored calculation cannot be read.</strong>` : `<pre><code>${escape(shown.formula)}</code></pre>`}${shown.inputs === undefined ? "" : `<span class="inputs">with ${escape(shown.inputs)}</span>`}${shown.result === undefined ? "" : `<span class="result">= ${escape(shown.result)}</span>`}${shown.missing === undefined ? "" : `<strong class="warning">${escape(capitalize(shown.missing))}.</strong>`}${computation.role === "supports" && computation.replayed ? "" : `<figcaption>${computation.role === "supports" ? "" : `${escape(role(computation.role))}.`}${computation.replayed ? "" : ` <strong class="warning">Run again, it does not give the recorded result.</strong>`}</figcaption>`}</figure>`
+    return `<figure class="calculation">${shown.formula === undefined ? `<strong class="warning">The record cannot read the stored calculation.</strong>` : `<pre><code>${escape(shown.formula)}</code></pre>`}${shown.inputs === undefined ? "" : `<span class="inputs">with ${escape(shown.inputs)}</span>`}${shown.result === undefined ? "" : `<span class="result">= ${escape(shown.result)}</span>`}${shown.missing === undefined ? "" : `<strong class="warning">${escape(capitalize(shown.missing))}.</strong>`}${computation.role === "supports" && computation.replayed ? "" : `<figcaption>${computation.role === "supports" ? "" : `${escape(role(computation.role))}.`}${computation.replayed ? "" : ` <strong class="warning">Rerunning it gives a different result from the recorded one.</strong>`}</figcaption>`}</figure>`
   })
   return [
     `<div class="note" id="note-${int(claim.number)}" data-claim="${escape(claim.id)}">`,
     `<p class="claim">${chip({ tone: tierClass(claim.tier), slot: String(int(claim.number)), label: TIER_LABEL[tierClass(claim.tier)] })} ${escape(sentenceOf(claim.text))}</p>`,
     `<p class="status">${status.caveats === "" ? "" : `<span class="caveats">${escape(status.caveats)}</span>`}${status.disputed === "" ? "" : `<span class="caveats">${escape(status.disputed)}</span>`}</p>`,
     ...(claim.superseded
-      ? [`<p class="aside">The claim has been revised since; this is the revision the answer cites.</p>`]
+      ? [`<p class="aside">The claim changed since; this note shows the version the answer cites.</p>`]
       : []),
     ...(claim.notices ?? []).map(
       (notice) =>
@@ -717,7 +725,7 @@ function htmlOwed(view: View, items: readonly Owed[]) {
     })
     if (item.claim === undefined) return `<li>${escape(shown.text)} ${action}</li>`
     const lead = chip({ tone: "note", slot: String(int(item.claim)), label: "note", href: `#note-${int(item.claim)}` })
-    const rest = escape(shown.text.replace(/^Note \d+ /, ""))
+    const rest = escape(shown.text.replace(/^Note \d+:? /, ""))
     return `<li class="row">${lead}<span>${capitalize(rest)} ${action}</span></li>`
   })
 }
