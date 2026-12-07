@@ -5,7 +5,7 @@ import { AnswerRender } from "@opencode/research/answer-render"
 import { Effect } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
-import { open, print, short } from "./shared"
+import { open, print, scopedReported, short } from "./shared"
 
 export default Runtime.handler(
   Commands.commands.research.commands.export,
@@ -23,7 +23,7 @@ export default Runtime.handler(
       ...answers,
     ])
     if (!exported.verified.ok) process.exitCode = 2
-  }, Effect.scoped),
+  }, scopedReported),
 )
 
 /**

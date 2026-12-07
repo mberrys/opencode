@@ -2,7 +2,7 @@ import { Effect, Option } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { add, researcher, terminal } from "./researcher"
-import { openWriter, print, short } from "./shared"
+import { openWriter, print, scopedReported, short } from "./shared"
 
 export default Runtime.handler(
   Commands.commands.research.commands.add,
@@ -29,5 +29,5 @@ export default Runtime.handler(
       added.representation === undefined ? "no text extracted" : "text extracted",
       ...added.notes,
     ])
-  }, Effect.scoped),
+  }, scopedReported),
 )

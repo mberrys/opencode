@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
-import { open, print, resolve } from "./shared"
+import { open, print, resolve, scopedReported } from "./shared"
 
 export default Runtime.handler(
   Commands.commands.research.commands.show,
@@ -14,5 +14,5 @@ export default Runtime.handler(
     const revision = reader.latest(id)
     if (revision === undefined) return yield* Effect.fail(new Error(`no object has the id ${input.id}`))
     yield* print([JSON.stringify(revision, null, 2)])
-  }, Effect.scoped),
+  }, scopedReported),
 )

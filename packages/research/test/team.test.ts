@@ -293,7 +293,7 @@ describe("skill pins", () => {
     const byAgent = Map.groupBy(receipts, (receipt) =>
       receipt.context === "none" ? "none" : receipt.context.initiator.id,
     )
-    expect([...byAgent.keys()].toSorted()).toEqual(["build", "reader", "research", "writer"])
+    expect([...byAgent.keys()].toSorted()).toEqual(["build", "critic", "reader", "research", "writer"])
     for (const [agent, written] of byAgent)
       for (const receipt of written) {
         if (receipt.kind !== "receipt") throw new Error("expected a receipt")
@@ -321,6 +321,7 @@ async function harness() {
     ["ses-lead", { agent: "research", tokens: none }],
     ["ses-reader", { parentID: "ses-lead", agent: "reader", tokens: none }],
     ["ses-writer", { parentID: "ses-lead", agent: "writer", tokens: none }],
+    ["ses-critic", { parentID: "ses-lead", agent: "critic", tokens: none }],
     ["ses-general", { parentID: "ses-lead", agent: "general", tokens: none }],
   ])
   const hooks = new Map<string, ((event: any) => Effect.Effect<void, unknown>)[]>()
@@ -350,17 +351,24 @@ async function harness() {
     Effect.runPromise(Effect.forEach(hooks.get(name) ?? [], (hook) => hook(event), { discard: true }))
   const execute = (name: string, input: unknown, sessionID: string, agent: string) =>
     Effect.runPromise(
-      tools
-        .get(name)
-        .execute(input, { sessionID, agent, id: `call-${(calls += 1)}`, messageID: "m" }) as Effect.Effect<any, unknown>,
+      tools.get(name).execute(input, { sessionID, agent, id: `call-${(calls += 1)}`, messageID: "m" }) as Effect.Effect<
+        any,
+        unknown
+      >,
     )
   const refusal = (event: { tool: string; agent: string; sessionID: string; input: unknown }) =>
     // The event itself, as core passes it, so a hook that replaces its input is seen.
-    trigger("tool.execute.before", Object.assign(event, { codemode: false, messageID: "m", id: "call", ...event })).then(
+    trigger(
+      "tool.execute.before",
+      Object.assign(event, { codemode: false, messageID: "m", id: "call", ...event }),
+    ).then(
       () => undefined,
       (error: { message?: string }) => String(error?.message ?? error),
     )
-  /** A run as a lead and a reader leave it: a protocol, one claim on `unions` and a gap on `trade`. */
+  /**
+   * A run as a lead, a reader and the critic leave it: a protocol, one claim on `unions` whose evidence the critic
+   * judged enough, and a gap on `trade`.
+   */
   const team = async () => {
     const started = (await execute("protocol", plan, "ses-lead", "research")).output as { run: string }
     const added = await Add.add(
@@ -368,7 +376,13 @@ async function harness() {
       { file: path.join(directory, "paper.md") },
       {
         program: Tools.PROGRAM,
-        context: { run: "none", session: "ses-setup", message: "m", call: "c", initiator: { voice: "agent", id: "build" } },
+        context: {
+          run: "none",
+          session: "ses-setup",
+          message: "m",
+          call: "c",
+          initiator: { voice: "agent", id: "build" },
+        },
         allow: () => false,
       },
     )
@@ -388,9 +402,25 @@ async function harness() {
     const grep = await execute("grep", { pattern: "tariff" }, "ses-reader", "reader")
     await execute(
       "gap",
-      { subquestion: "trade", missing: "No source here measures trade.", searched: [grep.output.receipt], close: "Add trade studies." },
+      {
+        subquestion: "trade",
+        missing: "No source here measures trade.",
+        searched: [grep.output.receipt],
+        close: "Add trade studies.",
+      },
       "ses-reader",
       "reader",
+    )
+    await execute(
+      "thin",
+      {
+        subquestion: "unions",
+        claims: [claim.output.claim],
+        verdict: "enough",
+        reason: "The full text states the decomposition.",
+      },
+      "ses-critic",
+      "critic",
     )
     return { run: started.run, claim: claim.output.claim as string, read }
   }
@@ -413,3 +443,16 @@ async function harness() {
       ),
   }
 }
+
+describe("the lead's subagents", () => {
+  test("the research lead may send its team and no other agent, such as one from the user's own config", () => {
+    const lead = agents().all.get("research")!.permissions
+    const sends = (agent: string) =>
+      lead.findLast(
+        (rule) =>
+          (rule.action === "*" || rule.action === "subagent") && (rule.resource === "*" || rule.resource === agent),
+      )?.effect
+    expect(["reader", "critic", "writer"].map(sends)).toEqual(["allow", "allow", "allow"])
+    expect(["researcher", "general", "explore"].map(sends)).toEqual(["deny", "deny", "deny"])
+  })
+})

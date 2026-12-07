@@ -8,6 +8,7 @@ import { Tools } from "./tools.js"
 
 export { Capture } from "./capture.js"
 export { Team } from "./team.js"
+export { Unattended } from "./unattended.js"
 
 // The research harness. Core registers it only when the `research` flag is on.
 export default Plugin.define({
@@ -18,7 +19,7 @@ export default Plugin.define({
     const store = () => record.get()!
     yield* Effect.addFinalizer(() => Effect.sync(record.release))
 
-    yield* Tools.install(ctx, store)
+    yield* Tools.install(ctx, store, () => record.get({ create: false }))
     yield* Team.install(ctx, store)
     yield* ctx.agent.transform((editor) => Agents.install(editor, ctx.location.directory))
     yield* ctx.skill.transform((editor) => skills.forEach((skill) => editor.add(skill)))

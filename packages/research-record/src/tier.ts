@@ -42,22 +42,12 @@ export function derive(input: {
   if (graph.entry(input.claim).seq > input.asOfSeq)
     throw new ContractError("invalid-history", "the claim is later than the fence")
   const rulings = attested(graph, input.asOfSeq)
-  const evidence = referring(graph, input.claim.objectId, input.asOfSeq).filter(
-    (revision): revision is ResearchRecord.Revision<"evidence"> =>
-      revision.kind === "evidence" && Ref.equals(revision.body.claim, input.claim),
-  )
+  const evidence = evidenceOn(graph, input.claim, input.asOfSeq)
   const ruled = (challenge: Ref.Exact) =>
     rulings.some(
       (revision) => revision.body.type === "challenge-ruling" && Ref.equals(revision.body.challenge, challenge),
     )
-  // Upheld rulings are found from the rulings themselves, so revising the challenge afterwards cannot erase one.
-  const upheld = (target: Ref.Exact) =>
-    rulings.some(
-      (revision) =>
-        revision.body.type === "challenge-ruling" &&
-        revision.body.ruling === "upheld" &&
-        challenges(graph.get(revision.body.challenge), target),
-    )
+  const upheld = (target: Ref.Exact) => upheldIn(graph, rulings, target)
   const open = (target: Ref.Exact) =>
     [
       ...referring(graph, target.objectId, input.asOfSeq).filter((revision) => revision.kind === "judgment"),
@@ -125,6 +115,33 @@ export function derive(input: {
     ...(adoption?.ruling === "reject" ? ["rejected" as const] : []),
   ]
   return { tier, flags: flags.toSorted() }
+}
+
+/** The head evidence on exactly this claim revision at the fence, in commit order. */
+function evidenceOn(graph: Graph.Graph, claim: Ref.Exact, asOfSeq: number) {
+  return referring(graph, claim.objectId, asOfSeq).filter(
+    (revision): revision is ResearchRecord.Revision<"evidence"> =>
+      revision.kind === "evidence" && Ref.equals(revision.body.claim, claim),
+  )
+}
+
+/** Upheld rulings are found from the rulings themselves, so revising the challenge afterwards cannot erase one. */
+function upheldIn(graph: Graph.Graph, rulings: readonly Decision[], target: Ref.Exact) {
+  return rulings.some(
+    (revision) =>
+      revision.body.type === "challenge-ruling" &&
+      revision.body.ruling === "upheld" &&
+      challenges(graph.get(revision.body.challenge), target),
+  )
+}
+
+/**
+ * The evidence on a claim revision that counts toward its tier at the fence: every head evidence on exactly that
+ * revision, less any whose challenge a standing ruling upheld. The integrity check reads the same set.
+ */
+export function counting(graph: Graph.Graph, claim: Ref.Exact, asOfSeq: number) {
+  const rulings = attested(graph, asOfSeq)
+  return evidenceOn(graph, claim, asOfSeq).filter((item) => !upheldIn(graph, rulings, ResearchRecord.refOf(item)))
 }
 
 export interface Field {

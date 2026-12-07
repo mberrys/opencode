@@ -4,6 +4,15 @@ The research record's wire contract. Pure: no I/O, no OpenCode imports. The stor
 
 Sources: the foundation's Provenance section (record kinds, three voices, tiers), Ivory's `ivory-research@1` (hash method, exact refs, fragments, claim basis), and the 1.1 lens decision (board issue #6).
 
+## Revisions
+
+A revision of `research-record@1` only adds a variant to a closed union (a judgment or decision type, a step, a refusal). Every revision written under an earlier revision still parses, with the same id, so no schema string changes. Changing an existing variant or field still needs a new schema. A reader that meets a variant it does not know refuses it as `unsupported-schema`, naming the revision it reads, and an export's `manifest.json` names the revision that wrote it (`contractRevision`).
+
+| Revision | Date       | Adds                                                                               |
+| -------- | ---------- | ---------------------------------------------------------------------------------- |
+| 1        | 2026-11    | The contract as first frozen                                                       |
+| 2        | 2026-12-06 | The `integrity` and `disputed-part` judgments and the `integrity-acceptance` decision (board issue #63) |
+
 ## Identity
 
 Kept from Ivory unchanged.
@@ -82,27 +91,30 @@ Parsing refuses unknown fields, unsupported schemas, a voice the kind does not a
 
 ### Judgment variants
 
-| `type`        | Fields                                                                                                                                                                                                                |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `screening`   | `source: Ref<source>`, `protocol: Ref<protocol>`, `call: "include" \| "exclude" \| "unsure"`                                                                                                                          |
-| `support`     | `evidence: Ref<evidence>`, `opinion: "supports" \| "partly"`. A negative opinion is a `challenge`                                                                                                                     |
-| `challenge`   | `evidence: Ref<evidence>`, `grounds: "clipped" \| "out-of-context" \| "does-not-support" \| "secondary" \| "other"`                                                                                                   |
-| `gap`         | `protocol: Ref<protocol>`, `subquestion`, `missing`, `searched: non-empty Ref<receipt>[]`, `close`. A gap without its searches is refused (principle 6). The `evidence.gap` call's receipt names the gap in `written` |
-| `metadata`    | `source: Ref<source>`, `field`, `value: Json` (an agent's proposed citation field)                                                                                                                                    |
-| `lens-choice` | `subject: non-empty ExactRef[]`, `chosen: LensPin \| "none"`                                                                                                                                                          |
+| `type`        | Fields                                                                                                                                                                                                                                                                              |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `screening`   | `source: Ref<source>`, `protocol: Ref<protocol>`, `call: "include" \| "exclude" \| "unsure"`                                                                                                                                                                                        |
+| `support`     | `evidence: Ref<evidence>`, `opinion: "supports" \| "partly"`. A negative opinion is a `challenge`                                                                                                                                                                                   |
+| `challenge`   | `evidence: Ref<evidence>`, `grounds: "clipped" \| "out-of-context" \| "does-not-support" \| "secondary" \| "other"`                                                                                                                                                                 |
+| `gap`         | `protocol: Ref<protocol>`, `subquestion`, `missing`, `searched: non-empty Ref<receipt>[]`, `close`. A gap without its searches is refused (principle 6). The `evidence.gap` call's receipt names the gap in `written`                                                               |
+| `metadata`    | `source: Ref<source>`, `field`, `value: Json` (an agent's proposed citation field)                                                                                                                                                                                                  |
+| `lens-choice` | `subject: non-empty ExactRef[]`, `chosen: LensPin \| "none"`                                                                                                                                                                                                                        |
+| `integrity`   | `mode` (an open name: `thin-evidence`, the critic's call on whether a sub-question's evidence is enough, resting on its claims and their counting evidence; later `strawman`), `verdict: "pass" \| "fail"`, `rests: non-empty ExactRef[]` (sorted, any kind). A model-judged integrity verdict (revision 2). The deterministic checks are the program's measurements and are recorded as artifacts, never as a judgment |
+| `disputed-part` | `evidence: Ref<evidence>`, `part` (words of the evidence's claim, copied exactly, hedges included). Which part of the claim a detractor disputes (revision 2). The graph refuses it unless the evidence challenges or qualifies its claim and the claim's text contains `part` |
 
 ### Decision variants
 
 A decision's `objectId` is derived from its `type` and subject, so the object's head is "the latest ruling" on that subject.
 
-| `type`             | Fields                                                                                           |
-| ------------------ | ------------------------------------------------------------------------------------------------ |
-| `adoption`         | `claim: Ref<claim>`, `evidence: Ref<evidence>[]` (what was read), `ruling: "adopt" \| "reject"`  |
-| `challenge`        | `evidence: Ref<evidence>`, `grounds` (as in judgments)                                           |
-| `challenge-ruling` | `challenge: Ref<judgment \| decision>`, `ruling: "upheld" \| "dismissed"`                        |
-| `metadata`         | `source: Ref<source>`, `field`, `value: Json` (the researcher's citation field)                  |
-| `lens-setting`     | `subject: non-empty ExactRef[]`, `lens: LensPin \| "none"`, `overrides: Ref<judgment> \| "none"` |
-| `lens-adoption`    | `manifest: Ref<artifact>`, `ruling: "adopt" \| "reject"`                                         |
+| `type`                 | Fields                                                                                                                                                                                                                                                                                                              |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `adoption`             | `claim: Ref<claim>`, `evidence: Ref<evidence>[]` (what was read), `ruling: "adopt" \| "reject"`                                                                                                                                                                                                                     |
+| `challenge`            | `evidence: Ref<evidence>`, `grounds` (as in judgments)                                                                                                                                                                                                                                                              |
+| `challenge-ruling`     | `challenge: Ref<judgment \| decision>`, `ruling: "upheld" \| "dismissed"`                                                                                                                                                                                                                                           |
+| `metadata`             | `source: Ref<source>`, `field`, `value: Json` (the researcher's citation field)                                                                                                                                                                                                                                     |
+| `lens-setting`         | `subject: non-empty ExactRef[]`, `lens: LensPin \| "none"`, `overrides: Ref<judgment> \| "none"`                                                                                                                                                                                                                    |
+| `lens-adoption`        | `manifest: Ref<artifact>`, `ruling: "adopt" \| "reject"`                                                                                                                                                                                                                                                            |
+| `integrity-acceptance` | `protocol: Ref<protocol>`, `check`, `finding` (the finding's key in its check), `rests: Digest` (the canonical digest of the sorted refs the finding rests on), `verdict: Ref<artifact>` (the verdict the researcher read). Subject: the protocol object, `check` and `finding`. The reason is required. Revision 2 |
 
 `attestation` is `{ level: "tty" \| "tui-gesture" \| "unattested", surface }`. An agent can run shell commands, so a ruling only counts toward a tier when its level is not `unattested`.
 

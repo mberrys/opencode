@@ -58,6 +58,8 @@ const USAGE =
   "Usage: /loop <goal> | /loop watch <what to watch> (or /goal <objective>: a quick loop with no metric) | status | tree | runs [node] | logs <node> | prune <node> [reason] | pause | resume | clear | budget [rounds=N] [minutes=N] [usd=N] | adopt <proposal> | reject <proposal>"
 /** Lines of each replicate's log that /loop logs shows. */
 const LOG_TAIL = 40
+/** Children read per page when adding up a loop's spend or finding its workers. */
+const CHILD_PAGE = 100
 /** How often the watchdog checks the time and dollar limits of running loops. */
 const WATCH_EVERY = Duration.seconds(30)
 
@@ -232,16 +234,34 @@ export const Plugin = define({
       return undefined
     })
 
+    /** Every direct child of a session, page by page: a long loop sends far more than one page of workers. */
+    const children = (sessionID: string): Effect.Effect<ReadonlyArray<Session.Info>> =>
+      Effect.gen(function* () {
+        type Page = { data: ReadonlyArray<Session.Info>; cursor?: { next?: unknown } }
+        const all: Session.Info[] = []
+        let cursor: unknown = undefined
+        for (;;) {
+          const page: Page | undefined = yield* ctx.session
+            .list((cursor === undefined
+              ? { parentID: Session.ID.make(sessionID), limit: CHILD_PAGE }
+              : { cursor, limit: CHILD_PAGE }) as never)
+            .pipe(
+              Effect.map((value) => value as Page),
+              Effect.orElseSucceed(() => undefined),
+            )
+          if (page === undefined) return all
+          all.push(...page.data)
+          if (page.data.length < CHILD_PAGE || page.cursor?.next === undefined) return all
+          cursor = page.cursor.next
+        }
+      })
+
     /** Spend of a session and every session below it, in USD, as core already records it. */
     const spend = (sessionID: string): Effect.Effect<number> =>
       Effect.gen(function* () {
         const session = yield* ctx.session.get({ sessionID: Session.ID.make(sessionID) }).pipe(Effect.option)
         const own = Option.isSome(session) ? Number(session.value.cost) : 0
-        const children = yield* ctx.session.list({ parentID: Session.ID.make(sessionID), limit: 100 } as never).pipe(
-          Effect.map((page) => (page as { data: ReadonlyArray<Session.Info> }).data),
-          Effect.orElseSucceed(() => []),
-        )
-        const below = yield* Effect.forEach(children, (child) => spend(child.id))
+        const below = yield* Effect.forEach(yield* children(sessionID), (child) => spend(child.id))
         return below.reduce((sum, value) => sum + value, own)
       })
 
@@ -261,9 +281,8 @@ export const Plugin = define({
     })
 
     const descendants = (sessionID: string): Effect.Effect<ReadonlyArray<string>> =>
-      ctx.session.list({ parentID: Session.ID.make(sessionID), limit: 100 } as never).pipe(
-        Effect.map((page) => (page as { data: ReadonlyArray<Session.Info> }).data.map((child) => child.id as string)),
-        Effect.orElseSucceed(() => [] as string[]),
+      children(sessionID).pipe(
+        Effect.map((page) => page.map((child) => child.id as string)),
         Effect.flatMap((children) =>
           Effect.forEach(children, (child) => descendants(child).pipe(Effect.map((below) => [child, ...below]))),
         ),
@@ -272,11 +291,16 @@ export const Plugin = define({
 
     /** Stops the loop's work: only the user extends a limit, so the lead and its workers are interrupted. */
     const halt = Effect.fn("LoopPlugin.halt")(function* (sessionID: string, reason: string) {
-      const loop = yield* read(sessionID)
-      if (loop?.status !== "active" && loop?.status !== "setup") return
-      yield* lock.withPermits(1)(
-        write(sessionID, { ...loop, status: "paused", reason, updatedAt: yield* Clock.currentTimeMillis }),
+      // Read under the lock, so a /loop clear or a move that lands meanwhile is not written over with a stale copy.
+      const paused = yield* lock.withPermits(1)(
+        Effect.gen(function* () {
+          const loop = yield* read(sessionID)
+          if (loop?.status !== "active" && loop?.status !== "setup") return false
+          yield* write(sessionID, { ...loop, status: "paused", reason, updatedAt: yield* Clock.currentTimeMillis })
+          return true
+        }),
       )
+      if (!paused) return
       const sessions = [sessionID, ...(yield* descendants(sessionID))]
       yield* Effect.forEach(
         sessions,
@@ -584,7 +608,14 @@ export const Plugin = define({
               const result = yield* measure(before, item, before.contract!.command, false)
               const loop = yield* update(sessionID, (loop) =>
                 Effect.gen(function* () {
-                  const current = LoopModel.node(loop, item.id)!
+                  // The run takes minutes: the loop may have been cleared, or a new one started, while it ran.
+                  const current = loop.id === before.id ? LoopModel.node(loop, item.id) : undefined
+                  if (current === undefined)
+                    return yield* Effect.fail(
+                      new Tool.Error({
+                        message: `The loop was cleared or replaced while ${item.id} ran, so its result was not recorded. Logs: ${result.logs.join(", ")}`,
+                      }),
+                    )
                   // Pruned (or otherwise decided) while it ran: keep the decision, still record the run.
                   if (current.status === "rejected" || current.status === "promoted")
                     return replace(loop, { ...current, runs: [...current.runs, result] })
@@ -963,14 +994,11 @@ export const Plugin = define({
         if (loop === undefined || (loop.status !== "active" && loop.status !== "setup")) return
         if (loop.boot !== boot()) {
           // Runs block inside loop_run, so one cut off by the restart left no answer: it stays provisional.
-          yield* lock.withPermits(1)(
-            write(event.sessionID, {
-              ...loop,
-              status: "paused",
-              reason: "The server restarted while the loop was running",
-              updatedAt: yield* Clock.currentTimeMillis,
-            }),
-          )
+          yield* applyIfActive(event.sessionID, loop.id, (current) => ({
+            ...current,
+            status: "paused",
+            reason: "The server restarted while the loop was running",
+          }))
           return
         }
         if (event.background.some((work) => work.kind !== "shell" && work.sessionID === event.sessionID)) return

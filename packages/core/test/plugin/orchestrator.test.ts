@@ -279,15 +279,19 @@ describe("OrchestratorPlugin", () => {
     }),
   )
 
-  const sending = (kind: string, model: string, body: unknown, beta?: string) =>
+  const sending = (kind: string, model: string, body: unknown, beta?: string, path = "/v1/messages") =>
     ({
       sessionID: childID,
       agent: "general",
       model: { id: model, providerID: "anthropic" },
       kind,
-      request: new Request("https://api.anthropic.com/v1/messages", {
+      request: new Request(`https://api.anthropic.com${path}`, {
         method: "POST",
-        headers: { "content-type": "application/json", ...(beta ? { "anthropic-beta": beta } : {}) },
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(JSON.stringify(body).length),
+          ...(beta ? { "anthropic-beta": beta } : {}),
+        },
         body: JSON.stringify(body),
       }),
     }) as unknown as SessionHttpRequest
@@ -300,6 +304,13 @@ describe("OrchestratorPlugin", () => {
       expect(step.request.headers.get("anthropic-beta")).toBe(`x,${OrchestratorPlugin.ADVISOR_BETA}`)
       const sent = (yield* Effect.promise(() => step.request.json())) as { tools: { name: string }[] }
       expect(sent.tools.map((tool) => tool.name)).toEqual(["read", "advisor"])
+      // The body grew, so the length copied from the original request is dropped.
+      expect(step.request.headers.get("content-length")).toBeNull()
+      // Only the Messages call is changed: count_tokens and other endpoints are sent as they were.
+      const count = sending("primary", "claude-haiku-5-5", { tools: [] }, undefined, "/v1/messages/count_tokens")
+      const counted = count.request
+      yield* Effect.forEach(http, (hook) => hook(count))
+      expect(count.request).toBe(counted)
       // A compaction gets the beta, so advice already in the history is accepted, but no tool.
       const compaction = sending("compaction", "claude-haiku-5-5", { tools: [] })
       yield* Effect.forEach(http, (hook) => hook(compaction))

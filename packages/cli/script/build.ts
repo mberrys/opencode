@@ -127,6 +127,30 @@ const wsReexportPlugin: BunPlugin = {
   },
 }
 
+// pdf.js (the research library's PDF reader) tries to load @napi-rs/canvas in Node to polyfill DOMMatrix and Path2D for
+// rendering. The binary never renders a page and does not carry that package, and verify-artifact refuses any binary
+// that names it. Its loader is cut out here: the extractor only reads text and images, and the warnings it printed on
+// every add go with it. A pdf.js update that moves this code fails the build instead of shipping the loader.
+const PDFJS_CANVAS = /\n  let canvas;\n  try \{[\s\S]*?\n  \}\n(?=  if \(!globalThis\.navigator\?\.language\))/
+const PDFJS_CANVAS_FACTORY =
+  /process\.getBuiltinModule\("module"\)\.createRequire\(import\.meta\.url\);\s*const canvas = require\("@napi-rs\/canvas"\);/
+const pdfjsCanvasPlugin: BunPlugin = {
+  name: "pdfjs-no-canvas",
+  setup(build) {
+    build.onLoad({ filter: /pdfjs-dist[/\\]legacy[/\\]build[/\\]pdf\.mjs$/ }, async (args) => {
+      const source = await Bun.file(args.path).text()
+      if (!PDFJS_CANVAS.test(source) || !PDFJS_CANVAS_FACTORY.test(source))
+        throw new Error(`pdfjs-no-canvas: ${args.path} no longer loads @napi-rs/canvas where this plugin expects`)
+      const contents = source
+        .replace(PDFJS_CANVAS, "\n")
+        .replace(PDFJS_CANVAS_FACTORY, 'null; throw new Error("this build renders no PDF pages");')
+      if (contents.includes("@napi-rs/canvas"))
+        throw new Error(`pdfjs-no-canvas: ${args.path} still names @napi-rs/canvas`)
+      return { contents, loader: "js" }
+    })
+  },
+}
+
 for (const item of targets) {
   const opencodePty = await resolveOpencodePty({
     platform: item.os,
@@ -185,7 +209,7 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
   const executablePath = await compileExecutable(item)
   console.log(`building ${name}`)
   const result = await Bun.build({
-    entrypoints: ["./src/index.ts", "./src/photon-worker.ts", "./src/claude-folder-worker.ts"],
+    entrypoints: ["./src/index.ts", "./src/photon-worker.ts", "./src/claude-folder-worker.ts", "./src/ocr-worker.ts"],
     tsconfig: "./tsconfig.json",
     plugins: [
       appAssetsPlugin,
@@ -195,6 +219,7 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
       opencodePtyPlugin,
       pluginRuntimePlugin,
       wsReexportPlugin,
+      pdfjsCanvasPlugin,
       simulationGraphPlugin,
       modelsSnapshot,
     ],
