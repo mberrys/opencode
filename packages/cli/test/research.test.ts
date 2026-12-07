@@ -158,8 +158,8 @@ describe("opencode research", () => {
     expect(exported.stdout).toContain(`answer ${shortOf(answered.answer)} (run ${shortOf(started.run)})`)
     expect(exported.stdout).toContain("sentences 1 quoted, 1 unsupported")
     const html = fs.readFileSync(path.join(out, "answers", `${answered.answer}.html`), "utf8")
-    expect(html).toContain('<a class="claim-link" href="#claim-1">C1</a> <span class="tier tier-quoted">quoted</span>')
-    expect(html).toContain('Unions will recover. <span class="tier tier-unsupported">unsupported</span>')
+    expect(html).toMatch(/<a class="mark mark-quoted" href="#note-1"[^>]*><sup>1<\/sup>quoted<\/a>/)
+    expect(html).toContain('Unions will recover.</span><span class="mark mark-unsupported">unsupported</span>')
     expect(fs.readFileSync(path.join(out, "answers", `${answered.answer}.md`), "utf8")).toBe(answered.markdown)
     // The rendered answers sit beside the bundle without upsetting its check.
     const checked = Bun.spawnSync(["node", path.join(out, "verify.mjs")])

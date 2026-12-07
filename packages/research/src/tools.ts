@@ -948,6 +948,7 @@ const ClaimsOutput = Schema.Struct({
 
 const OpenItem = Schema.Struct({
   subquestion: Schema.optional(Schema.String),
+  claim: Schema.optional(Schema.String),
   detail: Schema.String,
   close: Schema.String,
 })

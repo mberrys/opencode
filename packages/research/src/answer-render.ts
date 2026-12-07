@@ -4,6 +4,10 @@ export * as AnswerRender from "./answer-render.js"
  * The answer as plain data, and its Markdown and HTML renderings. This file reads no record and imports nothing at run
  * time, so a web view (the desktop app's answer view, #89) can render a view it was sent with the same code the CLI
  * and the research plugin use. `Answer.read` builds a view from the record.
+ *
+ * The page reads like a short paper with footnotes. Each sentence ends with the number of the note that backs it and
+ * how it is backed; the notes give the claim, the quoted passages and their sources. What is fine stays quiet; what
+ * needs the reader's attention (an unsupported sentence, a number the sources do not state) stands out.
  */
 
 export type Tier = "unsupported" | "quoted" | "computed" | "adopted"
@@ -16,18 +20,18 @@ export interface View {
   /** The record position the tiers were derived at: the record's head when the view was built. */
   readonly asOfSeq: number
   readonly sentences: readonly Sentence[]
-  /** Each claim the answer cites, once, numbered C1, C2, ... in the order the answer first cites it. */
+  /** Each claim the answer cites, once, numbered 1, 2, ... in the order the answer first cites it: its notes. */
   readonly claims: readonly Claim[]
   readonly references: readonly Reference[]
   /** Each recorded gap, newest per sub-question, with the sub-question's text. */
   readonly gaps: readonly { readonly subquestion: string; readonly missing: string; readonly close: string }[]
-  readonly open: readonly { readonly detail: string; readonly close: string }[]
-  readonly unfinished: readonly { readonly detail: string }[]
+  readonly open: readonly Owed[]
+  readonly unfinished: readonly Owed[]
 }
 
 export interface Sentence {
   readonly text: string
-  /** The number of the claim it rests on (C1 is 1), or none: the sentence is unsupported. */
+  /** The number of the claim (note) it rests on, or none: the sentence is unsupported. */
   readonly claim?: number
   readonly tier: Tier
   /** The reference numbers of the sources its claim quotes. */
@@ -65,8 +69,10 @@ export interface Quote {
 
 export interface Computation {
   readonly id: string
-  /** `script` = `result`, or why it cannot be read. */
-  readonly expression: string
+  /** The stored script, as text; missing when its file cannot be read. */
+  readonly script?: string
+  /** The stored result, as text; missing when there is none or its file cannot be read. */
+  readonly result?: string
   readonly role: string
   /** False when the computation does not run again to its recorded result. */
   readonly replayed: boolean
@@ -77,73 +83,279 @@ export interface Reference {
   readonly citation: string
 }
 
-/** What follows a sentence in Markdown: its source numbers, its claim and tier, and any number its evidence lacks. */
+/** Something the run still owes: a claim no critic has checked, a claim with no evidence, or an unanswered question. */
+export interface Owed {
+  readonly kind: "critic" | "evidence" | "subquestion"
+  /** The claim's words, or the sub-question's. */
+  readonly text: string
+  /** The claim's note number, when the answer cites it. */
+  readonly claim?: number
+  /** The run's own wording of the item and how to close it, for agents. */
+  readonly detail: string
+  readonly close: string
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Words. Both renderings say the same things in the same words.
+
+const TIER_LABEL: Record<Tier, string> = {
+  quoted: "quoted",
+  computed: "computed",
+  adopted: "adopted",
+  unsupported: "unsupported",
+}
+
+const TIER_MEANING: Record<Tier, string> = {
+  quoted: "a source says it, and the note quotes the passage word for word",
+  computed: "calculated from quoted figures, and the calculation gives the same result when run again",
+  adopted: "you reviewed the claim and accepted it",
+  unsupported: "nothing in the research record holds up as support for it",
+}
+
+const TIERS: readonly Tier[] = ["quoted", "computed", "adopted", "unsupported"]
+
+const ROLE: Record<string, string> = {
+  supports: "Supports the claim",
+  challenges: "Contradicts the claim",
+  qualifies: "Narrows the claim",
+  contextualizes: "Gives context",
+}
+
+const FLAG: Record<string, string> = {
+  "abstract-only": "only the abstract was read",
+  secondary: "secondary source",
+  ocr: "text read by OCR",
+  "agent-metadata": "citation details were filled in by the agent, not checked",
+  contested: "contested",
+  stale: "the source has changed since it was quoted",
+  rejected: "you rejected this claim",
+}
+
+const role = (name: string) => ROLE[name] ?? capitalize(name)
+
+function capitalize(text: string) {
+  return text.length === 0 ? text : text[0].toUpperCase() + text.slice(1)
+}
+
+/** A sentence from a fragment of one: capitalized, with a full stop unless it already ends in punctuation. */
+function sentenceOf(text: string) {
+  const trimmed = text.trim()
+  return capitalize(/[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`)
+}
+
+function times(n: number) {
+  return n === 1 ? "once" : n === 2 ? "twice" : `${n} times`
+}
+
+function count(n: number, one: string, many = `${one}s`) {
+  return `${n} ${n === 1 ? one : many}`
+}
+
+function and(items: readonly string[]) {
+  if (items.length <= 1) return items.join("")
+  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`
+}
+
+/** "3 quoted and 1 unsupported", in tier order. */
+function tierCounts(view: View) {
+  return and(
+    TIERS.flatMap((tier) => {
+      const n = view.sentences.filter((sentence) => sentence.tier === tier).length
+      return n === 0 ? [] : [`${n} ${TIER_LABEL[tier]}`]
+    }),
+  )
+}
+
+function usedTiers(view: View) {
+  return TIERS.filter((tier) => view.sentences.some((sentence) => sentence.tier === tier))
+}
+
+function unbackedText(numbers: readonly string[]) {
+  return `the sources do not state ${and(numbers).replace(/ and ([^,]*)$/, " or $1")}`
+}
+
+function captionOf(quote: Quote, references: ReadonlyMap<number, string>) {
+  const source = (references.get(quote.source) ?? `Source ${quote.source}`).replace(/\.+$/, "")
+  return `${source}${quote.page === undefined ? "" : `, p. ${quote.page}`}`
+}
+
+/** A computation as a reader reads it: the formula, its inputs and its result, when the stored files have that shape. */
+function formulaOf(computation: Computation): {
+  /** Why the calculation or its result cannot be shown. */
+  readonly missing?: string
+  readonly formula?: string
+  readonly inputs?: string
+  readonly result?: string
+} {
+  if (computation.script === undefined) return { missing: "the stored calculation cannot be read" }
+  const parsed = parse(computation.script) as { expression?: unknown; inputs?: unknown } | undefined
+  const value = (parse(computation.result ?? "") as { value?: unknown } | undefined)?.value
+  if (typeof parsed?.expression !== "string")
+    return {
+      formula: computation.script,
+      ...(computation.result === undefined
+        ? { missing: "its stored result cannot be read" }
+        : { result: computation.result }),
+    }
+  const inputs =
+    typeof parsed.inputs === "object" && parsed.inputs !== null
+      ? Object.entries(parsed.inputs).map(([name, input]) => `${name} = ${JSON.stringify(input)}`)
+      : []
+  return {
+    formula: parsed.expression,
+    ...(inputs.length === 0 ? {} : { inputs: inputs.join(", ") }),
+    ...(value === undefined
+      ? { missing: "its stored result cannot be read" }
+      : { result: typeof value === "number" ? round(value) : JSON.stringify(value) }),
+  }
+}
+
+/** A result as a reader reads it: at most two decimals, or three significant digits below 1. Never rounds digits away. */
+function round(value: number) {
+  if (Number.isInteger(value) || !Number.isFinite(value)) return String(value)
+  return String(Math.abs(value) < 1 ? Number(value.toPrecision(3)) : Number(value.toFixed(2)))
+}
+
+function parse(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+/** What the run still owes, as a sentence a reader of the answer understands, and what would close it. */
+function owedText(item: Owed) {
+  const named = item.claim === undefined ? `“${item.text}”` : `Note ${item.claim}`
+  if (item.kind === "critic")
+    return {
+      text: `${named} has not yet been checked for sources that dispute it.`,
+      next: "Next step: run the critic on it.",
+    }
+  if (item.kind === "evidence")
+    return { text: `${named} has no evidence.`, next: "Next step: cite a passage, or drop the claim." }
+  return {
+    text: `The question “${item.text}” has neither a supported claim nor a recorded gap.`,
+    next: "Next step: search for it again, or record a gap.",
+  }
+}
+
+/** What a quote's caption says after the source: nothing for an ordinary supporting quote, else its role. */
+function quoteRole(quote: Quote) {
+  const note = quote.note.trim() === "" ? "." : `: ${sentenceOf(quote.note)}`
+  if (quote.detractor) return `Found by the critic. ${role(quote.role)}${note}`
+  return quote.role === "supports" ? "" : `${role(quote.role)}.`
+}
+
+/** The status line under a claim: its tier, caveats, and the critic's finding when it disputes the claim. */
+function statusOf(claim: Claim) {
+  const caveats = claim.flags.map((flag) => FLAG[flag] ?? flag)
+  return {
+    tier: capitalize(TIER_LABEL[tierOf(claim.tier)]),
+    caveats: caveats.join("; "),
+    disputed: claim.critic === "disputed" ? "The critic found a source that disputes it; see below." : "",
+  }
+}
+
+/** The opening line of the answer: how many sentences, how each is backed, and how to read the markers. */
+function summaryOf(view: View) {
+  if (view.sentences.length === 0) return "The answer has no sentences."
+  return `${count(view.sentences.length, "sentence")}: ${tierCounts(view)}. Each sentence ends with the number of its note and how it is backed.`
+}
+
+const TIER_NAMES = new Set<string>(TIERS)
+/** A tier from a view that arrived over the wire, which is not trusted to hold only tiers. */
+const tierOf = (tier: string): Tier => (TIER_NAMES.has(tier) ? (tier as Tier) : "unsupported")
+
+/** Text as one Markdown code span, whatever newlines or backticks it holds. */
+function code(text: string) {
+  const flat = text.replace(/\s*\n\s*/g, " ")
+  return flat.includes("`") ? `\`\` ${flat} \`\`` : `\`${flat}\``
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Markdown
+
+/** What follows a sentence in Markdown: its note number and tier, or `unsupported`, and any number its evidence lacks. */
 function marker(sentence: Sentence) {
-  const sources = sentence.sources.length === 0 ? "" : ` [${sentence.sources.join(", ")}]`
-  const claim = sentence.claim === undefined ? "unsupported" : `C${sentence.claim}, ${sentence.tier}`
-  return `${sources} _(${claim})_${unbackedNote(sentence)}`
+  const tier = tierOf(sentence.tier)
+  const backed =
+    sentence.claim === undefined
+      ? "**unsupported**"
+      : tier === "unsupported"
+        ? `${sentence.claim}, **unsupported**`
+        : `${sentence.claim}, ${TIER_LABEL[tier]}`
+  const warning = sentence.unbacked.length === 0 ? "" : `; **${unbackedText(sentence.unbacked)}**`
+  return ` [${backed}${warning}]`
 }
 
-function unbackedNote(sentence: Sentence) {
-  if (sentence.unbacked.length === 0) return ""
-  return ` _(${sentence.unbacked.length === 1 ? "number" : "numbers"} ${sentence.unbacked.join(", ")} not in its evidence)_`
-}
-
-function sentencesNote(citedBy: readonly number[]) {
-  return `${citedBy.length === 1 ? "sentence" : "sentences"} ${citedBy.join(", ")}`
-}
-
-/** The answer in Markdown: the text with markers, then each claim's evidence once, references and open items. */
+/** The answer in Markdown: the text with a marker after each sentence, then the notes, sources and open items. */
 export function markdown(view: View) {
-  const body = view.sentences.map((sentence) => `${sentence.text}${marker(sentence)}`).join(" ")
-  const evidence = view.claims.flatMap((claim) => [
-    `### C${claim.number}. ${claim.text}`,
-    "",
-    `Tier: **${claim.tier}**${claim.flags.length > 0 ? ` (${claim.flags.join(", ")})` : ""}. Cited by ${sentencesNote(claim.citedBy)}.`,
-    "",
-    ...(claim.superseded ? ["_The claim has been revised since; the answer cites this revision._", ""] : []),
-    ...claim.quotes.flatMap((quote) => [
-      `> ${quote.quote}`,
+  const references = new Map(view.references.map((reference) => [reference.number, reference.citation]))
+  const notes = view.claims.flatMap((claim) => {
+    const status = statusOf(claim)
+    return [
+      `**${claim.number}. ${sentenceOf(claim.text)}**`,
       "",
-      `— [${quote.source}]${quote.page === undefined ? "" : ` p. ${quote.page},`} ${quote.detractor ? `detractor (${quote.role}): ${quote.note}` : quote.role}${quote.verified ? "" : ", **the quote no longer matches its stored text**"}`,
+      `${status.tier}${status.caveats === "" ? "" : ` (${status.caveats})`}.${status.disputed === "" ? "" : ` ${status.disputed}`} Cited ${times(claim.citedBy.length)} in the answer.${claim.superseded ? " The claim has been revised since; this is the revision the answer cites." : ""}`,
       "",
-    ]),
-    ...(claim.critic === "stands" ? ["_The critic's search found no published detractor._", ""] : []),
-    ...claim.computations.flatMap((computation) => [
-      `> ${computation.expression}`,
-      "",
-      `— computation ${computation.id}, ${computation.role}${computation.replayed ? "" : ", **the computation does not replay to its recorded result**"}`,
-      "",
-    ]),
-  ])
+      ...claim.quotes.flatMap((quote) => [
+        ...quote.quote.split(/\r?\n/).map((line) => `> ${line}`),
+        ">",
+        `> — ${captionOf(quote, references)}.${quoteRole(quote) === "" ? "" : ` ${quoteRole(quote)}`}${quote.verified ? "" : " **This quote no longer matches the stored text.**"}`,
+        "",
+      ]),
+      ...claim.computations.flatMap((computation) => {
+        const shown = formulaOf(computation)
+        return [
+          `Calculation${shown.formula === undefined ? "" : `: ${code(shown.formula)}${shown.inputs === undefined ? "" : `, with ${shown.inputs}`}${shown.result === undefined ? "" : `, gives ${shown.result}`}`}.${shown.missing === undefined ? "" : ` **Note that ${shown.missing}.**`}${computation.role === "supports" ? "" : ` ${role(computation.role)}.`}${computation.replayed ? "" : " **Run again, it does not give the recorded result.**"}`,
+          "",
+        ]
+      }),
+      ...(claim.critic === "stands" ? ["The critic searched for sources that dispute this and found none.", ""] : []),
+    ]
+  })
+  const owed = (items: readonly Owed[]) =>
+    items.map((item) => {
+      const shown = owedText(item)
+      return `- ${shown.text} ${shown.next}`
+    })
+  const used = usedTiers(view)
   return [
-    "# Answer",
+    `# ${view.question ?? "Answer"}`,
     "",
-    body,
+    `${summaryOf(view)}${view.sentences.length === 0 ? "" : " The markers mean:"}`,
     "",
-    "## Evidence",
+    ...used.map((tier) => `- **${capitalize(TIER_LABEL[tier])}:** ${TIER_MEANING[tier]}.`),
     "",
-    ...evidence,
-    "## References",
+    "## Answer",
     "",
-    ...view.references.map((reference) => `${reference.number}. ${reference.citation}`),
+    view.sentences.map((sentence) => `${sentence.text}${marker(sentence)}`).join(" "),
+    "",
+    ...(notes.length === 0 ? [] : ["## Notes", "", ...notes]),
+    ...(view.references.length === 0
+      ? []
+      : ["## Sources", "", ...view.references.map((reference) => `- ${reference.citation}`), ""]),
     ...(view.gaps.length === 0
       ? []
       : [
+          "## What the sources could not answer",
           "",
-          "## Gaps: what the sources could not answer",
+          ...view.gaps.map(
+            (gap) =>
+              `- **${gap.subquestion}** ${sentenceOf(gap.missing)} Next step: ${gap.close.trim().replace(/\.$/, "")}.`,
+          ),
           "",
-          ...view.gaps.map((gap) => `- ${gap.subquestion}: ${gap.missing}. To close: ${gap.close}.`),
         ]),
-    ...(view.open.length === 0
-      ? []
-      : ["", "## Open", "", ...view.open.map((item) => `- ${item.detail}. To close: ${item.close}.`)]),
+    ...(view.open.length === 0 ? [] : ["## Still open", "", ...owed(view.open), ""]),
     ...(view.unfinished.length === 0
       ? []
-      : ["", "## Not finished: the run's budget was spent", "", ...view.unfinished.map((item) => `- ${item.detail}.`)]),
-    "",
+      : ["## Not finished: the research budget ran out", "", ...owed(view.unfinished), ""]),
   ].join("\n")
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// HTML
 
 /** Escapes text for HTML element content and quoted attribute values. */
 export function escape(text: string) {
@@ -155,125 +367,225 @@ export function escape(text: string) {
     .replaceAll("'", "&#39;")
 }
 
-const badge = (tier: Tier) => `<span class="tier tier-${tier}">${tier}</span>`
+const tierClass = tierOf
+const int = (value: number) => (Number.isSafeInteger(value) ? value : 0)
 
 function htmlSentence(sentence: Sentence, index: number) {
-  const sources =
-    sentence.sources.length === 0
-      ? ""
-      : ` <sup class="sources">[${sentence.sources.map((number) => `<a href="#ref-${number}">${number}</a>`).join(", ")}]</sup>`
-  const claim =
+  const id = `s-${index + 1}`
+  const mark =
     sentence.claim === undefined
-      ? ` ${badge("unsupported")}`
-      : ` <a class="claim-link" href="#claim-${sentence.claim}">C${sentence.claim}</a> ${badge(sentence.tier)}`
-  const unbacked =
+      ? `<span class="mark mark-unsupported">unsupported</span>`
+      : `<a class="mark mark-${tierClass(sentence.tier)}" href="#note-${int(sentence.claim)}" title="${escape(TIER_MEANING[tierClass(sentence.tier) as Tier])}"><sup>${int(sentence.claim)}</sup>${escape(TIER_LABEL[tierClass(sentence.tier) as Tier])}</a>`
+  const warning =
     sentence.unbacked.length === 0
       ? ""
-      : ` <span class="unbacked" title="The sentence states it; its claim's evidence does not">${escape(sentence.unbacked.join(", "))} not in its evidence</span>`
-  return `<span class="sentence" id="s-${index + 1}">${escape(sentence.text)}${sources}${claim}${unbacked}</span>`
+      : ` <span class="mark mark-warning">${escape(unbackedText(sentence.unbacked))}</span>`
+  return `<span class="sentence${tierOf(sentence.tier) === "unsupported" || sentence.claim === undefined ? " sentence-unsupported" : ""}" id="${id}">${escape(sentence.text)}</span>${mark}${warning}`
 }
 
-function htmlClaim(claim: Claim) {
-  const backlinks = claim.citedBy.map((number) => `<a href="#s-${number}">${number}</a>`).join(", ")
+const ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
+
+function htmlNote(claim: Claim, references: ReadonlyMap<number, string>) {
+  const status = statusOf(claim)
+  const back =
+    claim.citedBy.length === 1
+      ? [`<a href="#s-${int(claim.citedBy[0])}">↩ Back to the answer</a>`]
+      : [
+          `↩ Back to the answer:`,
+          ...claim.citedBy.map(
+            (number, index) => `<a href="#s-${int(number)}">${ORDINAL[index] ?? `${index + 1}th`} use</a>`,
+          ),
+        ]
   const quotes = claim.quotes.map(
     (quote) =>
-      `<figure class="quote${quote.detractor ? " detractor" : ""}"><blockquote>${escape(quote.quote)}</blockquote><figcaption><a href="#ref-${quote.source}">[${quote.source}]</a>${quote.page === undefined ? "" : ` p. ${quote.page},`} ${quote.detractor ? `detractor (${escape(quote.role)}): ${escape(quote.note)}` : escape(quote.role)}${quote.verified ? "" : ` <strong class="warning">the quote no longer matches its stored text</strong>`}</figcaption></figure>`,
+      `<figure class="passage${quote.detractor ? " passage-against" : ""}"><blockquote>${escape(quote.quote).replace(/\r?\n/g, "<br>")}</blockquote><figcaption><cite>${escape(captionOf(quote, references))}</cite>.${quoteRole(quote) === "" ? "" : ` <strong>${escape(quoteRole(quote))}</strong>`}${quote.verified ? "" : ` <strong class="warning">This quote no longer matches the stored text.</strong>`}</figcaption></figure>`,
   )
-  const computations = claim.computations.map(
-    (computation) =>
-      `<figure class="computation"><pre><code>${escape(computation.expression)}</code></pre><figcaption>computation ${escape(computation.id)}, ${escape(computation.role)}${computation.replayed ? "" : ` <strong class="warning">the computation does not replay to its recorded result</strong>`}</figcaption></figure>`,
-  )
+  const computations = claim.computations.map((computation) => {
+    const shown = formulaOf(computation)
+    return `<figure class="calculation">${shown.formula === undefined ? `<strong class="warning">The stored calculation cannot be read.</strong>` : `<pre><code>${escape(shown.formula)}</code></pre>`}${shown.inputs === undefined ? "" : `<span class="inputs">with ${escape(shown.inputs)}</span>`}${shown.result === undefined ? "" : `<span class="result">= ${escape(shown.result)}</span>`}${shown.missing === undefined ? "" : `<strong class="warning">${escape(capitalize(shown.missing))}.</strong>`}${computation.role === "supports" && computation.replayed ? "" : `<figcaption>${computation.role === "supports" ? "" : `${escape(role(computation.role))}.`}${computation.replayed ? "" : ` <strong class="warning">Run again, it does not give the recorded result.</strong>`}</figcaption>`}</figure>`
+  })
   return [
-    `<section class="claim" id="claim-${claim.number}">`,
-    `<h3><span class="claim-number">C${claim.number}</span> ${escape(claim.text)}</h3>`,
-    `<p class="claim-meta">${badge(claim.tier)}${claim.flags.map((flag) => ` <span class="flag">${escape(flag)}</span>`).join("")} Cited by ${claim.citedBy.length === 1 ? "sentence" : "sentences"} ${backlinks}. <span class="claim-id">${escape(claim.id)}</span></p>`,
+    `<li class="note" id="note-${int(claim.number)}" value="${int(claim.number)}" data-claim="${escape(claim.id)}">`,
+    `<p class="claim">${escape(sentenceOf(claim.text))}</p>`,
+    `<p class="status"><span class="tier tier-${tierClass(claim.tier)}">${escape(capitalize(TIER_LABEL[tierClass(claim.tier) as Tier]))}</span>${status.caveats === "" ? "" : `<span class="caveats">${escape(status.caveats)}</span>`}${status.disputed === "" ? "" : `<span class="caveats">${escape(status.disputed)}</span>`}</p>`,
     ...(claim.superseded
-      ? [`<p class="note">The claim has been revised since; the answer cites this revision.</p>`]
+      ? [`<p class="aside">The claim has been revised since; this is the revision the answer cites.</p>`]
       : []),
     ...quotes,
-    ...(claim.critic === "stands" ? [`<p class="note">The critic's search found no published detractor.</p>`] : []),
     ...computations,
-    `</section>`,
+    ...(claim.critic === "stands"
+      ? [`<p class="aside">The critic searched for sources that dispute this and found none.</p>`]
+      : []),
+    `<p class="footer">${back.join(" ")}</p>`,
+    `</li>`,
   ].join("\n")
 }
 
-function list(className: string, heading: string, items: readonly string[]) {
-  if (items.length === 0) return []
-  return [
-    `<section class="${className}">`,
-    `<h2>${heading}</h2>`,
-    `<ul>`,
-    ...items.map((item) => `<li>${item}</li>`),
-    `</ul>`,
-    `</section>`,
-  ]
+function htmlOwed(items: readonly Owed[]) {
+  return items.map((item) => {
+    const shown = owedText(item)
+    const named =
+      item.claim === undefined
+        ? escape(shown.text)
+        : escape(shown.text).replace(/^Note \d+/, (name) => `<a href="#note-${int(item.claim!)}">${name}</a>`)
+    return `<li>${named} <span class="next">${escape(shown.next)}</span></li>`
+  })
+}
+
+function section(className: string, heading: string, body: readonly string[]) {
+  if (body.length === 0) return []
+  return [`<section class="${className}">`, `<h2>${heading}</h2>`, ...body, `</section>`]
 }
 
 /**
  * The answer as an HTML fragment with no document shell, styles or scripts: for a host that supplies its own, such as
- * the desktop app's answer view. Every text from the record is escaped.
+ * the desktop app's answer view. Every text from the record is escaped. Ids (`s-1`, `note-1`, `source-1`) are local to
+ * the fragment, so a host showing two answers at once should give each its own frame.
  */
 export function fragment(view: View) {
+  const references = new Map(view.references.map((reference) => [reference.number, reference.citation]))
+  const used = usedTiers(view)
   return [
-    `<article class="research-answer" data-answer="${escape(view.answer)}" data-run="${escape(view.run)}" data-as-of-seq="${view.asOfSeq}">`,
-    ...(view.question === undefined ? [] : [`<p class="question">${escape(view.question)}</p>`]),
-    `<section class="answer"><h2>Answer</h2>`,
+    `<article class="research-answer" data-answer="${escape(view.answer)}" data-run="${escape(view.run)}" data-as-of-seq="${int(view.asOfSeq)}">`,
+    `<header>`,
+    `<h1>${escape(view.question ?? "Answer")}</h1>`,
+    `<p class="summary">${escape(summaryOf(view))}</p>`,
+    `<dl class="key">`,
+    ...used.map(
+      (tier) =>
+        `<div><dt><span class="tier tier-${tier}">${capitalize(TIER_LABEL[tier])}</span></dt><dd>${escape(capitalize(TIER_MEANING[tier]))}.</dd></div>`,
+    ),
+    `</dl>`,
+    `</header>`,
+    `<section class="answer">`,
     `<p>${view.sentences.map(htmlSentence).join(" ")}</p>`,
     `</section>`,
-    `<section class="evidence"><h2>Evidence</h2>`,
-    ...view.claims.map(htmlClaim),
-    `</section>`,
-    `<section class="references"><h2>References</h2>`,
-    `<ol>`,
-    ...view.references.map(
-      (reference) => `<li id="ref-${reference.number}" value="${reference.number}">${escape(reference.citation)}</li>`,
+    ...section(
+      "notes",
+      "Notes",
+      view.claims.length === 0 ? [] : [`<ol>`, ...view.claims.map((claim) => htmlNote(claim, references)), `</ol>`],
     ),
-    `</ol>`,
-    `</section>`,
-    ...list(
+    ...section(
+      "sources",
+      "Sources",
+      view.references.length === 0
+        ? []
+        : [
+            `<ul>`,
+            ...view.references.map(
+              (reference) => `<li id="source-${int(reference.number)}">${escape(reference.citation)}</li>`,
+            ),
+            `</ul>`,
+          ],
+    ),
+    ...section(
       "gaps",
-      "Gaps: what the sources could not answer",
-      view.gaps.map((gap) => `${escape(gap.subquestion)}: ${escape(gap.missing)}. To close: ${escape(gap.close)}.`),
+      "What the sources could not answer",
+      view.gaps.length === 0
+        ? []
+        : [
+            `<ul>`,
+            ...view.gaps.map(
+              (gap) =>
+                `<li><strong>${escape(gap.subquestion)}</strong> ${escape(sentenceOf(gap.missing))} <span class="next">Next step: ${escape(gap.close.trim().replace(/\.$/, ""))}.</span></li>`,
+            ),
+            `</ul>`,
+          ],
     ),
-    ...list(
-      "open",
-      "Open",
-      view.open.map((item) => `${escape(item.detail)}. To close: ${escape(item.close)}.`),
-    ),
-    ...list(
+    ...section("open", "Still open", view.open.length === 0 ? [] : [`<ul>`, ...htmlOwed(view.open), `</ul>`]),
+    ...section(
       "unfinished",
-      "Not finished: the run's budget was spent",
-      view.unfinished.map((item) => `${escape(item.detail)}.`),
+      "Not finished: the research budget ran out",
+      view.unfinished.length === 0 ? [] : [`<ul>`, ...htmlOwed(view.unfinished), `</ul>`],
     ),
     `</article>`,
   ].join("\n")
 }
 
 const STYLE = `
-:root { color-scheme: light dark; --muted: #6b7280; --rule: #d1d5db; }
-body { font: 16px/1.6 Georgia, "Times New Roman", serif; max-width: 46rem; margin: 2.5rem auto; padding: 0 1.25rem; }
-h1, h2, h3 { font-family: system-ui, sans-serif; line-height: 1.3; }
-h2 { border-bottom: 1px solid var(--rule); padding-bottom: .25rem; margin-top: 2.5rem; }
-.question { font-style: italic; color: var(--muted); }
-.tier { font: 600 .7rem/1 system-ui, sans-serif; text-transform: uppercase; letter-spacing: .04em; padding: .15rem .4rem; border-radius: .25rem; vertical-align: .1rem; white-space: nowrap; }
-.tier-quoted { background: #dbeafe; color: #1e3a8a; }
-.tier-computed { background: #ede9fe; color: #4c1d95; }
-.tier-adopted { background: #dcfce7; color: #14532d; }
-.tier-unsupported { background: #fee2e2; color: #7f1d1d; }
-.claim-link, .sources a { font: .8rem system-ui, sans-serif; }
-.unbacked { font: .75rem system-ui, sans-serif; color: #92400e; background: #fef3c7; padding: .1rem .3rem; border-radius: .25rem; }
-:target { outline: 2px solid #f59e0b; outline-offset: 2px; }
-.claim { margin: 1.5rem 0; }
-.claim h3 { font-size: 1rem; margin-bottom: .25rem; }
-.claim-number { color: var(--muted); }
-.claim-meta, figcaption, .note { font: .85rem system-ui, sans-serif; color: var(--muted); }
-.claim-id { font-family: ui-monospace, monospace; font-size: .75rem; }
-.flag { border: 1px solid var(--rule); border-radius: .25rem; padding: 0 .3rem; font-size: .75rem; }
-figure { margin: .75rem 0 .75rem 1rem; }
-blockquote { margin: 0; padding-left: .75rem; border-left: 3px solid var(--rule); }
-.detractor blockquote { border-left-color: #f59e0b; }
-.warning { color: #b91c1c; }
-pre { white-space: pre-wrap; margin: 0; }
+:root {
+  color-scheme: light dark;
+  --text: #1f2328; --muted: #59636e; --rule: #d8dee4; --surface: #f6f8fa; --link: #0b5cad;
+  --quoted: #1a7f37; --computed: #6639ba; --adopted: #0b5cad;
+  --unsupported: #b42318; --unsupported-bg: #fdecea;
+  --warning: #8a4b00; --warning-bg: #fff4d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #e6edf3; --muted: #9da7b3; --rule: #30363d; --surface: #161b22; --link: #6cb6ff;
+    --quoted: #57ab5a; --computed: #b083f0; --adopted: #6cb6ff;
+    --unsupported: #ff8182; --unsupported-bg: #3d1517;
+    --warning: #e3b341; --warning-bg: #3a2a07;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--text); background: Canvas; }
+.research-answer {
+  max-width: 42rem; margin: 0 auto; padding: 3rem 1.5rem 5rem;
+  font: 1.125rem/1.7 Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif;
+}
+.research-answer h1, .research-answer h2, .summary, .key, .mark, .status, .footer, figcaption, .aside, .next, .calculation {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+h1 { font-size: 1.75rem; line-height: 1.3; font-weight: 650; margin: 0 0 .75rem; }
+h2 { font-size: 1.05rem; font-weight: 650; margin: 3rem 0 1rem; padding-top: 1.25rem; border-top: 1px solid var(--rule); }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.summary { color: var(--muted); font-size: .95rem; margin: 0 0 1rem; }
+.key { font-size: .875rem; line-height: 1.5; color: var(--muted); margin: 0 0 2.5rem; padding: .75rem 1rem; background: var(--surface); border-radius: 6px; }
+.key div { display: flex; gap: .75rem; padding: .2rem 0; }
+.key dt { flex: 0 0 6.5rem; }
+.key dd { margin: 0; }
+.answer p { margin: 0; }
+.mark { font-size: .7rem; font-weight: 550; white-space: nowrap; margin-left: .2em; vertical-align: .45em; line-height: 0; }
+.mark sup { font-size: 1em; vertical-align: 0; margin-right: .25em; }
+.mark-quoted { color: var(--quoted); }
+.mark-computed { color: var(--computed); }
+.mark-adopted { color: var(--adopted); }
+.mark-unsupported { color: var(--unsupported); }
+.mark-warning { color: var(--warning); background: var(--warning-bg); padding: .1rem .35rem; border-radius: 3px; }
+.sentence-unsupported { background: var(--unsupported-bg); box-decoration-break: clone; -webkit-box-decoration-break: clone; padding: 0 .1em; }
+.tier { font-weight: 600; }
+.tier-quoted { color: var(--quoted); }
+.tier-computed { color: var(--computed); }
+.tier-adopted { color: var(--adopted); }
+.tier-unsupported { color: var(--unsupported); }
+.notes ol, .sources ul { padding-left: 1.75rem; margin: 0; }
+.note { margin: 0 0 2rem; padding-left: .25rem; }
+.note::marker { font-family: system-ui, sans-serif; font-weight: 650; color: var(--muted); }
+.claim { font-weight: 600; margin: 0 0 .15rem; }
+.status { font-size: .85rem; margin: 0 0 .75rem; }
+.caveats { color: var(--warning); margin-left: .6rem; }
+.passage { margin: 0 0 .9rem; }
+blockquote { margin: 0; padding: .1rem 0 .1rem 1rem; border-left: 3px solid var(--rule); }
+.passage-against blockquote { border-left-color: var(--warning); }
+figcaption { font-size: .85rem; color: var(--muted); margin: .35rem 0 0 1rem; line-height: 1.5; }
+cite { font-style: normal; color: var(--text); }
+.calculation { margin: 0 0 .9rem; padding: .6rem 1rem; background: var(--surface); border-radius: 6px; font-size: .9rem; }
+.calculation pre { margin: 0; white-space: pre-wrap; }
+.calculation code { font: .95rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.calculation .inputs, .calculation .result { display: block; color: var(--muted); }
+.calculation .result { color: var(--text); font-weight: 600; }
+.calculation figcaption { margin-left: 0; }
+.aside { font-size: .85rem; color: var(--muted); margin: 0 0 .75rem; }
+.footer { font-size: .8rem; color: var(--muted); margin: .25rem 0 0; display: flex; gap: .5rem; align-items: baseline; }
+.sources li { margin-bottom: .4rem; }
+.gaps li, .open li, .unfinished li { margin-bottom: .75rem; }
+.next { display: block; font-size: .85rem; color: var(--muted); }
+.warning { color: var(--unsupported); }
+:target { scroll-margin-top: 2rem; }
+.sentence:target { background: var(--warning-bg); }
+.note:target .claim { background: var(--warning-bg); }
+@media (max-width: 34rem) {
+  .research-answer { padding: 2rem 1rem 4rem; font-size: 1.0625rem; }
+  .key div { flex-direction: column; gap: 0; padding: .3rem 0; }
+  .key dt { flex: none; }
+}
+@media print {
+  .research-answer { max-width: none; padding: 0; font-size: 11pt; }
+  a { color: inherit; }
+  .key { background: none; border: 1px solid var(--rule); }
+}
 `.trim()
 
 /** The answer as a standalone HTML document: inline styles, no scripts, nothing fetched. */
@@ -284,13 +596,12 @@ export function html(view: View) {
     `<head>`,
     `<meta charset="utf-8">`,
     `<meta name="viewport" content="width=device-width, initial-scale=1">`,
-    `<title>${escape(view.question ?? "Research answer")}</title>`,
+    `<title>${escape(view.question ?? "Answer")}</title>`,
     `<style>`,
     STYLE,
     `</style>`,
     `</head>`,
     `<body>`,
-    `<h1>Research answer</h1>`,
     fragment(view),
     `</body>`,
     `</html>`,
