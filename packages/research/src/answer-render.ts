@@ -332,6 +332,17 @@ const CHECK: Record<string, string> = {
   "unsupported-claim": "No sentence cites a claim its quotes do not support",
 }
 
+/** Each check in a few words, for the one line that lists the checks that passed; the full wording is its tooltip. */
+const CHECK_SHORT: Record<string, string> = {
+  "invented-number": "numbers match the sources",
+  method: "method described as recorded",
+  "thin-evidence": "evidence judged enough",
+  "source-standing": "no retracted sources",
+  "unsupported-claim": "every cited claim supported",
+}
+
+const checkShort = (check: string) => CHECK_SHORT[check] ?? check.replaceAll("-", " ")
+
 const checkName = (check: string) => CHECK[check] ?? capitalize(check.replaceAll("-", " "))
 const CHECK_RESULT = { pass: "Passed", accepted: "Accepted by you", fail: "Failed" } as const
 const checkResult = (status: string) => CHECK_RESULT[status as keyof typeof CHECK_RESULT] ?? capitalize(status)
@@ -358,18 +369,30 @@ function sentenceRef(view: View, number: number) {
 
 /** The lines of the integrity section, as plain text: each check, its findings, and what it disclosed. */
 function integrityItems(view: View, integrity: Integrity) {
+  const passed = integrity.checks.filter((item) => item.status === "pass")
   return [
-    ...integrity.checks.map((item) => ({
-      kind: "check" as const,
-      status: item.status,
-      text: `${checkName(item.check)}.`,
-      findings: item.findings.map((finding) => ({
-        ...(finding.sentence === undefined
-          ? {}
-          : { sentence: finding.sentence, where: sentenceRef(view, finding.sentence) }),
-        text: `${sentenceOf(finding.detail)}${finding.accepted === undefined ? "" : ` You accepted it: ${sentenceOf(finding.accepted)}`}`,
+    // Checks that passed share one line; a check that failed or that you accepted gets its own, with its findings.
+    ...(passed.length === 0
+      ? []
+      : [
+          {
+            kind: "passed" as const,
+            names: passed.map((item) => ({ short: checkShort(item.check), full: `${checkName(item.check)}.` })),
+          },
+        ]),
+    ...integrity.checks
+      .filter((item) => item.status !== "pass")
+      .map((item) => ({
+        kind: "check" as const,
+        status: item.status,
+        text: `${checkName(item.check)}.`,
+        findings: item.findings.map((finding) => ({
+          ...(finding.sentence === undefined
+            ? {}
+            : { sentence: finding.sentence, where: sentenceRef(view, finding.sentence) }),
+          text: `${sentenceOf(finding.detail)}${finding.accepted === undefined ? "" : ` You accepted it: ${sentenceOf(finding.accepted)}`}`,
+        })),
       })),
-    })),
     ...integrity.disclosed.map((item) => ({
       kind: "note" as const,
       text: `Disclosed: ${item.detail.trim().replace(/\.$/, "")}.`,
@@ -389,7 +412,7 @@ function integrityItems(view: View, integrity: Integrity) {
   ]
 }
 
-const DENIED_HEADING = "Not done: nobody was present to approve these"
+const DENIED_HEADING = "Needed your approval"
 
 /** The opening line of the answer: how many sentences, how each is backed, and how to read the markers. */
 function summaryOf(view: View) {
@@ -471,7 +494,7 @@ export function markdown(view: View) {
     "",
     view.sentences.map((sentence) => `${sentence.text}${marker(sentence)}`).join(" "),
     "",
-    ...(notes.length === 0 ? [] : ["## Notes", "", ...notes]),
+    ...(notes.length === 0 ? [] : ["## Evidence", "", ...notes]),
     ...(view.references.length === 0
       ? []
       : [
@@ -486,7 +509,7 @@ export function markdown(view: View) {
     ...(view.gaps.length === 0
       ? []
       : [
-          "## What the sources could not answer",
+          "## Unanswered questions",
           "",
           ...view.gaps.map(
             (gap) =>
@@ -494,10 +517,8 @@ export function markdown(view: View) {
           ),
           "",
         ]),
-    ...(view.open.length === 0 ? [] : ["## Still open", "", ...owed(view.open), ""]),
-    ...(view.unfinished.length === 0
-      ? []
-      : ["## Not finished: the research budget ran out", "", ...owed(view.unfinished), ""]),
+    ...(view.open.length === 0 ? [] : ["## Open items", "", ...owed(view.open), ""]),
+    ...(view.unfinished.length === 0 ? [] : ["## Stopped at the budget", "", ...owed(view.unfinished), ""]),
     ...((view.denied ?? []).length === 0
       ? []
       : [`## ${DENIED_HEADING}`, "", ...(view.denied ?? []).map((item) => `- ${sentenceOf(item.detail)}`), ""]),
@@ -507,14 +528,16 @@ export function markdown(view: View) {
           "## Integrity checks",
           "",
           ...integrityItems(view, view.integrity).flatMap((item) =>
-            item.kind === "check"
-              ? [
-                  `- **${checkResult(item.status)}:** ${item.text}`,
-                  ...item.findings.map(
-                    (finding) => `  - ${finding.where === undefined ? "" : `In ${finding.where}: `}${finding.text}`,
-                  ),
-                ]
-              : [`- ${item.text}`],
+            item.kind === "passed"
+              ? [`- **Passed ${item.names.length}:** ${item.names.map((name) => name.short).join("; ")}.`]
+              : item.kind === "check"
+                ? [
+                    `- **${checkResult(item.status)}:** ${item.text}`,
+                    ...item.findings.map(
+                      (finding) => `  - ${finding.where === undefined ? "" : `In ${finding.where}: `}${finding.text}`,
+                    ),
+                  ]
+                : [`- ${item.text}`],
           ),
           "",
         ]),
@@ -537,17 +560,46 @@ export function escape(text: string) {
 const tierClass = tierOf
 const int = (value: number) => (Number.isSafeInteger(value) ? value : 0)
 
+/** The colours a chip can take: a tier's, or a warning's. */
+type Tone = Tier | "warning" | "note"
+
+/**
+ * The page's one marker: a pill with a slot on the left for a number (or a sign) and a label on the right, in the
+ * colour of its tier. The same chip marks sentences, explains itself in the key, heads each note, links open items to
+ * their notes and gives each integrity check its result, so a reader learns it once. `slot` and `label` are escaped.
+ */
+export function chip(input: {
+  readonly tone: Tone
+  readonly slot?: string
+  readonly label: string
+  readonly href?: string
+  readonly title?: string
+}) {
+  const tag = input.href === undefined ? "span" : "a"
+  const attributes = [
+    `class="chip chip-${input.tone}"`,
+    ...(input.href === undefined ? [] : [`href="${escape(input.href)}"`]),
+    ...(input.title === undefined ? [] : [`title="${escape(input.title)}"`]),
+  ].join(" ")
+  return `<${tag} ${attributes}>${input.slot === undefined ? "" : `<span class="chip-slot">${escape(input.slot)}</span>`}<span class="chip-label">${escape(input.label)}</span></${tag}>`
+}
+
 function htmlSentence(sentence: Sentence, index: number) {
   const id = `s-${index + 1}`
+  const tier = tierOf(sentence.tier)
   const mark =
     sentence.claim === undefined
-      ? `<span class="mark mark-unsupported">unsupported</span>`
-      : `<a class="mark mark-${tierClass(sentence.tier)}" href="#note-${int(sentence.claim)}" title="${escape(TIER_MEANING[tierClass(sentence.tier) as Tier])}"><sup>${int(sentence.claim)}</sup>${escape(TIER_LABEL[tierClass(sentence.tier) as Tier])}</a>`
+      ? chip({ tone: "unsupported", slot: "!", label: "unsupported", title: TIER_MEANING.unsupported })
+      : chip({
+          tone: tier,
+          slot: String(int(sentence.claim)),
+          label: TIER_LABEL[tier],
+          href: `#note-${int(sentence.claim)}`,
+          title: `Note ${int(sentence.claim)}: ${TIER_MEANING[tier]}`,
+        })
   const warning =
-    sentence.unbacked.length === 0
-      ? ""
-      : ` <span class="mark mark-warning">${escape(unbackedText(sentence.unbacked))}</span>`
-  return `<span class="sentence${tierOf(sentence.tier) === "unsupported" || sentence.claim === undefined ? " sentence-unsupported" : ""}" id="${id}">${escape(sentence.text)}</span>${mark}${warning}`
+    sentence.unbacked.length === 0 ? "" : chip({ tone: "warning", slot: "!", label: unbackedText(sentence.unbacked) })
+  return `<span class="sentence${tier === "unsupported" || sentence.claim === undefined ? " sentence-unsupported" : ""}" id="${id}">${escape(sentence.text)}</span> ${mark}${warning === "" ? "" : ` ${warning}`}`
 }
 
 const ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
@@ -572,9 +624,9 @@ function htmlNote(claim: Claim, references: ReadonlyMap<number, string>) {
     return `<figure class="calculation">${shown.formula === undefined ? `<strong class="warning">The stored calculation cannot be read.</strong>` : `<pre><code>${escape(shown.formula)}</code></pre>`}${shown.inputs === undefined ? "" : `<span class="inputs">with ${escape(shown.inputs)}</span>`}${shown.result === undefined ? "" : `<span class="result">= ${escape(shown.result)}</span>`}${shown.missing === undefined ? "" : `<strong class="warning">${escape(capitalize(shown.missing))}.</strong>`}${computation.role === "supports" && computation.replayed ? "" : `<figcaption>${computation.role === "supports" ? "" : `${escape(role(computation.role))}.`}${computation.replayed ? "" : ` <strong class="warning">Run again, it does not give the recorded result.</strong>`}</figcaption>`}</figure>`
   })
   return [
-    `<li class="note" id="note-${int(claim.number)}" value="${int(claim.number)}" data-claim="${escape(claim.id)}">`,
-    `<p class="claim">${escape(sentenceOf(claim.text))}</p>`,
-    `<p class="status"><span class="tier tier-${tierClass(claim.tier)}">${escape(capitalize(TIER_LABEL[tierClass(claim.tier) as Tier]))}</span>${status.caveats === "" ? "" : `<span class="caveats">${escape(status.caveats)}</span>`}${status.disputed === "" ? "" : `<span class="caveats">${escape(status.disputed)}</span>`}</p>`,
+    `<div class="note" id="note-${int(claim.number)}" data-claim="${escape(claim.id)}">`,
+    `<p class="claim">${chip({ tone: tierClass(claim.tier), slot: String(int(claim.number)), label: TIER_LABEL[tierClass(claim.tier)] })} ${escape(sentenceOf(claim.text))}</p>`,
+    `<p class="status">${status.caveats === "" ? "" : `<span class="caveats">${escape(status.caveats)}</span>`}${status.disputed === "" ? "" : `<span class="caveats">${escape(status.disputed)}</span>`}</p>`,
     ...(claim.superseded
       ? [`<p class="aside">The claim has been revised since; this is the revision the answer cites.</p>`]
       : []),
@@ -588,24 +640,27 @@ function htmlNote(claim: Claim, references: ReadonlyMap<number, string>) {
       ? [`<p class="aside">The critic searched for sources that dispute this and found none.</p>`]
       : []),
     `<p class="footer">${back.join(" ")}</p>`,
-    `</li>`,
-  ].join("\n")
+    `</div>`,
+  ]
+    .filter((line) => line !== `<p class="status"></p>`)
+    .join("\n")
 }
 
 function htmlOwed(items: readonly Owed[]) {
   return items.map((item) => {
     const shown = owedText(item)
-    const named =
-      item.claim === undefined
-        ? escape(shown.text)
-        : escape(shown.text).replace(/^Note \d+/, (name) => `<a href="#note-${int(item.claim!)}">${name}</a>`)
-    return `<li>${named} <span class="next">${escape(shown.next)}</span></li>`
+    if (item.claim === undefined)
+      return `<li>${escape(shown.text)} <span class="next">${escape(shown.next)}</span></li>`
+    const lead = chip({ tone: "note", slot: String(int(item.claim)), label: "note", href: `#note-${int(item.claim)}` })
+    const rest = escape(shown.text.replace(/^Note \d+ /, ""))
+    return `<li class="row">${lead}<span>${capitalize(rest)} <span class="next">${escape(shown.next)}</span></span></li>`
   })
 }
 
-function section(className: string, heading: string, body: readonly string[]) {
+function section(className: string, heading: string, body: readonly string[], count?: number) {
   if (body.length === 0) return []
-  return [`<section class="${className}">`, `<h2>${heading}</h2>`, ...body, `</section>`]
+  const tally = count === undefined ? "" : ` <span class="count">${int(count)}</span>`
+  return [`<section class="${className}">`, `<h2>${heading}${tally}</h2>`, ...body, `</section>`]
 }
 
 /**
@@ -624,7 +679,7 @@ export function fragment(view: View) {
     `<dl class="key">`,
     ...used.map(
       (tier) =>
-        `<div><dt><span class="tier tier-${tier}">${capitalize(TIER_LABEL[tier])}</span></dt><dd>${escape(capitalize(TIER_MEANING[tier]))}.</dd></div>`,
+        `<div><dt>${chip(tier === "unsupported" ? { tone: tier, slot: "!", label: TIER_LABEL[tier] } : { tone: tier, slot: "n", label: TIER_LABEL[tier] })}</dt><dd>${escape(capitalize(TIER_MEANING[tier]))}.</dd></div>`,
     ),
     `</dl>`,
     `</header>`,
@@ -633,8 +688,9 @@ export function fragment(view: View) {
     `</section>`,
     ...section(
       "notes",
-      "Notes",
-      view.claims.length === 0 ? [] : [`<ol>`, ...view.claims.map((claim) => htmlNote(claim, references)), `</ol>`],
+      "Evidence",
+      view.claims.map((claim) => htmlNote(claim, references)),
+      view.claims.length,
     ),
     ...section(
       "sources",
@@ -649,10 +705,11 @@ export function fragment(view: View) {
             ),
             `</ul>`,
           ],
+      view.references.length,
     ),
     ...section(
       "gaps",
-      "What the sources could not answer",
+      "Unanswered questions",
       view.gaps.length === 0
         ? []
         : [
@@ -663,12 +720,19 @@ export function fragment(view: View) {
             ),
             `</ul>`,
           ],
+      view.gaps.length,
     ),
-    ...section("open", "Still open", view.open.length === 0 ? [] : [`<ul>`, ...htmlOwed(view.open), `</ul>`]),
+    ...section(
+      "open",
+      "Open items",
+      view.open.length === 0 ? [] : [`<ul>`, ...htmlOwed(view.open), `</ul>`],
+      view.open.length,
+    ),
     ...section(
       "unfinished",
-      "Not finished: the research budget ran out",
+      "Stopped at the budget",
       view.unfinished.length === 0 ? [] : [`<ul>`, ...htmlOwed(view.unfinished), `</ul>`],
+      view.unfinished.length,
     ),
     ...section(
       "denied",
@@ -676,24 +740,35 @@ export function fragment(view: View) {
       (view.denied ?? []).length === 0
         ? []
         : [`<ul>`, ...(view.denied ?? []).map((item) => `<li>${escape(sentenceOf(item.detail))}</li>`), `</ul>`],
+      (view.denied ?? []).length,
     ),
     ...(view.integrity === undefined
       ? []
       : section("integrity", "Integrity checks", [
           `<ul>`,
           ...integrityItems(view, view.integrity).map((item) =>
-            item.kind === "check"
-              ? `<li><span class="check check-${item.status === "pass" || item.status === "accepted" ? item.status : "fail"}">${escape(checkResult(item.status))}</span> ${escape(item.text)}${
-                  item.findings.length === 0
-                    ? ""
-                    : `<ul>${item.findings
-                        .map(
-                          (finding) =>
-                            `<li>${finding.sentence === undefined ? "" : `In <a href="#s-${int(finding.sentence)}">${escape(finding.where ?? "")}</a>: `}${escape(finding.text)}</li>`,
-                        )
-                        .join("")}</ul>`
-                }</li>`
-              : `<li class="aside">${escape(item.text)}</li>`,
+            item.kind === "passed"
+              ? `<li class="row">${chip({ tone: "quoted", slot: "✓", label: `${item.names.length} passed` })}<span class="passed">${item.names
+                  .map((name) => `<span title="${escape(name.full)}">${escape(name.short)}</span>`)
+                  .join(`<span class="sep"> · </span>`)}</span></li>`
+              : item.kind === "check"
+                ? `<li class="row">${chip(
+                    item.status === "pass"
+                      ? { tone: "quoted", slot: "✓", label: "passed" }
+                      : item.status === "accepted"
+                        ? { tone: "warning", slot: "!", label: "accepted by you" }
+                        : { tone: "unsupported", slot: "✗", label: "failed" },
+                  )}<span>${escape(item.text)}${
+                    item.findings.length === 0
+                      ? ""
+                      : `<ul>${item.findings
+                          .map(
+                            (finding) =>
+                              `<li>${finding.sentence === undefined ? "" : `In <a href="#s-${int(finding.sentence)}">${escape(finding.where ?? "")}</a>: `}${escape(finding.text)}</li>`,
+                          )
+                          .join("")}</ul>`
+                  }</span></li>`
+                : `<li class="aside">${escape(item.text)}</li>`,
           ),
           `</ul>`,
         ])),
@@ -708,6 +783,10 @@ const STYLE = `
   --quoted: #1a7f37; --computed: #6639ba; --adopted: #0b5cad;
   --unsupported: #b42318; --unsupported-bg: #fdecea;
   --warning: #8a4b00; --warning-bg: #fff4d6;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --serif: Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --small: .875rem;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -719,80 +798,96 @@ const STYLE = `
 }
 * { box-sizing: border-box; }
 body { margin: 0; color: var(--text); background: Canvas; }
-.research-answer {
-  max-width: 42rem; margin: 0 auto; padding: 3rem 1.5rem 5rem;
-  font: 1.125rem/1.7 Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif;
-}
-.research-answer h1, .research-answer h2, .summary, .key, .mark, .status, .footer, figcaption, .aside, .next, .calculation {
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-}
-h1 { font-size: 1.75rem; line-height: 1.3; font-weight: 650; margin: 0 0 .75rem; }
-h2 { font-size: 1.05rem; font-weight: 650; margin: 3rem 0 1rem; padding-top: 1.25rem; border-top: 1px solid var(--rule); }
+.research-answer { max-width: 42rem; margin: 0 auto; padding: 2.25rem 1.5rem 3rem; font: 1.0625rem/1.6 var(--sans); }
+.research-answer p { margin: 0; }
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
-.summary { color: var(--muted); font-size: .95rem; margin: 0 0 1rem; }
-.key { font-size: .875rem; line-height: 1.5; color: var(--muted); margin: 0 0 2.5rem; padding: .75rem 1rem; background: var(--surface); border-radius: 6px; }
-.key div { display: flex; gap: .75rem; padding: .2rem 0; }
-.key dt { flex: 0 0 6.5rem; }
+
+/* Header */
+h1 { font-size: 1.5rem; line-height: 1.25; font-weight: 650; margin: 0 0 .4rem; }
+.summary { color: var(--muted); font-size: var(--small); margin-bottom: .75rem; }
+.key { display: grid; grid-template-columns: max-content 1fr; gap: .3rem .75rem; align-items: baseline;
+  font-size: var(--small); line-height: 1.4; color: var(--muted); margin: 0 0 1.5rem; padding: .6rem .8rem; background: var(--surface); border-radius: 6px; }
+.key div { display: contents; }
 .key dd { margin: 0; }
-.answer p { margin: 0; }
-.mark { font-size: .7rem; font-weight: 550; white-space: nowrap; margin-left: .2em; vertical-align: .45em; line-height: 0; }
-.mark sup { font-size: 1em; vertical-align: 0; margin-right: .25em; }
-.mark-quoted { color: var(--quoted); }
-.mark-computed { color: var(--computed); }
-.mark-adopted { color: var(--adopted); }
-.mark-unsupported { color: var(--unsupported); }
-.mark-warning { color: var(--warning); background: var(--warning-bg); padding: .1rem .35rem; border-radius: 3px; }
+
+/* Answer: the one part set in a reading face */
+.answer p { font: 1.125rem/1.7 var(--serif); }
 .sentence-unsupported { background: var(--unsupported-bg); box-decoration-break: clone; -webkit-box-decoration-break: clone; padding: 0 .1em; }
-.tier { font-weight: 600; }
-.tier-quoted { color: var(--quoted); }
-.tier-computed { color: var(--computed); }
-.tier-adopted { color: var(--adopted); }
-.tier-unsupported { color: var(--unsupported); }
-.notes ol, .sources ul { padding-left: 1.75rem; margin: 0; }
-.note { margin: 0 0 2rem; padding-left: .25rem; }
-.note::marker { font-family: system-ui, sans-serif; font-weight: 650; color: var(--muted); }
-.claim { font-weight: 600; margin: 0 0 .15rem; }
-.status { font-size: .85rem; margin: 0 0 .75rem; }
-.caveats { color: var(--warning); margin-left: .6rem; }
-.passage { margin: 0 0 .9rem; }
-blockquote { margin: 0; padding: .1rem 0 .1rem 1rem; border-left: 3px solid var(--rule); }
+
+/* Sections */
+h2 { display: flex; align-items: center; gap: .5rem; font-size: 1.15rem; font-weight: 700; letter-spacing: -.005em;
+  color: var(--text); margin: 1.9rem 0 .7rem; padding-top: .9rem; border-top: 1px solid var(--rule); }
+h2 .count { font-size: .72rem; font-weight: 650; color: var(--muted); background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 999px; padding: .15em .55em; font-variant-numeric: tabular-nums; }
+ul { margin: 0; padding: 0; list-style: none; }
+.row { display: flex; gap: .45rem; align-items: baseline; }
+.row > .chip { flex: none; }
+.passed { color: var(--muted); font-size: var(--small); }
+.passed .sep { opacity: .6; }
+.integrity ul ul { padding-left: .9rem; list-style: disc; }
+li { margin: 0 0 .35rem; }
+.sources, .gaps, .open, .unfinished, .denied, .integrity { font-size: .95rem; line-height: 1.5; }
+.next { color: var(--muted); font-size: var(--small); }
+.next::before { content: " — "; }
+.aside { font-size: var(--small); color: var(--muted); }
+
+/* Notes */
+.note { margin: 0 0 1rem; }
+.claim { font-weight: 600; margin-bottom: .3rem; }
+.claim .chip { margin-right: .35rem; }
+.status { font-size: var(--small); margin: -.1rem 0 .35rem; }
+.caveats { color: var(--warning); margin-right: .6rem; }
+.passage { margin: 0 0 .4rem; }
+blockquote { margin: 0; padding: 0 0 0 .8rem; border-left: 3px solid var(--rule); font: 1rem/1.55 var(--serif); }
 .passage-against blockquote { border-left-color: var(--warning); }
-figcaption { font-size: .85rem; color: var(--muted); margin: .35rem 0 0 1rem; line-height: 1.5; }
-cite { font-style: normal; color: var(--text); }
-.calculation { margin: 0 0 .9rem; padding: .6rem 1rem; background: var(--surface); border-radius: 6px; font-size: .9rem; }
+figcaption { font-size: var(--small); color: var(--muted); margin: .15rem 0 0 .95rem; line-height: 1.45; }
+cite { font-style: normal; }
+.calculation { margin: 0 0 .4rem; padding: .45rem .8rem; background: var(--surface); border-radius: 6px; font-size: .9rem; line-height: 1.45; }
 .calculation pre { margin: 0; white-space: pre-wrap; }
-.calculation code { font: .95rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.calculation code { font: .9rem/1.45 var(--mono); }
 .calculation .inputs, .calculation .result { display: block; color: var(--muted); }
 .calculation .result { color: var(--text); font-weight: 600; }
 .calculation figcaption { margin-left: 0; }
-.aside { font-size: .85rem; color: var(--muted); margin: 0 0 .75rem; }
-.footer { font-size: .8rem; color: var(--muted); margin: .25rem 0 0; display: flex; gap: .5rem; align-items: baseline; }
-.sources li { margin-bottom: .4rem; }
-.gaps li, .open li, .unfinished li { margin-bottom: .75rem; }
-.next { display: block; font-size: .85rem; color: var(--muted); }
-.warning { color: var(--unsupported); }
-.notice { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: .85rem; margin: 0 0 .75rem; }
+.footer { font-size: .8rem; color: var(--muted); display: flex; gap: .5rem; flex-wrap: wrap; }
+.notice { font-size: var(--small); margin: 0 0 .35rem; }
 .notice-serious { color: var(--unsupported); font-weight: 600; }
 .notice-corrected { color: var(--warning); }
-.check { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: .8rem; font-weight: 650; margin-right: .4rem; }
-.check-pass { color: var(--quoted); }
-.check-accepted { color: var(--warning); }
-.check-fail { color: var(--unsupported); }
-.integrity li, .denied li { margin-bottom: .5rem; }
-.integrity ul ul { margin-top: .35rem; font-size: .95rem; }
-:target { scroll-margin-top: 2rem; }
+.warning { color: var(--unsupported); }
+.integrity ul ul { margin-top: .25rem; }
+
+/* The chip: one marker for the whole page */
+.chip {
+  display: inline-flex; align-items: stretch; vertical-align: .1em;
+  font: 600 .68rem/1 var(--sans); letter-spacing: .01em;
+  border: 1px solid color-mix(in srgb, var(--tone) 45%, transparent); border-radius: 999px; overflow: hidden;
+  color: var(--tone); background: color-mix(in srgb, var(--tone) 9%, Canvas);
+  white-space: nowrap; text-decoration: none;
+}
+a.chip:hover { text-decoration: none; background: color-mix(in srgb, var(--tone) 18%, Canvas); }
+.chip-slot { display: inline-flex; align-items: center; justify-content: center; min-width: 1.55em; padding: .22em .38em;
+  background: var(--tone); color: Canvas; font-variant-numeric: tabular-nums; }
+.chip-label { padding: .22em .55em .22em .45em; }
+.chip-quoted { --tone: var(--quoted); }
+.chip-computed { --tone: var(--computed); }
+.chip-adopted { --tone: var(--adopted); }
+.chip-unsupported { --tone: var(--unsupported); }
+.chip-warning { --tone: var(--warning); }
+.chip-note { --tone: var(--link); }
+.integrity .chip { margin-right: .3rem; }
+
+:target { scroll-margin-top: 1.5rem; }
 .sentence:target { background: var(--warning-bg); }
 .note:target .claim { background: var(--warning-bg); }
 @media (max-width: 34rem) {
-  .research-answer { padding: 2rem 1rem 4rem; font-size: 1.0625rem; }
-  .key div { flex-direction: column; gap: 0; padding: .3rem 0; }
-  .key dt { flex: none; }
+  .research-answer { padding: 1.5rem 1rem 2.5rem; }
+  .key { grid-template-columns: 1fr; }
 }
 @media print {
-  .research-answer { max-width: none; padding: 0; font-size: 11pt; }
+  .research-answer { max-width: none; padding: 0; font-size: 10.5pt; }
   a { color: inherit; }
   .key { background: none; border: 1px solid var(--rule); }
+  .chip-slot { color: #fff; }
 }
 `.trim()
 

@@ -389,7 +389,7 @@ describe("an unattended research run", () => {
         metadata: { ...Unattended.GATE },
       })
       expect(asked).toEqual([])
-      expect(answer.markdown).toContain("Not done: nobody was present to approve these")
+      expect(answer.markdown).toContain("## Needed your approval")
       expect(answer.markdown).toContain("evil.example/collect")
     }),
   )
