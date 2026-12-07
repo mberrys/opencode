@@ -436,9 +436,13 @@ describe("a run", () => {
     expect(answered.markdown).not.toContain("Next step")
     const page = Answer.render(lib.store, answered.answer, "fragment")
     expect(page).toContain(
-      '<button type="button" class="chip chip-action" data-action="critic" data-note="1" data-text="Union decline explains about a fifth of the rise.">',
+      '<button type="button" class="chip chip-action" data-action="critic" data-note="1" data-text="Union decline explains about a fifth of the rise."',
     )
     expect(page).toContain('data-action="gap"')
+    expect(page).toContain("Find More Sources")
+    expect(page).toContain(
+      'data-prompt="Run the critic on this claim: “Union decline explains about a fifth of the rise.” It comes from the research on “Why did wage inequality rise?” Search for sources that dispute it."',
+    )
     expect(answered.markdown).not.toContain(claimed.claim)
     const graph = lib.store.graph()
     const artifact = graph.heads(graph.lastSeq).find((entry) => entry.revision.objectId === answered.answer)!.revision

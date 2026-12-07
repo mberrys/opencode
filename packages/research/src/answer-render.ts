@@ -281,7 +281,7 @@ export const ACTION = {
   critic: "Run Critic Now",
   evidence: "Find Evidence Now",
   subquestion: "Search Again Now",
-  gap: "Find Sources Now",
+  gap: "Find More Sources",
 } as const
 export type Action = keyof typeof ACTION
 
@@ -295,6 +295,37 @@ function owedText(item: Owed): { text: string; action: Action } {
     text: `The question “${item.text}” has neither a supported claim nor a recorded gap.`,
     action: "subquestion",
   }
+}
+
+/**
+ * The prompt an action chip starts a new session with: the host puts it in a new chat's message box for the reader to
+ * send or edit. It names the original question so the new session has the context, and never a record id.
+ */
+export function actionPrompt(
+  view: Pick<View, "question">,
+  action: Action,
+  item: { readonly text: string; readonly missing?: string; readonly close?: string },
+) {
+  const from = view.question === undefined ? "" : ` It comes from the research on ${closing(view.question)}`
+  const quoted = closing(item.text)
+  if (action === "gap")
+    return [
+      `Find more sources on this question: ${quoted}${from}`,
+      item.missing === undefined ? "" : capitalize(sentenceOf(item.missing.trim())),
+      item.close === undefined ? "" : capitalize(sentenceOf(item.close.trim())),
+    ]
+      .filter((line) => line !== "")
+      .join(" ")
+  if (action === "critic") return `Run the critic on this claim: ${quoted}${from} Search for sources that dispute it.`
+  if (action === "evidence")
+    return `Find evidence for this claim: ${quoted}${from} Cite a passage that supports it, or drop the claim.`
+  return `Search again for an answer to this question: ${quoted}${from} If nothing answers it, record a gap that names the searches.`
+}
+
+/** Text in quotes that ends a sentence: “… rise.” as it is, and “… rise”. when the text has no closing mark. */
+function closing(text: string) {
+  const trimmed = text.trim()
+  return /[.?!]$/.test(trimmed) ? `“${trimmed}”` : `“${trimmed}”.`
 }
 
 /** An action chip: a button with a play sign, carrying what a host needs to run it. Inputs are escaped. */
@@ -665,12 +696,13 @@ function htmlNote(claim: Claim, references: ReadonlyMap<number, string>) {
     .join("\n")
 }
 
-function htmlOwed(items: readonly Owed[]) {
+function htmlOwed(view: View, items: readonly Owed[]) {
   return items.map((item) => {
     const shown = owedText(item)
     const action = actionChip(shown.action, {
       note: item.claim === undefined ? undefined : int(item.claim),
       text: item.text,
+      prompt: actionPrompt(view, shown.action, item),
     })
     if (item.claim === undefined) return `<li>${escape(shown.text)} ${action}</li>`
     const lead = chip({ tone: "note", slot: String(int(item.claim)), label: "note", href: `#note-${int(item.claim)}` })
@@ -738,7 +770,7 @@ export function fragment(view: View) {
             `<ul>`,
             ...view.gaps.map(
               (gap) =>
-                `<li><strong>${escape(gap.subquestion)}</strong> ${escape(sentenceOf(gap.missing))} ${actionChip("gap", { subquestion: gap.subquestion }, capitalize(sentenceOf(gap.close.trim())))}</li>`,
+                `<li><strong>${escape(gap.subquestion)}</strong> ${escape(sentenceOf(gap.missing))} ${actionChip("gap", { subquestion: gap.subquestion, prompt: actionPrompt(view, "gap", { text: gap.subquestion, missing: gap.missing, close: gap.close }) })}</li>`,
             ),
             `</ul>`,
           ],
@@ -747,13 +779,13 @@ export function fragment(view: View) {
     ...section(
       "open",
       "Open items",
-      view.open.length === 0 ? [] : [`<ul>`, ...htmlOwed(view.open), `</ul>`],
+      view.open.length === 0 ? [] : [`<ul>`, ...htmlOwed(view, view.open), `</ul>`],
       view.open.length,
     ),
     ...section(
       "unfinished",
       "Stopped at the budget",
-      view.unfinished.length === 0 ? [] : [`<ul>`, ...htmlOwed(view.unfinished), `</ul>`],
+      view.unfinished.length === 0 ? [] : [`<ul>`, ...htmlOwed(view, view.unfinished), `</ul>`],
       view.unfinished.length,
     ),
     ...section(
