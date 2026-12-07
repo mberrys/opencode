@@ -129,17 +129,96 @@ const CORE = "7.0.0"
 const MODEL = "4.0.0-best-int"
 
 let carried: Promise<Engine> | undefined
+let threaded: Promise<Engine> | undefined
 
 /**
- * Tesseract compiled to WebAssembly (tesseract.js-core), with the English `best_int` model, run in this process: the
- * engine when no Tesseract is installed. Started once per process. It reads one page at a time, holding the thread
- * while it does. Its version names the build and the model, because another of either can read the same page
- * differently.
+ * Tesseract compiled to WebAssembly (tesseract.js-core), with the English `best_int` model: the engine when no
+ * Tesseract is installed. It runs on a worker thread of its own (`ocr-worker.ts`), so a long page never holds up the
+ * server that called it; where no worker can be started it runs in this thread instead (`inProcess`). Started once per
+ * process. Its version names the build and the model, because another of either can read the same page differently.
+ */
+export function wasm(): Promise<Engine> {
+  threaded ??= worker().catch(() => inProcess())
+  return threaded
+}
+
+/** The message a caller sends the OCR worker, and the ones it answers with. */
+export type WorkerRequest = { readonly id: number; readonly image: Image }
+export type WorkerReply =
+  | { readonly ready: true; readonly version: string }
+  | { readonly ready: false; readonly error: string }
+  | { readonly id: number; readonly lines: Line[] }
+  | { readonly id: number; readonly error: string }
+
+/** How long the worker may take to load its model before the engine runs in this thread instead. */
+const WORKER_START_MS = 60_000
+
+async function worker(): Promise<Engine> {
+  const { Worker } = await import("node:worker_threads")
+  // Beside this module in the source tree, and beside the bundle's entry in a compiled binary (a second entrypoint).
+  const thread = new Worker(new URL("./ocr-worker.js", import.meta.url))
+  const pending = new Map<number, { resolve: (lines: Line[]) => void; reject: (error: Error) => void }>()
+  let next = 0
+  let failed: Error | undefined
+  const fail = (error: Error) => {
+    failed ??= error
+    for (const waiting of pending.values()) waiting.reject(failed)
+    pending.clear()
+    // A later scan starts a new worker rather than asking a dead one.
+    if (threaded !== undefined) threaded = undefined
+  }
+  const version = await new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("the OCR worker did not start in time")), WORKER_START_MS)
+    thread.once("message", (reply: WorkerReply) => {
+      clearTimeout(timer)
+      if ("ready" in reply && reply.ready) resolve(reply.version)
+      else reject(new Error("error" in reply ? reply.error : "the OCR worker did not start"))
+    })
+    thread.once("error", (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+  }).catch(async (error: unknown) => {
+    await thread.terminate()
+    throw error
+  })
+  thread.on("message", (reply: WorkerReply) => {
+    if (!("id" in reply)) return
+    const waiting = pending.get(reply.id)
+    if (waiting === undefined) return
+    pending.delete(reply.id)
+    if ("lines" in reply) waiting.resolve(reply.lines)
+    else waiting.reject(new Error(reply.error))
+    // Idle, the worker does not keep the process alive.
+    if (pending.size === 0) thread.unref()
+  })
+  thread.on("error", (error) => fail(error instanceof Error ? error : new Error(String(error))))
+  thread.on("exit", (code) => fail(new Error(`the OCR worker exited with code ${code}`)))
+  thread.unref()
+  return {
+    id: "tesseract-wasm",
+    version,
+    language: "eng",
+    read: (image) =>
+      new Promise<Line[]>((resolve, reject) => {
+        if (failed !== undefined) return reject(failed)
+        const id = next++
+        pending.set(id, { resolve, reject })
+        thread.ref()
+        // The pixels are copied, not moved: the caller may still hold the image.
+        thread.postMessage({ id, image } satisfies WorkerRequest)
+      }),
+  }
+}
+
+/**
+ * The WebAssembly engine run in the calling thread: the OCR worker's engine, and the fallback where no worker starts.
+ * It reads one page at a time, holding the thread while it does.
  *
  * The SIMD build is fixed, not chosen by the CPU: the relaxed-SIMD build may round differently from one machine to
  * the next, and every verifier must get the same text from the same bytes.
  */
-export function wasm(): Promise<Engine> {
+export function inProcess(): Promise<Engine> {
   carried ??= (async () => {
     const { default: Core } = (await import("tesseract.js-core/tesseract-core-simd-lstm.js")) as {
       default: (options: { wasmBinary: Uint8Array; print?: () => void; printErr?: () => void }) => Promise<Module>
