@@ -258,9 +258,7 @@ describe("adding a scanned PDF", () => {
     const lib = library()
     const added = await Add.add(lib.store, { file: lib.at }, options(false))
     expect(added.status).toBe("no-text")
-    expect(added.notes[0]).toBe(
-      "page 1 had no text (a scan, or a blank page), and OCR was turned off",
-    )
+    expect(added.notes[0]).toBe("page 1 had no text (a scan, or a blank page), and OCR was turned off")
   })
 })
 
@@ -282,6 +280,18 @@ describe("the Tesseract this package carries", () => {
     }
     // The same bytes read twice give the same text.
     expect(await Pdf.blocks(SCAN, { ocr: engine })).toEqual(await Pdf.blocks(SCAN, { ocr: engine }))
+  }, 60_000)
+
+  test("reads on its own thread, so this one keeps running, and gives the text the in-thread engine gives", async () => {
+    const engine = await Ocr.wasm()
+    let ticks = 0
+    const timer = setInterval(() => ticks++, 5)
+    const threaded = await Pdf.blocks(SCAN, { ocr: engine })
+    clearInterval(timer)
+    expect(ticks).toBeGreaterThan(5)
+    const here = await Ocr.inProcess()
+    expect(here.version).toBe(engine.version)
+    expect(await Pdf.blocks(SCAN, { ocr: here })).toEqual(threaded)
   }, 60_000)
 })
 
