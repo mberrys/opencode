@@ -17,7 +17,7 @@ __all__ = ['ALGORITHMS', 'CanonicalJsonError', 'algorithm_of', 'canonical_json',
 
 # The hash algorithms a record may use, by the prefix its digests carry. A project uses one throughout.
 ALGORITHMS = {'sha256': hashlib.sha256, 'sha3-256': hashlib.sha3_256}
-_DIGEST = re.compile(r'^(sha256|sha3-256):[0-9a-f]{64}$')
+_DIGEST = re.compile(r'(sha256|sha3-256):[0-9a-f]{64}')
 
 # Surrogate code points in a str are always unpaired: json.loads joins escaped pairs into one code point.
 _SURROGATE = re.compile('[' + chr(0xD800) + '-' + chr(0xDFFF) + ']')
@@ -39,7 +39,7 @@ def canonical_json(value):
 
 def algorithm_of(digest):
     """The algorithm a digest names, or None when it is not a digest."""
-    if type(digest) is not str or not _DIGEST.match(digest):
+    if type(digest) is not str or not _DIGEST.fullmatch(digest):
         return None
     return digest.split(':', 1)[0]
 

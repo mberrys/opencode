@@ -120,7 +120,11 @@ describe("a SHA3-256 record", () => {
     const exported = store.exportTo(bundle)
     expect(exported.verified.ok).toBe(true)
     const manifest = JSON.parse(fs.readFileSync(path.join(bundle, "manifest.json"), "utf8"))
-    expect(manifest).toMatchObject({ algorithm: "sha3-256", contractRevision: ResearchRecord.REVISION })
+    expect(manifest).toMatchObject({
+      format: "research-bundle@3",
+      algorithm: "sha3-256",
+      contractRevision: ResearchRecord.REVISION,
+    })
     expect(verifyBundle(bundle)).toMatchObject({ ok: true, headSeq: 4, headDigest: exported.headDigest })
     const node = spawnSync("node", [path.join(bundle, "verify.mjs")], { encoding: "utf8" })
     expect(node.status).toBe(0)
@@ -153,8 +157,11 @@ describe("a SHA3-256 record", () => {
       "            verify_fragment(digest, revision['body']['selector'], pack[offset:offset + length])",
       "print(count)",
     ].join("\n")
-    const run = spawnSync("python3", ["-I", "-c", script, bundle], { encoding: "utf8" })
-    if (run.error !== undefined) return // No Python on this machine; the vectors test covers the verifier itself.
+    // On Windows `python3` can be the Store alias, which runs nothing and says so on stderr; `python` is tried next.
+    const run = ["python3", "python"]
+      .map((command) => spawnSync(command, ["-I", "-c", script, bundle], { encoding: "utf8" }))
+      .find((result) => result.error === undefined && !result.stderr.includes("Python was not found"))
+    if (run === undefined) return // No Python on this machine; the vectors test covers the verifier itself.
     expect(run.stderr).toBe("")
     expect(run.stdout.trim()).toBe("5")
   })
@@ -170,6 +177,37 @@ describe("a SHA3-256 record", () => {
     expect(verifyBundle(bundle).ok).toBe(false)
     fs.writeFileSync(file, JSON.stringify({ ...manifest, algorithm: "md5" }))
     expect(verifyBundle(bundle).problems).toEqual([expect.objectContaining({ reason: "manifest-invalid" })])
+  })
+
+  test("a manifest whose format and algorithm disagree is refused", () => {
+    useAlgorithm("sha3-256")
+    const { store, directory } = written()
+    const bundle = path.join(directory, "bundle")
+    store.exportTo(bundle)
+    const file = path.join(bundle, "manifest.json")
+    const manifest = JSON.parse(fs.readFileSync(file, "utf8"))
+    fs.writeFileSync(file, JSON.stringify({ ...manifest, format: "research-bundle@2" }))
+    expect(verifyBundle(bundle).problems).toEqual([expect.objectContaining({ reason: "manifest-invalid" })])
+  })
+
+  test("is refused once its algorithm is removed or relabeled, even while it is empty", () => {
+    useAlgorithm("sha3-256")
+    const directory = project()
+    open(directory).close()
+    const edited = (statement: string) => {
+      const raw = new Database(Layout.of(directory).database)
+      raw.run(statement)
+      raw.close()
+    }
+    edited("UPDATE meta SET value = 'sha256' WHERE key = 'hash_algorithm'")
+    expect(refusal(() => Store.open(directory, { projectId: PROJECT })).code).toBe("store-corrupt")
+    expect(refusal(() => Store.openReadOnly(directory)).code).toBe("store-corrupt")
+    edited("DELETE FROM meta WHERE key = 'hash_algorithm'")
+    expect(refusal(() => Store.open(directory, { projectId: PROJECT })).code).toBe("store-corrupt")
+    // A schema 2 record cannot be relabeled the other way either.
+    edited("UPDATE meta SET value = '2' WHERE key = 'schema_version'")
+    edited("INSERT INTO meta(key, value) VALUES ('hash_algorithm', 'sha3-256')")
+    expect(refusal(() => Store.open(directory, { projectId: PROJECT })).code).toBe("store-corrupt")
   })
 
   test("an empty record's head is its SHA3-256 genesis", () => {

@@ -410,8 +410,8 @@ export function create(input: unknown, algorithm: Canonical.Algorithm = Canonica
 
 /**
  * The digests a revision names besides its own id: the files it cites, the exact revisions it depends on, a decision's
- * object id, an integrity acceptance's `rests`, and its skill and lens pins. In one project they all use the project's
- * algorithm.
+ * object id, an integrity acceptance's `rests`, its skill and lens pins, and the works a `lens-works-missing` refusal
+ * names. In one project they all use the project's algorithm.
  */
 export function digests(revision: Preimage): readonly Canonical.Digest[] {
   const named = [
@@ -421,8 +421,16 @@ export function digests(revision: Preimage): readonly Canonical.Digest[] {
     ...(revision.kind === "decision" ? [revision.objectId] : []),
     ...(revision.kind === "decision" && revision.body.type === "integrity-acceptance" ? [revision.body.rests] : []),
     ...pins(revision),
+    ...missing(revision),
   ]
   return named.filter(Canonical.isDigest)
+}
+
+/** The works a refused receipt says a lens lacked. They are absent by definition, so `blobs` leaves them out. */
+function missing(revision: Preimage): readonly string[] {
+  if (revision.kind !== "receipt" || revision.body.outcome.status !== "refused") return []
+  const refusal = revision.body.outcome.refusal
+  return refusal.code === "lens-works-missing" ? refusal.missing : []
 }
 
 /** The skill and lens pins a revision carries: a receipt's, a lens choice's and a lens setting's. */

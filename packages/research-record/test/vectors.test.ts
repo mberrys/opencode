@@ -279,6 +279,24 @@ describe("a SHA3-256 project (revision 3)", () => {
     expect(refusal(() => ResearchRecord.create(pinned, "sha3-256"))).toBe("algorithm-mismatch")
   })
 
+  test("refuses a refused receipt that names a missing work in the other algorithm", () => {
+    const receipt = sha3.revisions.map((vector) => vector.revision).find((revision) => revision.kind === "receipt")
+    const { revisionId: _id, ...preimage } = receipt as ResearchRecord.Revision<"receipt">
+    const refused = (missing: Canonical.Digest) => ({
+      ...preimage,
+      objectId: "receipt-lens-works-missing",
+      body: {
+        ...preimage.body,
+        written: [],
+        outcome: { status: "refused", refusal: { code: "lens-works-missing", missing: [missing] } },
+      },
+    })
+    expect(ResearchRecord.create(refused(Canonical.digest("work", "sha3-256")), "sha3-256").kind).toBe("receipt")
+    expect(refusal(() => ResearchRecord.create(refused(Canonical.digest("work", "sha256")), "sha3-256"))).toBe(
+      "algorithm-mismatch",
+    )
+  })
+
   test("refuses a graph that mixes the two algorithms", () => {
     const { revisionId: _id, ...preimage } = sha3Named("protocol")
     const other = ResearchRecord.create({ ...preimage, objectId: "protocol-sha256" })
@@ -311,6 +329,11 @@ describe("digests", () => {
     expect(Canonical.blobMatches(bytes, md5)).toBe(false)
     expect(Canonical.blobMatches(bytes, "bogus" as Canonical.Digest)).toBe(false)
     expect(Canonical.digestMatches("x", "bogus" as Canonical.Digest)).toBe(false)
+  })
+
+  test("are never made with an algorithm outside the registry", () => {
+    expect(refusal(() => Canonical.digest("x", "md5" as Canonical.Algorithm))).toBe("digest-mismatch")
+    expect(refusal(() => Canonical.blobDigest(new Uint8Array(), "sha1" as Canonical.Algorithm))).toBe("digest-mismatch")
   })
 
   test("match the published SHA3-256 test vector", () => {

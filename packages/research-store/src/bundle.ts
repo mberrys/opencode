@@ -13,6 +13,11 @@ import { Verify } from "./verify.js"
 
 /** `@2` packs small blobs into `packed.bin`; `verify.mjs` still reads `@1` bundles, whose blobs are all files. */
 export const FORMAT = "research-bundle@2"
+/**
+ * `@2` hashed with an algorithm other than SHA-256, as schema 3 is to schema 2: a verifier from before the choice
+ * refuses the manifest instead of reporting every commit as damaged. A SHA-256 bundle stays `@2`.
+ */
+export const FORMAT_OTHER_HASH = "research-bundle@3"
 
 /** What `export` wrote. `verified` is the store's own verify of the record it exported. */
 export interface Exported {
@@ -98,7 +103,7 @@ export function write(
   const headSeq = last?.seq ?? 0
   const headDigest = (last?.digest ?? Chain.genesis(projectId, algorithm)) as Canonical.Digest
   const manifest = {
-    format: FORMAT,
+    format: algorithm === Canonical.DEFAULT_ALGORITHM ? FORMAT : FORMAT_OTHER_HASH,
     contract: ResearchRecord.CONTRACT,
     contractRevision: ResearchRecord.REVISION,
     projectId,

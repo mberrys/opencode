@@ -117,7 +117,7 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input, ver
   const decide = (name: Check, findings: readonly Draft[]): Result => {
     const settled = findings.map((finding) => {
       const rests = [...new Map(finding.rests.map((ref) => [Ref.key(ref), ref])).values()].toSorted(Ref.compare)
-      const restsDigest = Canonical.digest(rests, Graph.algorithmOf(graph))
+      const restsDigest = Canonical.digest(rests, store.algorithm)
       const decision = accepted.find(
         (item) => item.body.check === name && item.body.finding === finding.key && item.body.rests === restsDigest,
       )
@@ -142,7 +142,7 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input, ver
     }
   }
   const method = methodFindings(graph, input, protocol, claims)
-  const critic = input.critic ?? Critic.pin(Graph.algorithmOf(graph)).digest
+  const critic = input.critic ?? Critic.pin(store.algorithm).digest
   // Version 4: the critic, a model, judges whether evidence is thin. Earlier versions replay with the rule they ran.
   const thin =
     version === "4"

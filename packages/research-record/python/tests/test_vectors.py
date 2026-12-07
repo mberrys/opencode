@@ -157,6 +157,12 @@ class Sha3Project(unittest.TestCase):
                 files = {path: text.encode('utf-8') for path, text in vector['files'].items()}
                 self.assertEqual(skill_digest(files, 'sha3-256'), vector['digest'])
 
+    def test_a_digest_has_no_trailing_newline(self):
+        from research_record.canonical_json import algorithm_of
+        digest = SHA3['revisions'][0]['revision']['revisionId']
+        self.assertEqual(algorithm_of(digest), 'sha3-256')
+        self.assertIsNone(algorithm_of(digest + '\n'))
+
     def test_fips_202_empty_string(self):
         self.assertEqual(
             canonical_digest('', 'sha3-256'),

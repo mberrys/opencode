@@ -11,7 +11,9 @@ import { fileURLToPath } from "node:url"
 
 export const BUNDLE = "research-bundle@2"
 // `@1` holds every file in blobs/; `@2` packs the small ones into packed.bin, indexed by packed.json.
-export const BUNDLES = ["research-bundle@1", BUNDLE]
+// `@3` is `@2` hashed with an algorithm other than SHA-256, so a verifier from before the choice refuses it outright.
+export const BUNDLE_OTHER_HASH = "research-bundle@3"
+export const BUNDLES = ["research-bundle@1", BUNDLE, BUNDLE_OTHER_HASH]
 export const CHAIN = "research-commit@1"
 // The hash algorithms a record may use. A bundle's manifest names its project's; one without the field is SHA-256.
 export const ALGORITHMS = ["sha256", "sha3-256"]
@@ -68,12 +70,19 @@ export function algorithmOf(value) {
   return typeof value === "string" && DIGEST.test(value) ? value.slice(0, value.indexOf(":")) : undefined
 }
 
+/** Refuses an algorithm outside the closed registry, as the Python verifier does. */
+function known(algorithm) {
+  if (!ALGORITHMS.includes(algorithm))
+    throw new VerifyError("digest-mismatch", `${JSON.stringify(algorithm)} is not a hash algorithm a record uses`)
+  return algorithm
+}
+
 export function digest(value, algorithm = "sha256") {
-  return `${algorithm}:${createHash(algorithm).update(canonical(value), "utf8").digest("hex")}`
+  return `${algorithm}:${createHash(known(algorithm)).update(canonical(value), "utf8").digest("hex")}`
 }
 
 export function blobDigest(bytes, algorithm = "sha256") {
-  return `${algorithm}:${createHash(algorithm).update(bytes).digest("hex")}`
+  return `${algorithm}:${createHash(known(algorithm)).update(bytes).digest("hex")}`
 }
 
 /**
@@ -173,7 +182,8 @@ export function verifyBundle(directory) {
   if (
     !BUNDLES.includes(manifest?.format) ||
     typeof manifest.projectId !== "string" ||
-    !ALGORITHMS.includes(algorithm)
+    !ALGORITHMS.includes(algorithm) ||
+    (manifest.format === BUNDLE_OTHER_HASH) !== (algorithm !== "sha256")
   ) {
     report({ reason: "manifest-invalid", message: `manifest.json is not a ${BUNDLE} manifest` })
     return { ok: false, headSeq: 0, headDigest: undefined, problems }

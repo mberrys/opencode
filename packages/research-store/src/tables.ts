@@ -153,10 +153,15 @@ export function openReader(file: string, busyTimeoutMs: number) {
  */
 export function algorithmOf(db: Database): Canonical.Algorithm {
   const stored = meta(db, "hash_algorithm")
-  if (stored === undefined) return "sha256"
-  if (!Canonical.isAlgorithm(stored))
+  if (stored !== undefined && !Canonical.isAlgorithm(stored))
     throw new StoreError("unsupported-schema", `the record hashes with ${stored}, which this build does not know`)
-  return stored
+  const algorithm = stored ?? Canonical.DEFAULT_ALGORITHM
+  // The schema version says which kind of algorithm the record was created with, so removing or relabeling
+  // `hash_algorithm` cannot turn a record into one of the other kind, not even while it is still empty.
+  const version = Number(meta(db, "schema_version"))
+  if ((version === SCHEMA_OTHER_HASH) !== (algorithm !== Canonical.DEFAULT_ALGORITHM))
+    throw new StoreError("store-corrupt", `a schema ${version} record does not hash with ${algorithm}`)
+  return algorithm
 }
 
 export function meta(db: Database, key: string) {

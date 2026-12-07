@@ -69,6 +69,9 @@ export function hexOf(digest: Digest): string {
 
 /** A new hash of the algorithm, for bytes read in parts. */
 export function hasher(algorithm: Algorithm) {
+  // Checked here as well as by the type: a name from outside the registry must never reach `createHash`.
+  if (!isAlgorithm(algorithm))
+    throw new ContractError("digest-mismatch", `a record hashes with ${ALGORITHMS.join(" or ")}`)
   // Node and Python both spell these the way the record does.
   return createHash(algorithm)
 }
