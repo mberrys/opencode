@@ -82,7 +82,11 @@ listed with any finding the researcher accepted. Tiers are derived at the record
 the answer shows as adopted. Deriving the `computed` tier runs each computation's stored script again. The open items
 use the budget the answer recorded. An answer the record cannot render (a missing file or revision) is reported and
 skipped; the bundle and the exit code are unchanged. The renderer is `@opencode/research/answer` (reads the record) and
-`@opencode/research/answer-render` (pure view to Markdown or HTML, for the desktop app's answer view).
+`@opencode/research/answer-render` (pure view to Markdown or HTML, for the desktop app's answer view). Each open item and
+unanswered question ends with an action chip (`Run Critic Now`, `Find Evidence Now`, `Search Again Now`,
+`Find More Sources`): a `<button data-action data-prompt>`. `data-prompt` is the prompt (`AnswerRender.actionPrompt`)
+the desktop answer view puts in a new session's message box; the exported page has no scripts, so there the chip is a
+label.
 
 Detractor and "critic stands" labels count only critic receipts that pin the critic skill as this build ships it, so an
 export by a later build that changed the skill drops those labels from older answers.

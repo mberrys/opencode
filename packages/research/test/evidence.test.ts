@@ -433,7 +433,19 @@ describe("a run", () => {
     expect(answered.markdown).toContain("Quoted. Cited once in the answer.")
     expect(answered.markdown).toContain("> Union decline explains about a fifth of the rise in wage inequality.")
     expect(answered.markdown).toContain("## Open items")
-    expect(answered.markdown).toContain("Note 1 has not yet been checked for sources that dispute it.")
+    expect(answered.markdown).toContain(
+      "Note 1 has not yet been checked for sources that dispute it. **[Run Critic Now]**",
+    )
+    expect(answered.markdown).not.toContain("Next step")
+    const page = Answer.render(lib.store, answered.answer, "fragment")
+    expect(page).toContain(
+      '<button type="button" class="chip chip-action" data-action="critic" data-note="1" data-text="Union decline explains about a fifth of the rise."',
+    )
+    expect(page).toContain('data-action="gap"')
+    expect(page).toContain("Find More Sources")
+    expect(page).toContain(
+      'data-prompt="Run the critic on this claim: “Union decline explains about a fifth of the rise.” It comes from the research on “Why did wage inequality rise?” Search for sources that dispute it."',
+    )
     expect(answered.markdown).not.toContain(claimed.claim)
     const graph = lib.store.graph()
     const artifact = graph.heads(graph.lastSeq).find((entry) => entry.revision.objectId === answered.answer)!.revision
