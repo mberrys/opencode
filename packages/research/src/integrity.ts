@@ -1025,6 +1025,24 @@ function attributionFindings(graph: Graph.Graph, input: Input, claims: Claims, r
       .ofKind("source")
       .filter((entry) => entry.seq <= at && graph.isHead(entry, at))
       .map((entry) => Attribution.cited(graph, ResearchRecord.refOf(entry.revision), at)))
+  // Version 6: whether each sentence says its finding is reported. A follow-on sentence with no such words of its own
+  // ("Taylor et al.'s separate pooling found…" after "Taylor et al., as reported in an umbrella review, …") takes the
+  // sentence before it at its word when both rest on the same claim or a common source.
+  const sourceIds = claims.map((claim) =>
+    claim === undefined
+      ? new Set<string>()
+      : new Set(sourcesOf(graph, ResearchRecord.refOf(claim), at).map((source) => source.objectId)),
+  )
+  const hedged = input.sentences.reduce<boolean[]>((done, sentence, index) => {
+    const own = Attribution.reports(sentence.text)
+    const previous = index > 0 && done[index - 1] === true
+    const same =
+      index > 0 &&
+      claims[index] !== undefined &&
+      (claims[index]!.objectId === claims[index - 1]?.objectId ||
+        [...sourceIds[index]!].some((id) => sourceIds[index - 1]!.has(id)))
+    return [...done, own || (previous && same)]
+  }, [])
   return input.sentences.flatMap((sentence, index): Draft[] => {
     const claim = claims[index]
     // A sentence with no claim is already shown as unsupported in the answer.
@@ -1041,22 +1059,35 @@ function attributionFindings(graph: Graph.Graph, input: Input, claims: Claims, r
         .join(" "),
       elsewhere: citedBy.filter((_, other) => other !== index).flat(),
       library: held,
-      reported,
+      reported: reported && hedged[index] === true,
     }
     return found.flatMap((mention) => {
       const problem = Attribution.problem(mention, cited, context)
       if (problem === undefined) return []
       const sources = cited.map(Attribution.describe).join("; ")
+      // Version 6 says whose words the quote is and how to credit them, so the writer can mend the sentence rather than
+      // drop the finding (#141: a writer dropped Ranehill from the answer altogether).
+      const reporter = cited.map(Attribution.short).join(" and ")
+      const repair =
+        !reported || problem.kind !== "author"
+          ? undefined
+          : problem.quoted
+            ? `${problem.name}'s finding reaches the record only through ${reporter}, which the quote is from, and the sentence presents it as cited directly`
+            : `the quoted words are ${reporter}'s, and they do not name ${problem.name}`
       return [
         {
           key: `attribution:${claim.objectId}:${Attribution.key(mention)}`,
           sentence: index + 1,
           detail:
             problem.kind === "author"
-              ? `the sentence names ${mention.written}, but ${problem.name} wrote none of the sources its claim quotes: ${sources}`
+              ? `the sentence names ${mention.written}, but ${problem.name} wrote none of the sources its claim quotes: ${sources}${repair === undefined ? "" : `; ${repair}`}`
               : `the sentence dates ${problem.name}'s work to ${mention.year}, but the source its claim quotes is from ${problem.years.join(" or ")}: ${sources}`,
           close:
-            "name the authors and year of the source the quote comes from, or drop the name; if that source reports another study, say so (\"Smith (2024), citing Ranehill et al. (2015)\"), or rest the sentence on a claim that quotes the named work itself",
+            repair === undefined || problem.kind !== "author"
+              ? "name the authors and year of the source the quote comes from, or drop the name; if that source reports another study, say so (\"Smith (2024), citing Ranehill et al. (2015)\"), or rest the sentence on a claim that quotes the named work itself"
+              : problem.quoted
+                ? `say that it is reported: "${mention.written}, as reported by ${reporter}, …", or rest the sentence on a claim that quotes ${problem.name}'s own work`
+                : `credit the words to ${reporter} ("${reporter} describe…"); name ${problem.name} only in a sentence whose quote names them, or one resting on a claim that quotes ${problem.name}'s own work`,
           rests: [ref, ...evidence.map(ResearchRecord.refOf)],
         },
       ]

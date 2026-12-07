@@ -179,7 +179,12 @@ export function authored(name: string, source: Cited) {
 
 /** The problem with one citation, or undefined when the record backs it or cannot check it. */
 export type Problem =
-  | { readonly kind: "author"; readonly name: string }
+  | {
+      readonly kind: "author"
+      readonly name: string
+      /** True when the claim's quotes name the author: their finding, reported second-hand by the cited source. */
+      readonly quoted: boolean
+    }
   | { readonly kind: "year"; readonly name: string; readonly years: readonly number[] }
 
 export interface Context {
@@ -195,8 +200,9 @@ export interface Context {
    */
   readonly library: () => readonly Cited[]
   /**
-   * Version 6 (Michael, 2026-12-07): a name none of the cited sources' authors bears passes when the claim's quotes
-   * contain it and the sentence says the finding is reported ("as reported in", "according to", "cited by").
+   * Version 6 (Michael, 2026-12-07): true when the sentence says its finding is reported ("as reported in",
+   * "according to", "cited by"), in its own words or, for a follow-on sentence, in the words of the sentence before it
+   * on the same source. A name none of the cited sources' authors bears then passes when the claim's quotes contain it.
    */
   readonly reported?: boolean
 }
@@ -265,9 +271,9 @@ export function problem(mention: Mention, sources: readonly Cited[], context: Co
     })
     if (titled) continue
     if (wanted.every((word) => quoted.has(word)) && sources.some(named)) continue
-    if (context.reported === true && wanted.every((word) => quoted.has(word)) && reports(context.sentence)) continue
+    if (context.reported === true && wanted.every((word) => quoted.has(word))) continue
     if (context.elsewhere.some((source) => authored(name, source))) continue
-    return { kind: "author", name }
+    return { kind: "author", name, quoted: wanted.every((word) => quoted.has(word)) }
   }
   return undefined
 }
@@ -284,6 +290,20 @@ export function describe(source: Cited) {
           ? families[0]!
           : `${families.slice(0, -1).join(", ")} and ${families.at(-1)}`
   return `${authors}${source.year === undefined ? "" : ` (${source.year})`}${source.title === undefined ? "" : `, "${source.title}"`}`
+}
+
+/** A source as a sentence cites it: "Barel (2024)", "Barel and Cohen (2024)", "Barel et al. (2024)". */
+export function short(source: Cited) {
+  const families = source.authors.map((item) => item.family)
+  const authors =
+    families.length === 0
+      ? "its authors"
+      : families.length === 1
+        ? families[0]!
+        : families.length === 2
+          ? `${families[0]} and ${families[1]}`
+          : `${families[0]} et al.`
+  return `${authors}${source.year === undefined ? "" : ` (${source.year})`}`
 }
 
 /** A citation as a finding's key names it: its words folded, so a redraft that keeps the citation keeps the key. */

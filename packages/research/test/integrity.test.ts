@@ -34,13 +34,38 @@ const WORK = {
   type: "journal-article",
   abstract: "<jats:p>Union decline explains about a fifth of the rise.</jats:p>",
 }
+// Two works C8 quoted second-hand: a 2024 replication reporting Ranehill et al. (2015), and an umbrella review
+// reporting Hviid et al. and Taylor et al. Their abstracts carry the words C8's claims quoted.
+const BAREL = {
+  title: ["Power posing revisited"],
+  author: [{ family: "Barel", given: "Efrat" }, { family: "Cohen", given: "Dana" }],
+  issued: { "date-parts": [[2024, 3]] },
+  DOI: "10.1000/barel2024",
+  type: "journal-article",
+  abstract:
+    "<jats:p>Ranehill et al. (2015), using a substantially larger sample, could not replicate the effects of power posing on testosterone and risk-taking. The original was a random-assignment experiment with high- versus low-power poses.</jats:p>",
+}
+const UMBRELLA = {
+  title: ["Vaccines and autism: an umbrella review"],
+  author: [{ family: "Modabbernia", given: "Amirhossein" }, { family: "Velthorst", given: "Eva" }, { family: "Reichenberg", given: "Abraham" }],
+  issued: { "date-parts": [[2017, 1]] },
+  DOI: "10.1000/umbrella2017",
+  type: "journal-article",
+  abstract:
+    "<jats:p>A Danish nationwide cohort of 657,461 children (Hviid et al.) found no increased autism risk after MMR vaccination. A meta-analysis by Taylor et al. found no higher autism risk in vaccinated children. Taylor et al. also pooled three MMR-specific studies and found a non-significant decrease in autism risk.</jats:p>",
+}
+const WORKS: Record<string, unknown> = {
+  "/works/10.1093%2Fsf%2Fsoaa001": WORK,
+  "/works/10.1000%2Fbarel2024": BAREL,
+  "/works/10.1000%2Fumbrella2017": UMBRELLA,
+}
 const server = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
-  fetch: (request) =>
-    new URL(request.url).pathname === "/works/10.1093%2Fsf%2Fsoaa001"
-      ? Response.json({ message: WORK })
-      : new Response("not found", { status: 404 }),
+  fetch: (request) => {
+    const work = WORKS[new URL(request.url).pathname]
+    return work === undefined ? new Response("not found", { status: 404 }) : Response.json({ message: work })
+  },
 })
 const origin = `http://127.0.0.1:${server.port}`
 afterAll(() => server.stop(true))
@@ -918,13 +943,13 @@ describe("author citations", () => {
     expect(check("Density in the United States (2019) fell.", [western], "the United States")).toEqual([undefined])
     // The one-author form of the C8 case: the quote reports Ranehill, and the sentence credits Ranehill alone.
     const quoted = "Ranehill et al. (2015) found no effect on testosterone."
-    expect(check("Ranehill (2015) found no effect.", [western], quoted)).toEqual([{ kind: "author", name: "Ranehill" }])
-    expect(check("(Ranehill, 2015) found no effect.", [western], quoted)).toEqual([{ kind: "author", name: "Ranehill" }])
-    expect(check("Smith (2016) finds the same.", [western], "", [western, { authors: [{ family: "Smith" }] }])).toEqual([
+    expect(check("Ranehill (2015) found no effect.", [western], quoted)).toMatchObject([{ kind: "author", name: "Ranehill" }])
+    expect(check("(Ranehill, 2015) found no effect.", [western], quoted)).toMatchObject([{ kind: "author", name: "Ranehill" }])
+    expect(check("Smith (2016) finds the same.", [western], "", [western, { authors: [{ family: "Smith" }] }])).toMatchObject([
       { kind: "author", name: "Smith" },
     ])
     // "et al." is a citation whatever the name.
-    expect(check("Smith et al. find the same.")).toEqual([{ kind: "author", name: "Smith" }])
+    expect(check("Smith et al. find the same.")).toMatchObject([{ kind: "author", name: "Smith" }])
   })
 
   test("a word before a comma is not read as a co-author; a given name never matches", () => {
@@ -936,7 +961,7 @@ describe("author citations", () => {
       "Western's (2011) estimate is a fifth.",
     ])
       expect(check(text)).toEqual([undefined])
-    expect(check("Bruce et al. (2011) find a fifth.")).toEqual([{ kind: "author", name: "Bruce" }])
+    expect(check("Bruce et al. (2011) find a fifth.")).toMatchObject([{ kind: "author", name: "Bruce" }])
   })
 
   test("a finding reported second-hand passes when the sentence says who reports it", () => {
@@ -945,7 +970,7 @@ describe("author citations", () => {
       undefined,
       undefined,
     ])
-    expect(check("Ranehill et al. (2015) found no effect.", [western], quoted)).toEqual([
+    expect(check("Ranehill et al. (2015) found no effect.", [western], quoted)).toMatchObject([
       { kind: "author", name: "Ranehill" },
     ])
   })
@@ -975,7 +1000,7 @@ describe("second-hand reports (version 6)", () => {
         quoted,
         elsewhere: [],
         library: () => [barel],
-        reported,
+        reported: reported && Attribution.reports(sentence),
       })
       return problem === undefined ? [] : [problem]
     })
@@ -992,21 +1017,21 @@ describe("second-hand reports (version 6)", () => {
       "Ranehill et al. is described only second-hand.",
     ]) {
       expect(flagged(sentence, REPORTS, true)).toEqual([])
-      expect(flagged(sentence, REPORTS, false)).toEqual([{ kind: "author", name: "Ranehill" }])
+      expect(flagged(sentence, REPORTS, false)).toMatchObject([{ kind: "author", name: "Ranehill" }])
     }
   })
 
   test("the C8 misattribution and unhedged second-hand reports are still refused", () => {
     // C1-Q2-r1: the quote is Barel's and does not name Ranehill, and the sentence does not say it is reported.
-    expect(flagged("Ranehill et al. describe the original study's hormone results.", SILENT, true)).toEqual([
+    expect(flagged("Ranehill et al. describe the original study's hormone results.", SILENT, true)).toMatchObject([
       { kind: "author", name: "Ranehill" },
     ])
     // A hedge does not help when the quote never names the author.
-    expect(flagged("As reported in a review, Ranehill et al. found no effect.", SILENT, true)).toEqual([
+    expect(flagged("As reported in a review, Ranehill et al. found no effect.", SILENT, true)).toMatchObject([
       { kind: "author", name: "Ranehill" },
     ])
     // The quote names Ranehill, but the sentence credits the finding as if Ranehill were cited directly.
-    expect(flagged("Ranehill et al. (2015) found no effect on testosterone.", REPORTS, true)).toEqual([
+    expect(flagged("Ranehill et al. (2015) found no effect on testosterone.", REPORTS, true)).toMatchObject([
       { kind: "author", name: "Ranehill" },
     ])
   })
@@ -1015,5 +1040,119 @@ describe("second-hand reports (version 6)", () => {
     expect(Integrity.VERSION).toBe("6")
     expect(Attribution.reports("Ranehill et al. describe the original results.")).toBe(false)
     expect(Attribution.reports("as described by Barel et al.")).toBe(true)
+  })
+})
+
+describe("the four findings left on C8's answers (version 6)", () => {
+  /** A claim quoting one sentence of a work's abstract, on the run's one sub-question. */
+  async function quoting(lib: Awaited<ReturnType<typeof run>>, doi: string, sentence: number) {
+    const added = await Add.add(
+      lib.store,
+      { doi },
+      {
+        ...lib.reader(),
+        crossref: `${origin}/works/`,
+        openalex: `${origin}/openalex/`,
+        polite: Polite.none,
+        render: false,
+        allow: (url) => url.origin === origin,
+      },
+    )
+    const short = Find.outline(lib.store, added.source).short
+    const session = call(`session-${doi}-${sentence}`, lib.started.run)
+    const fragment = Evidence.quote(lib.store, session, {
+      address: Find.read(lib.store, { address: short }).sentences[sentence]!.address,
+    }).fragment
+    return Evidence.claim(
+      lib.store,
+      { ...session, key: `call-${(calls += 1)}` },
+      { text: `Claim from ${doi}, sentence ${sentence + 1}.`, evidence: [{ fragment, role: "supports" }], subquestion: "unions" },
+    ).claim
+  }
+
+  const attribution = (lib: Awaited<ReturnType<typeof run>>, sentences: { text: string; claim: string }[]) => {
+    const graph = lib.store.graph()
+    return Integrity.check(lib.store, graph, {
+      run: lib.started.run,
+      asOfSeq: graph.lastSeq,
+      sentences: sentences.map((item) => ({
+        text: item.text,
+        claim: ResearchRecord.refOf(graph.latest(item.claim)!.revision),
+      })),
+      budgetOver: false,
+    }).checks.find((item) => item.check === "attribution")!
+  }
+
+  test("each is refused as C8 wrote it, with a repair that names the source quoted, and passes once repaired", async () => {
+    const lib = await run()
+    const reports = await quoting(lib, "10.1000/barel2024", 0)
+    const original = await quoting(lib, "10.1000/barel2024", 1)
+    const cohort = await quoting(lib, "10.1000/umbrella2017", 0)
+    const metaAnalysis = await quoting(lib, "10.1000/umbrella2017", 1)
+    const pooling = await quoting(lib, "10.1000/umbrella2017", 2)
+    lib.judge({ subquestion: "unions" }, "enough")
+
+    // T, C1-Q2-r1 s3: Barel's words credited to Ranehill.
+    const t = attribution(lib, [
+      {
+        text: "Ranehill et al. describe the original as a random-assignment high- versus low-power posing experiment.",
+        claim: original,
+      },
+    ])
+    expect(t.status).toBe("fail")
+    expect(t.findings[0]!.detail).toContain("the quoted words are Barel and Cohen (2024)'s, and they do not name Ranehill")
+    expect(t.findings[0]!.close).toContain('credit the words to Barel and Cohen (2024) ("Barel and Cohen (2024) describe…")')
+    expect(
+      attribution(lib, [
+        {
+          text: "Barel and Cohen (2024) describe the original as a random-assignment high- versus low-power posing experiment.",
+          claim: original,
+        },
+      ]).status,
+    ).toBe("pass")
+
+    // U, C1-Q2-r1 s17 and C1-Q3-r1 s2: the named study's finding, reported second-hand without saying so.
+    const u = attribution(lib, [
+      {
+        text: "Ranehill et al. (2015), using a substantially larger sample, could not replicate the effects on testosterone.",
+        claim: reports,
+      },
+      {
+        text: "A Danish nationwide cohort of 657,461 children (Hviid et al.) found no increased autism risk after MMR vaccination.",
+        claim: cohort,
+      },
+    ])
+    expect(u.findings.map((item) => item.sentence)).toEqual([1, 2])
+    expect(u.findings[0]!.detail).toContain("Ranehill's finding reaches the record only through Barel and Cohen (2024)")
+    expect(u.findings[0]!.close).toContain('say that it is reported: "Ranehill et al. (2015), as reported by Barel and Cohen (2024), …"')
+    expect(u.findings[1]!.close).toContain("as reported by Modabbernia et al. (2017)")
+    expect(
+      attribution(lib, [
+        {
+          text: "Ranehill et al. (2015), as reported by Barel and Cohen (2024), could not replicate the effects on testosterone.",
+          claim: reports,
+        },
+        {
+          text: "A Danish nationwide cohort of 657,461 children (Hviid et al.), as reported in an umbrella review, found no increased autism risk.",
+          claim: cohort,
+        },
+      ]).status,
+    ).toBe("pass")
+
+    // H, C1-Q3-r1 s11 to s13: the follow-on sentence takes the hedge of the one before it on the same source.
+    const follow = [
+      {
+        text: "A meta-analysis by Taylor et al., as reported in an umbrella review, found no higher autism risk in vaccinated children.",
+        claim: metaAnalysis,
+      },
+      {
+        text: "Taylor et al.'s separate pooling of three MMR-specific studies found a non-significant decrease in autism risk.",
+        claim: pooling,
+      },
+    ]
+    expect(attribution(lib, follow).status).toBe("pass")
+    // Alone, or after a sentence on another source, it has no hedge to take.
+    expect(attribution(lib, [follow[1]!]).status).toBe("fail")
+    expect(attribution(lib, [{ text: "Union density fell by about two thirds.", claim: lib.claimed.claim }, follow[1]!]).status).toBe("fail")
   })
 })
