@@ -81,6 +81,8 @@ export interface Sentence {
   readonly sources: readonly number[]
   /** Numbers the sentence states that neither its claim nor the claim's quotes or computations state. */
   readonly unbacked: readonly string[]
+  /** True when its claim rests only on grade C or D sources. */
+  readonly weak?: boolean
 }
 
 export interface Claim {
@@ -98,6 +100,8 @@ export interface Claim {
   readonly citedBy: readonly number[]
   /** Notices on the sources it cites. Absent when there are none. */
   readonly notices?: readonly Notice[]
+  /** True when every source it quotes is grade C or D (#59): it may not be presented as an established finding. */
+  readonly weak?: boolean
 }
 
 export interface Quote {
@@ -130,6 +134,12 @@ export interface Reference {
   readonly citation: string
   /** The source's standing, when a notice is recorded on it: `retracted`, `concern` and the like. */
   readonly standing?: string
+  /** The source's authority grade under the rubric the answer was composed under (#59): A to D, or unknown. */
+  readonly grade?: string
+  /** How a claim may lean on it: evidence, context, or object-of-study. */
+  readonly use?: string
+  /** The rating in a line, with its reasons. */
+  readonly rating?: string
 }
 
 /** Something the run still owes: a claim no critic has checked, a claim with no evidence, or an unanswered question. */
@@ -371,6 +381,18 @@ const STANDING: Record<string, string> = {
 
 export const standingLabel = (status: string) => STANDING[status] ?? capitalize(status)
 
+const WEAK_MARK = "grey sources only"
+const WEAK_TEXT = "Every source it quotes is grade C or D, so it is not an established finding."
+
+/** A source's grade as the Sources list shows it, with how a claim may use it when that is limited. */
+export function gradeLabel(reference: Pick<Reference, "grade" | "use">) {
+  if (reference.grade === undefined) return ""
+  const grade = reference.grade === "unknown" ? "Grade unknown" : `Grade ${reference.grade}`
+  if (reference.use === "object-of-study") return `${grade}, object of study only`
+  if (reference.use === "context") return `${grade}, context only`
+  return grade
+}
+
 /** A notice on a cited source, naming the source by its citation. */
 function noticeText(notice: Notice, references: ReadonlyMap<number, string>) {
   const source = (references.get(notice.source) ?? `Source ${notice.source}`).replace(/\.+$/, "")
@@ -517,7 +539,8 @@ function marker(sentence: Sentence) {
         ? `${sentence.claim}, **unsupported**`
         : `${sentence.claim}, ${TIER_LABEL[tier]}`
   const warning = sentence.unbacked.length === 0 ? "" : `; **${unbackedText(sentence.unbacked)}**`
-  return ` [${backed}${warning}]`
+  const weak = sentence.weak === true ? `; **${WEAK_MARK}**` : ""
+  return ` [${backed}${warning}${weak}]`
 }
 
 /** The answer in Markdown: the text with a marker after each sentence, then the notes, sources and open items. */
@@ -534,6 +557,7 @@ export function markdown(view: View) {
         noticeText(notice, references).replace(/^[^.]*\./, (label) => `**${label}**`),
         "",
       ]),
+      ...(claim.weak === true ? [`**${WEAK_TEXT}**`, ""] : []),
       ...claim.quotes.flatMap((quote) => [
         ...quote.quote.split(/\r?\n/).map((line) => `> ${line}`),
         ">",
@@ -575,7 +599,7 @@ export function markdown(view: View) {
           "",
           ...view.references.map(
             (reference) =>
-              `- ${reference.citation}${reference.standing === undefined ? "" : ` **${standingLabel(reference.standing)}.**`}`,
+              `- ${reference.citation}${reference.standing === undefined ? "" : ` **${standingLabel(reference.standing)}.**`}${reference.grade === undefined ? "" : ` *${reference.rating === undefined ? gradeLabel(reference) : capitalize(reference.rating)}.*`}`,
           ),
           "",
         ]),
@@ -668,8 +692,12 @@ function htmlSentence(sentence: Sentence, index: number) {
           href: `#note-${int(sentence.claim)}`,
           title: `Note ${int(sentence.claim)}: ${TIER_MEANING[tier]}`,
         })
-  const warning =
-    sentence.unbacked.length === 0 ? "" : chip({ tone: "warning", slot: "!", label: unbackedText(sentence.unbacked) })
+  const warning = [
+    ...(sentence.unbacked.length === 0
+      ? []
+      : [chip({ tone: "warning", slot: "!", label: unbackedText(sentence.unbacked) })]),
+    ...(sentence.weak === true ? [chip({ tone: "warning", slot: "!", label: WEAK_MARK, title: WEAK_TEXT })] : []),
+  ].join(" ")
   return `<span class="sentence${tier === "unsupported" || sentence.claim === undefined ? " sentence-unsupported" : ""}" id="${id}">${escape(sentence.text)}</span> ${mark}${warning === "" ? "" : ` ${warning}`}`
 }
 
@@ -705,6 +733,7 @@ function htmlNote(claim: Claim, references: ReadonlyMap<number, string>) {
       (notice) =>
         `<p class="notice notice-${notice.status === "corrected" ? "corrected" : "serious"}">${escape(noticeText(notice, references))}</p>`,
     ),
+    ...(claim.weak === true ? [`<p class="notice notice-corrected">${escape(WEAK_TEXT)}</p>`] : []),
     ...quotes,
     ...computations,
     ...(claim.critic === "stands"
@@ -811,7 +840,7 @@ export function fragment(view: View) {
             `<ul>`,
             ...view.references.map(
               (reference) =>
-                `<li id="source-${int(reference.number)}">${escape(reference.citation)}${reference.standing === undefined ? "" : ` <strong class="notice notice-${reference.standing === "corrected" ? "corrected" : "serious"}">${escape(standingLabel(reference.standing))}.</strong>`}</li>`,
+                `<li id="source-${int(reference.number)}">${escape(reference.citation)}${reference.standing === undefined ? "" : ` <strong class="notice notice-${reference.standing === "corrected" ? "corrected" : "serious"}">${escape(standingLabel(reference.standing))}.</strong>`}${reference.grade === undefined ? "" : ` <span class="grade"${reference.rating === undefined ? "" : ` title="${escape(reference.rating)}"`}>${escape(gradeLabel(reference))}.</span>`}</li>`,
             ),
             `</ul>`,
           ],
@@ -939,6 +968,7 @@ cite { font-style: normal; }
 .notice { font-size: var(--small); margin: 0 0 .35rem; }
 .notice-serious { color: var(--unsupported); font-weight: 600; }
 .notice-corrected { color: var(--warning); }
+.grade { font-size: var(--small); color: var(--muted); }
 .warning { color: var(--unsupported); }
 .integrity ul ul { margin-top: .25rem; }
 

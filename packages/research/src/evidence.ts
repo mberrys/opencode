@@ -1,7 +1,7 @@
 export * as Evidence from "./evidence.js"
 
 import { Canonical, Fragment, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
-import { Compute, Receipt, Script, Standing, Tree, Workspace } from "@opencode/research-library"
+import { Compute, Rating, Receipt, Script, Standing, Tree, Workspace } from "@opencode/research-library"
 import { Replay, type Store } from "@opencode/research-store"
 import { Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
@@ -9,6 +9,7 @@ import { AnswerRender } from "./answer-render.js"
 import { Critic } from "./critic.js"
 import { cutIn, facts } from "./facts.js"
 import { Integrity } from "./integrity.js"
+import { Ratings } from "./ratings.js"
 
 /** One tool call: who acts, in which context, and the call's idempotency key. */
 export type Call = Receipt.Actor
@@ -1004,7 +1005,7 @@ export async function check(store: Store.Store, run: string | undefined) {
 export function replay(store: Store.Reader, run: string | undefined) {
   return Replay.runAsync(store, {
     script: Replay.engines(Compute.replay, Script.replay),
-    rerun: Integrity.rerun(store),
+    rerun: (tool, version, input) => Integrity.rerun(store)(tool, version, input) ?? Ratings.rerun(store)(tool, version, input),
     ...(run === undefined ? {} : { run }),
   })
 }
@@ -1055,6 +1056,17 @@ export function answer(
   const verdict = Integrity.check(store, graph, checked)
   const verdictArtifact = recordVerdict(store, call, checked, verdict)
   if (Integrity.blocking(verdict).length > 0) throw new Error(Integrity.refusal(verdict, verdictArtifact.objectId))
+  // The cited sources' authority ratings (#59), recorded under the rubric this build pins; the answer names them.
+  const cited = [
+    ...new Set(
+      claims.flatMap((item) =>
+        item === undefined
+          ? []
+          : Integrity.sourcesOf(graph, ResearchRecord.refOf(item), graph.lastSeq).map((source) => source.objectId),
+      ),
+    ),
+  ]
+  const rated = cited.length === 0 ? undefined : Ratings.record(store, call, Ratings.inputOf(store.graph(), cited))
   const output = store.admit(
     new TextEncoder().encode(
       Canonical.json({
@@ -1072,7 +1084,11 @@ export function answer(
   ].map(ResearchRecord.refOf)
   const artifact = Receipt.program(store, call, "artifact", {
     // The verdict it passed is among the answer's inputs, so the answer names the check it was written under.
-    inputs: [...inputs, ResearchRecord.refOf(verdictArtifact)].toSorted(Ref.compare),
+    inputs: [
+      ...inputs,
+      ResearchRecord.refOf(verdictArtifact),
+      ...(rated === undefined ? [] : [ResearchRecord.refOf(rated.artifact)]),
+    ].toSorted(Ref.compare),
     output: { digest: output, schema: "research-answer@1", mediaType: "application/json" },
     transformation: "research.answer@1",
   })
@@ -1095,6 +1111,7 @@ export function answer(
         claims,
         spent: spentThen,
         integrity: { artifact: verdictArtifact.objectId, verdict },
+        ...(rated === undefined ? {} : { ratings: rated.output }),
       }),
     ),
   }
@@ -1185,6 +1202,8 @@ export function view(
     readonly usage?: RunUsage
     /** The verdict the answer passed, and its artifact's id. */
     readonly integrity?: { readonly artifact: string; readonly verdict: Integrity.Verdict }
+    /** The cited sources' ratings the answer was composed under; absent for an answer written before them. */
+    readonly ratings?: { readonly asOfSeq: number; readonly ratings: readonly Rating.Rated[] }
   },
 ): AnswerRender.View {
   const graph = store.graph()
@@ -1290,6 +1309,16 @@ export function view(
     })
     if (notices.length > 0) built.set(number, { ...claim, notices: notices.toSorted((a, b) => a.source - b.source) })
   }
+  // A claim resting only on grade C or D sources is shown as such (#59): the writer may not present it as established.
+  // Its supporting sources are read at the position the ratings were made, so a later read of the answer marks the same.
+  const rating = new Map((input.ratings?.ratings ?? []).map((item) => [item.source, item]))
+  for (const item of input.claims) {
+    if (item === undefined || input.ratings === undefined || rating.size === 0) continue
+    const number = order.get(Ref.key(ResearchRecord.refOf(item)))!
+    const sources = Integrity.sourcesOf(graph, ResearchRecord.refOf(item), input.ratings.asOfSeq, "supports")
+    if (sources.length > 0 && sources.every((source) => rating.get(source.objectId)?.weak === true))
+      built.set(number, { ...built.get(number)!, weak: true })
+  }
   const claims = [...built.values()].toSorted((a, b) => a.number - b.number)
   const sentences = input.sentences.map((sentence, index): AnswerRender.Sentence => {
     const item = input.claims[index]
@@ -1299,6 +1328,7 @@ export function view(
       text: sentence.text,
       claim: claim.number,
       tier: claim.tier,
+      ...(claim.weak === true ? { weak: true } : {}),
       sources: [...new Set(claim.quotes.map((quote) => quote.source))],
       // The integrity check's rule, so what the answer marks is what the check reads: quotes and computation results.
       unbacked: Integrity.unbacked(
@@ -1320,6 +1350,9 @@ export function view(
         ResearchRecord.refOf(graph.latest(objectId)!.revision as ResearchRecord.Revision<"source">),
       ),
       ...(shown(standing) ? { standing } : {}),
+      ...(rating.get(objectId) === undefined
+        ? {}
+        : { grade: rating.get(objectId)!.grade, use: rating.get(objectId)!.use, rating: Rating.line(rating.get(objectId)!) }),
     }
   })
   const owed = status(graph, input.run, new Date(), input.usage, input.spent)

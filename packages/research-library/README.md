@@ -93,8 +93,48 @@ A finding is the integrity check's `source-standing` check (research `integrity.
 claim, the source and a digest of the notices, and it rests on the claim alone, so a re-check that finds the same
 notices keeps the researcher's acceptance and a new notice reopens it. A Crossref record that is itself a notice
 (`update-to`) is read as `noticeOf`. Crossref's documentation shows its Retraction Watch fields inconsistently
-(`update-to` and `updated-by`, record ids as numbers and strings); the tests use fixtures of both, and a live answer has
-not been checked from a cloud session.
+(`update-to` and `updated-by`, record ids as numbers and strings); the tests use fixtures of both. A live check on
+2026-12-07 confirmed the shapes, found OpenAlex's key order varies between answers (so answers are compared as JSON,
+not bytes, before storing again), and found Crossref records whose `update-to` names the work itself (an in-place
+retraction), which `noticeOf` drops. `Standing.history` keeps every notice by kind and DOI with its earliest date;
+`describe` is frozen for integrity verdicts v2 and later.
+
+### A source's authority card (`card.ts`, #59 part 1)
+
+`library.add` and `library_card` (with `refresh`) also ask OpenAlex for the venue record its work answer names
+(`/sources/<id>`). The card is derived when read (`Card.read`), at a record position, from the stored answers: the
+standing answers above, the venue record (`library.card.openalex-source@1`), OpenAlex's answer when it holds the DOI as a
+version of another work (`library.card.openalex-version@1`, wrapping `{ asked, answer }`), and a service that did not
+know the DOI (`library.card.lookup-miss@1`). An answer that is the same JSON as the newest one stored is not stored again.
+
+Every field is either `{ value, origin, retrieved, basis? }`, naming the stored answer and its receipt's start, or
+`{ value: "unknown", reason }`. The card holds the venue (name, type, publisher, ISSN, DOAJ, OpenAlex core), the work
+(Crossref and OpenAlex types, version, preprint, peer review, year, venue flag), the published version of a preprint,
+reception (citations, citations a year, OpenAlex's field-and-year percentile, FWCI, age at retrieval), standing with its
+history, the authors as the work lists them (ORCID, institutions at the time of the work), the field (OpenAlex's primary
+topic) and Crossref relations. Peer review is `stated` (a journal article in a DOAJ journal), `presumed` (a journal
+article in an OpenAlex core journal) or `no` (a preprint), else unknown. Author records, citing works and venue lists are
+not looked up yet, so the venue flag is always unknown unless a list is configured.
+
+### Authority rating (`rating.ts`, #59 part 2)
+
+`Rating.rate(card, rubric, venues?)` turns a card into a grade (A to D, or unknown) with written reasons, by rubric v1:
+the #59 draft as Michael adopted it on 2026-12-07 (social-science defaults). Gates: retracted, or the ISSN on a
+configured venue list, fails; no author or issuing body leaves it unknown, never failed. A grade is given only on a
+positive reading of the card: A for a peer-reviewed journal article (DOAJ, or presumed for a core journal) without an
+expression of concern, or a preprint later published in a core journal; B for a preprint with a listed institution or
+in a repository, a report from a government body or institute, or an A with an expression of concern; C for a
+dissertation, another report, or a preprint with no listed institution; D for an editorial, letter, erratum or paratext.
+A book, a conference paper, or a journal whose review is not on record is unknown. Modifiers sit beside the grade:
+accuracy (a correction), currency (a published version or newer version), reception (high from the 90th percentile, low
+under the 25th, too new under two years) and contest (Crossref comments and replies). Author pillars: affiliation is met
+by any institution the work lists for the author (a company included); peer review is met when the work is grade A;
+community respect is unknown until author records are looked up. `useOf` applies Michael's precedence: grade A stands
+whatever its authors; a declined author makes a B to D work an object of study only.
+
+The rubric is pinned like a skill (`Rating.source()`: `SKILL.md` and `rubric.json`), not given to agents. The research
+package records the cited sources' ratings when an answer is composed (`research.rating@1`, a `research.rating` receipt
+that pins the rubric and that replay reruns), and the answer names that artifact among its inputs.
 
 ### Finding the full text (`resolve.ts`)
 

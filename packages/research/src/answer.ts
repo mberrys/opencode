@@ -5,6 +5,7 @@ import type { Store } from "@opencode/research-store"
 import { AnswerRender } from "./answer-render.js"
 import { Evidence } from "./evidence.js"
 import { Integrity } from "./integrity.js"
+import { Ratings } from "./ratings.js"
 
 /**
  * Answers read back from the record, with no model and no session: what `opencode research export` writes and what a
@@ -70,6 +71,7 @@ export function read(store: Store.Reader, answer: Stored | string): AnswerRender
     ),
     ...(recorded?.budget === undefined ? {} : { spent: recorded.budget }),
     ...integrityOf(store, graph, stored.artifact),
+    ...ratingsOf(store, graph, stored.artifact),
   })
 }
 
@@ -88,6 +90,12 @@ function integrityOf(store: Store.Reader, graph: Graph.Graph, artifact: Research
       verdict: json(store, verdict.body.output.digest) as Integrity.Verdict,
     },
   }
+}
+
+/** The cited sources' ratings the answer was composed under, if it was written with them. */
+function ratingsOf(store: Store.Reader, graph: Graph.Graph, artifact: ResearchRecord.Revision<"artifact">) {
+  const output = Ratings.ofAnswer(store, graph, artifact)
+  return output === undefined ? {} : { ratings: output }
 }
 
 /** The stored answer rendered: Markdown, a standalone HTML document, or an HTML fragment for a host page. */

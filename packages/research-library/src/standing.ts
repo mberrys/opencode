@@ -119,13 +119,23 @@ export function crossref(answer: string): Parsed | undefined {
   if (message === undefined || typeof message !== "object" || message === null) return undefined
   if (typeof message.DOI !== "string" || message.DOI.trim() === "") return undefined
   const updates = (value: unknown) => (Array.isArray(value) ? value : []).filter(isObject).flatMap(update)
+  const self = normal(message.DOI)
+  // A publisher that retracts in place (Springer) points `update-to` at the work itself: that is no notice of another.
+  const noticeOf = updates(message["update-to"]).flatMap((item) =>
+    item.notice === undefined || normal(item.notice) === self ? [] : [{ kind: item.kind, doi: item.notice }],
+  )
   return {
     doi: message.DOI,
     notices: updates(message["updated-by"]),
-    noticeOf: updates(message["update-to"]).flatMap((item) =>
-      item.notice === undefined ? [] : [{ kind: item.kind, doi: item.notice }],
-    ),
+    noticeOf: [...new Map(noticeOf.map((item) => [`${item.kind}:${normal(item.doi)}`, item])).values()],
   }
+}
+
+function normal(doi: string) {
+  return doi
+    .trim()
+    .replace(/^(https?:\/\/(dx\.)?doi\.org\/|doi:\s*)/i, "")
+    .toLowerCase()
 }
 
 function update(item: Record<string, unknown>): Omit<Notice, "origin">[] {
@@ -265,7 +275,10 @@ export function revisions(
       return notes.push(`${name} answered for ${doi}, not ${asked.doi}, so its answer was not used`)
     if (service === "openalex" && openalex(text)?.retracted === undefined)
       return notes.push(`OpenAlex's answer about ${asked.doi} says nothing of retraction, so it was not used`)
-    if (stored[service]?.artifact.body.output.digest === Canonical.blobDigest(answer.bytes)) return
+    // OpenAlex orders the keys of nested objects differently from one request to the next: the same answer is the
+    // same JSON, whatever its bytes.
+    const previous = stored[service]?.artifact
+    if (previous !== undefined && sameJson(blob(store, previous.body.output.digest), text)) return
     written.push(
       Receipt.program(store, actor, "artifact", {
         inputs: [ResearchRecord.refOf(source)],
@@ -335,6 +348,23 @@ function newest(
   return latest
 }
 
+/** Each service's newest stored answer about the source at the fence, for one of its confirmed DOIs. */
+export function answers(store: Store.Reader, graph: Graph.Graph, sourceObjectId: string, asOfSeq = graph.lastSeq) {
+  const dois = doisOf(graph, sourceObjectId, asOfSeq)
+  return newest(store, graph, sourceObjectId, new Set(dois.map(Match.normalDoi)), asOfSeq)
+}
+
+/** True when two texts are the same JSON value, keys in any order. */
+export function sameJson(a: string | undefined, b: string) {
+  if (a === undefined) return false
+  if (a === b) return true
+  try {
+    return Canonical.json(JSON.parse(a)) === Canonical.json(JSON.parse(b))
+  } catch {
+    return false
+  }
+}
+
 function parse<T>(store: Store.Reader, artifact: ResearchRecord.Revision<"artifact">, read: (text: string) => T) {
   const text = blob(store, artifact.body.output.digest)
   return text === undefined ? undefined : read(text)
@@ -377,6 +407,32 @@ function keyOf(notices: readonly Pick<Notice, "kind" | "notice" | "date">[], ret
     ]),
   ].toSorted()
   return Canonical.digest(items).slice("sha256:".length, "sha256:".length + 12)
+}
+
+/**
+ * Every notice on record, oldest first, each once with who reported it: what a card shows. `describe` names only the
+ * notices behind the status, and is frozen because integrity verdicts quote it.
+ */
+export function history(standing: Pick<Read, "notices">) {
+  const grouped = new Map<string, Notice[]>()
+  for (const item of standing.notices) {
+    const key = `${item.kind}:${item.notice === undefined ? (item.date ?? "") : normal(item.notice)}`
+    grouped.set(key, [...(grouped.get(key) ?? []), item])
+  }
+  return [...grouped.values()]
+    .map((items) => {
+      const dates = items.flatMap((item) => (item.date === undefined ? [] : [item.date])).toSorted()
+      const first = items[0]!
+      return {
+        kind: first.kind,
+        type: first.type,
+        ...(first.notice === undefined ? {} : { notice: first.notice }),
+        ...(dates[0] === undefined ? {} : { date: dates[0] }),
+        by: [...new Set(items.map((item) => (item.by === "retraction-watch" ? "Retraction Watch" : item.by)))],
+        origin: first.origin,
+      }
+    })
+    .toSorted((a, b) => (a.date ?? "").localeCompare(b.date ?? ""))
 }
 
 /** What the standing says, in a line: the status and the notices behind it, with who recorded each. */

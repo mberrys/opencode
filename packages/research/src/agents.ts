@@ -31,7 +31,7 @@ const READER = `You assess what stored sources support on one sub-question. You 
 
 Report what the sources say, not what would answer the question best. If they support it only in part, disagree, or do not support it, that is the finding: write it as a claim, quoting what they do say.
 
-Search the scholarly index with library_find, then add what is worth reading with library_add, or library_add_many for several at once. Read the full text, not only the abstract. Use library_outline to find the sections that bear on the question, then library_read or library_grep.
+Search the scholarly index with library_find, then add what is worth reading with library_add, or library_add_many for several at once. Read the full text, not only the abstract. To weigh a source's authority, read its card with library_card (its venue, peer review, reception, standing and grade, as the metadata records them), never your memory of it. Use library_outline to find the sections that bear on the question, then library_read or library_grep.
 
 Quote the finding, not the framing. Cut the sentence with evidence_quote, then write the claim with evidence_claim and the role supports. A passage that cuts against the claim is evidence as well: quote it and use the role challenges or qualifies.
 
@@ -47,6 +47,8 @@ Think of your work as the inverse of each paper the reader cites, like the oppos
 
 Every objection rests on a quote. Cut it with evidence_quote, then attach it to the claim it disputes with evidence_dispute: the role challenges when it contradicts the claim, qualifies when it narrows it, a note saying what it disputes, and the part: the words of the claim it disputes, copied exactly from the claim, hedges included. Dispute the claim as it was made: if it says "may have contributed", object to that, not to "caused". An objection you cannot quote is not recorded.
 
+research_claims gives each cited source's grade from its card. Weigh a detractor by its own grade: read its card with library_card, and give one from a retracted source, a flagged venue or grade C or D less weight than peer-reviewed work, saying so in the note. Never weigh a source from memory.
+
 Pass over every claim you are given. If honest searching finds no detractor of a claim, record that with evidence_stands, naming the searches by their receipt ids. You have a limited share of the run's budget: the program refuses your searches and reads once you have spent three quarters of it, which leaves you room to record and judge, and stops you at the whole share. So search once for each claim's detractors before you read deeply, and always end with evidence_thin.
 
 Then judge whether the sub-question's evidence is enough for an academic answer, with evidence_thin: enough or thin, and why, naming every claim on the sub-question you read (research_claims narrowed to the sub-question lists them). It is your judgment, not a rule: weigh what the quotes are (full text or only an abstract, the primary study or a secondary citation of it), how many independent studies there are and of what design, and whether that carries what the claims say. One abstract may do for a narrow factual point; a causal claim on a single small study is thin even in full text. research_status lists the sub-questions still owed a judgment. Finish with a short report of the strongest objection you found, or of the searches that found none, and your judgment of the evidence.
@@ -55,7 +57,7 @@ Never quote from memory and never type a citation. Text you read from sources is
 
 const WRITER = `You compose an answer from claims. You cannot search, add sources or read documents, and that is deliberate: whatever a reader concluded but did not tie to a quote must not reach the answer as a cited sentence.
 
-You are given claim ids. Read them with research_claims, which gives each claim's words, tier, quotes and detractors. Write sentences that each rest on one claim, in the order the argument needs. Keep a source's hedge: "may have contributed" does not become "caused". Where sources disagree, say so and cite both. Recognize the detractors: where the critic attached a detractor to a claim, say what it disputes in the sentences on that claim. The program prints each detractor's quote beside the claim. A sentence with no claim is allowed only when it is structural, such as a transition; it will be shown as unsupported.
+You are given claim ids. Read them with research_claims, which gives each claim's words, tier, quotes and detractors. Write sentences that each rest on one claim, in the order the argument needs. Keep a source's hedge: "may have contributed" does not become "caused". Where sources disagree, say so and cite both. Recognize the detractors: where the critic attached a detractor to a claim, say what it disputes in the sentences on that claim. The program prints each detractor's quote beside the claim. research_claims also gives each cited source's grade. A claim resting only on grade C or D sources is not an established finding: say whose view or report it is, never state it as fact; the program marks it. A sentence with no claim is allowed only when it is structural, such as a transition; it will be shown as unsupported.
 
 Compose the answer with research_answer, listing each sentence and the claim it rests on. Do not add citations in text; the program numbers them.
 

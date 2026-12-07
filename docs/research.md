@@ -68,6 +68,16 @@ position asked about, so a lookup that later fails never hides a notice. `resear
 a notice and those never looked up; the answer shows each notice beside the claims that cite the source and marks it in
 the references. The claim's tier is not changed: a retraction is a finding the researcher accepts or the writer fixes.
 
+Each source also has an authority card and a rating (#59), with no model. The card is what Crossref and OpenAlex record
+about the work's venue, peer review, preprint status, reception, standing, authors and field, each field with the stored
+answer and date it came from, or `unknown` with the reason. Rubric v1, the draft on #59 as adopted, grades it A to D
+(or unknown) with written reasons; what the metadata cannot settle is unknown, and an unknown never fails a gate.
+`library_card` shows a source's card and grade (and looks it up again with `refresh`), `research_claims` gives each
+cited source's grade, and `opencode research show <source>` prints both. Readers and the critic are told to weigh sources
+by their cards, never by memory, and the critic weighs a detractor by its grade. When the writer composes, the cited
+sources' ratings are recorded under the pinned rubric, and the answer marks a claim whose sources are all grade C or D
+("grey sources only") and shows each source's grade in its references.
+
 Every Code Mode program a run's agents execute is kept as a script receipt: its code, each tool call it made in start
 order with its input and what came back, and its result. `opencode research replay` runs it again in Code Mode's
 interpreter with every tool call answered from that log, so no live call is made, and compares the result's digest. A

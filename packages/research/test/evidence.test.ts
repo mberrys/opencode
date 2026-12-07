@@ -871,6 +871,50 @@ describe("the answer renderer", () => {
     expect(html).toContain("<title>Is &lt;b&gt;this&lt;/b&gt; safe?</title>")
   })
 
+  test("a claim resting only on grade C or D sources is marked, and each source shows its grade (#59)", () => {
+    const view: AnswerRender.View = {
+      answer: "artifact-1",
+      run: "run-1",
+      asOfSeq: 1,
+      sentences: [{ text: "Unions matter.", claim: 1, tier: "quoted", sources: [1], unbacked: [], weak: true }],
+      claims: [
+        {
+          number: 1,
+          id: "claim-1",
+          text: "Unions matter.",
+          tier: "quoted",
+          flags: [],
+          superseded: false,
+          critic: "none",
+          quotes: [{ source: 1, quote: "Unions matter.", role: "supports", detractor: false, note: "", verified: true }],
+          computations: [],
+          citedBy: [1],
+          weak: true,
+        },
+      ],
+      references: [
+        {
+          number: 1,
+          citation: "Doe (2020). A report.",
+          grade: "C",
+          use: "evidence",
+          rating: "grade C (a report from a body the metadata does not show as governmental or academic)",
+        },
+      ],
+      gaps: [],
+      open: [],
+      unfinished: [],
+    }
+    const markdown = AnswerRender.markdown(view)
+    expect(markdown).toContain("Unions matter. [1, quoted; **grey sources only**]")
+    expect(markdown).toContain("**Every source it quotes is grade C or D, so it is not an established finding.**")
+    expect(markdown).toContain("- Doe (2020). A report. *Grade C (a report from a body")
+    const html = AnswerRender.html(view)
+    expect(html).toContain("grey sources only")
+    expect(html).toContain('<span class="grade" title="grade C (a report')
+    expect(html).toContain(">Grade C.</span>")
+  })
+
   test("lists the record's answers by run and renders one by id", async () => {
     const run = await answered((claim) => [{ text: "Union density fell from 35% to 11%.", claim }])
     expect(Answer.list(run.lib.store.graph()).map((item) => item.artifact.objectId)).toEqual([run.written.answer])

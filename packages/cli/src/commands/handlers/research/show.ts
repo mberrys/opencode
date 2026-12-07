@@ -1,3 +1,4 @@
+import { Card, Rating } from "@opencode/research-library"
 import { Effect } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
@@ -13,6 +14,13 @@ export default Runtime.handler(
     })
     const revision = reader.latest(id)
     if (revision === undefined) return yield* Effect.fail(new Error(`no object has the id ${input.id}`))
-    yield* print([JSON.stringify(revision, null, 2)])
+    // A source also shows its authority card and the rating rubric v1 gives it (#59).
+    const card = revision.kind === "source" ? Card.read(reader, reader.graph(), revision.objectId) : undefined
+    yield* print([
+      JSON.stringify(revision, null, 2),
+      ...(card === undefined
+        ? []
+        : ["", `Authority: ${Rating.line(Rating.rate(card))}`, ...Card.lines(card).map((line) => `  ${line}`)]),
+    ])
   }, scopedReported),
 )

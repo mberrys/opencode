@@ -1,8 +1,8 @@
 export * as Tools from "./tools.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Add, Fetch, Find, Receipt, Script, Standing } from "@opencode/research-library"
-import { Ref } from "@opencode/research-record"
+import { Add, Card, Fetch, Find, Rating, Receipt, Script, Standing, Workspace } from "@opencode/research-library"
+import { Ref, ResearchRecord } from "@opencode/research-record"
 import type { Store } from "@opencode/research-store"
 import type { Session } from "@opencode/schema/session"
 import { unattended } from "@opencode/schema/session-metadata"
@@ -229,7 +229,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     )
   const SPENDS = new Set(["reader", "critic"])
   // Looking up a cited source's standing spends no model call, and the lead must do it before the writer composes.
-  const FREE = new Set(["library_standing"])
+  const FREE = new Set(["library_standing", "library_card"])
   const spends = (event: { readonly tool: string; readonly input: unknown }) =>
     (event.tool.startsWith("library_") && !FREE.has(event.tool)) ||
     (event.tool === "subagent" &&
@@ -656,6 +656,71 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     })
 
     editor.add({
+      name: "card",
+      description:
+        "A source's authority card and rating (#59): its venue, peer review, preprint status, reception, standing, authors and field as Crossref and OpenAlex record them, each with its date, and the grade the rubric gives it with its reasons. Read it instead of judging a source from memory. library_add builds the card; refresh looks it up again. A grade C or D source never establishes a finding on its own, and a source that fails a gate is an object of study only.",
+      options: { namespace: "library", permission: "library" },
+      input: Schema.Struct({
+        sources: Schema.Array(Schema.String).annotate({ description: "Short addresses, such as ab12." }),
+        refresh: Schema.optional(
+          Schema.Boolean.annotate({ description: "Look the sources up again before reading their cards." }),
+        ),
+      }),
+      output: CardOutput,
+      execute: (input, tool) =>
+        Effect.gen(function* () {
+          const call = yield* callOf(tool)
+          const asked = yield* allow(tool)
+          const located = yield* Effect.try({
+            try: () => input.sources.map((source) => Find.outline(store(), source)),
+            catch: failure,
+          })
+          const refreshed =
+            input.refresh === true
+              ? yield* Effect.tryPromise({
+                  try: () =>
+                    Card.refresh(
+                      store(),
+                      located.map((item) => item.source.objectId),
+                      { ...call, allow: (url) => asked(url).catch(() => false) },
+                    ),
+                  catch: failure,
+                })
+              : undefined
+          const graph = store().graph()
+          const cards = located.map((item) => {
+            const card = Card.read(store(), graph, item.source.objectId)
+            const rated = Rating.rate(card)
+            // What the lookup could not do: a service down or refused, or a source with no DOI to look up.
+            const notes = refreshed?.sources.find((entry) => entry.source === item.source.objectId)?.notes ?? []
+            return {
+              source: item.short,
+              title: item.title,
+              grade: rated.grade,
+              use: rated.use,
+              rating: Rating.line(rated),
+              card: Card.lines(card),
+              notes,
+            }
+          })
+          return {
+            output: { sources: cards, ...(refreshed === undefined ? {} : { receipt: refreshed.receipt.objectId }) },
+            content: [
+              ...cards.flatMap((item) => [
+                `${item.title} (${item.source}): ${item.rating}`,
+                ...item.card.map((line) => `- ${line}`),
+                ...item.notes.map((note) => `- lookup: ${note}`),
+                "",
+              ]),
+              ...(refreshed === undefined ? [] : [`receipt ${refreshed.receipt.objectId}`]),
+            ]
+              .join("\n")
+              .trimEnd(),
+          }
+        }),
+    })
+
+    editor.add({
       name: "outline",
       description: "A work's sections, with how many paragraphs and sentences each holds.",
       options: { namespace: "library", permission: "library" },
@@ -1011,9 +1076,23 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       }),
       output: ClaimsOutput,
       execute: (input, tool) =>
-        run(tool, (call) => ({ claims: Evidence.claims(store(), store().graph(), call.context.run, input) })).pipe(
+        run(tool, (call) => {
+          const graph = store().graph()
+          const listed = Evidence.claims(store(), graph, call.context.run, input)
+          // Each cited source's grade, from its card, so no agent weighs a source from memory (#59).
+          const rated = new Map<string, string>()
+          const gradesOf = (claim: string) =>
+            Integrity.sourcesOf(graph, ResearchRecord.refOf(graph.latest(claim)!.revision), graph.lastSeq).map((source) => {
+              const short = Workspace.find(graph, ResearchRecord.refOf(source))?.short ?? source.objectId
+              const line =
+                rated.get(source.objectId) ??
+                rated.set(source.objectId, Rating.line(Rating.read(store(), graph, source.objectId))).get(source.objectId)!
+              return `- source ${short}: ${line}`
+            })
+          return { claims: listed, grades: new Map(listed.map((item) => [item.claim, gradesOf(item.claim)])) }
+        }).pipe(
           Effect.map((result) => ({
-            output: result,
+            output: { claims: result.claims },
             content:
               result.claims.length === 0
                 ? "no claims"
@@ -1027,6 +1106,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
                             ? `- ${cite.role}: computation ${cite.computation}`
                             : `- ${cite.role}${cite.note === "" ? "" : ` (${cite.note})`}: ${passage({ address: cite.address ?? cite.fragment ?? "", text: cite.quote, page: cite.page })}`,
                         ),
+                        ...(result.grades.get(item.claim) ?? []),
                       ].join("\n"),
                     )
                     .join("\n\n"),
@@ -1175,6 +1255,21 @@ const StandingOutput = Schema.Struct({
     }),
   ),
   receipt: Schema.String,
+})
+
+const CardOutput = Schema.Struct({
+  sources: Schema.Array(
+    Schema.Struct({
+      source: Schema.String,
+      title: Schema.String,
+      grade: Schema.String,
+      use: Schema.String,
+      rating: Schema.String,
+      card: Schema.Array(Schema.String),
+      notes: Schema.Array(Schema.String),
+    }),
+  ),
+  receipt: Schema.optional(Schema.String),
 })
 
 const OutlineOutput = Schema.Struct({

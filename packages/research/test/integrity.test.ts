@@ -11,6 +11,7 @@ import { AnswerRender } from "../src/answer-render.js"
 import { Evidence } from "../src/evidence.js"
 import { Attribution } from "../src/attribution.js"
 import { Integrity } from "../src/integrity.js"
+import { Ratings } from "../src/ratings.js"
 import { Tools } from "../src/tools.js"
 import { sources } from "../src/skills.js"
 
@@ -422,6 +423,10 @@ describe("the integrity check before an answer", () => {
     const checked = await Evidence.check(lib.store, lib.started.run)
     const integrity = checked.replay.entries.filter((entry) => entry.step === `tool ${Integrity.TOOL}`)
     expect(integrity.map((entry) => entry.status)).toEqual(["match", "match"])
+    // The ratings the answer was composed under rerun too, by the rubric they name (#59).
+    expect(checked.replay.entries.filter((entry) => entry.step === `tool ${Ratings.TOOL}`)).toEqual([
+      expect.objectContaining({ status: "match" }),
+    ])
     expect(checked.record.ok).toBe(true)
   })
 
@@ -618,7 +623,9 @@ describe("sources with a notice (#59)", () => {
     expect(view.references[0]?.standing).toBe("retracted")
     const markdown = AnswerRender.markdown(view)
     expect(markdown).toMatch(/^\*\*Retracted\.\*\* .* is retracted \(notice 10\.1093\/sf\/retraction1/m)
-    expect(markdown).toMatch(/^- .* \*\*Retracted\.\*\*$/m)
+    expect(markdown).toMatch(/^- .* \*\*Retracted\.\*\* \*Grade .*; object of study only \(.*not scholarly: retracted \(notice/m)
+    // The answer was composed under the cited source's rating, which the rubric's failed gate makes an object of study.
+    expect(view.references[0]).toMatchObject({ use: "object-of-study" })
     expect(AnswerRender.html(view)).toContain('<strong class="notice notice-serious">Retracted.</strong>')
     // The verdict names the stored answers it read.
     const verdict = lib.store.graph().latest(written.answer)!.revision as ResearchRecord.Revision<"artifact">

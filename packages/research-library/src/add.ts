@@ -13,6 +13,7 @@ import { Polite } from "./polite.js"
 import { Receipt } from "./receipt.js"
 import { Render } from "./render.js"
 import { Resolve } from "./resolve.js"
+import { Card } from "./card.js"
 import { Standing } from "./standing.js"
 import { Tree } from "./tree.js"
 
@@ -126,8 +127,8 @@ interface Draft {
   readonly extraction?: Extraction
   /** What OpenAlex answered for the DOI, when it was asked for an open-access copy: its standing reads the same answer. */
   readonly openalex?: Standing.Answer
-  /** What Crossref and OpenAlex answered about the DOI's standing. Recorded only if the DOI is confirmed. */
-  readonly standing?: Standing.Asked
+  /** What Crossref and OpenAlex answered about the DOI's standing and card. Recorded only if the DOI is confirmed. */
+  readonly standing?: Card.Asked
   readonly notes: readonly string[]
 }
 
@@ -454,7 +455,7 @@ async function acquire(input: Input, options: Options): Promise<Draft> {
   ]
     .filter((item) => item !== undefined)
     .find((item) => item.name === "crossref" && Match.normalDoi(stringField(item.fields.DOI) ?? "") === wanted)
-  const standing = await Standing.lookup(doi, options, {
+  const standing = await Card.lookup(doi, options, {
     ...(fromCrossref === undefined ? {} : { crossref: { bytes: fromCrossref.response } }),
     ...(draft.openalex === undefined ? {} : { openalex: draft.openalex }),
   })
@@ -963,7 +964,7 @@ function standingOf(store: Store.Store, options: Options, draft: Draft, source: 
   )
   // The DOI's own verdict already says it needs review; its standing waits until it is confirmed.
   if (!confirmed) return undefined
-  const made = Standing.revisions(store, options, source, asked)
+  const made = Card.revisions(store, options, source, asked)
   return { revisions: made.revisions, notes: made.notes, doi: asked.doi, source: source.objectId }
 }
 

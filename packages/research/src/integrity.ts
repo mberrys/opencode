@@ -1183,10 +1183,10 @@ function evidenceOf(graph: Graph.Graph, claim: Ref.Exact, asOfSeq: number) {
   )
 }
 
-/** The distinct sources a claim's evidence reads, at the fence. */
-export function sourcesOf(graph: Graph.Graph, claim: Ref.Exact, asOfSeq: number) {
+/** The distinct sources a claim's evidence reads, at the fence; with `role`, only that role's evidence. */
+export function sourcesOf(graph: Graph.Graph, claim: Ref.Exact, asOfSeq: number, role?: string) {
   const found = new Map<string, ResearchRecord.Revision<"source">>()
-  for (const link of evidenceOf(graph, claim, asOfSeq))
+  for (const link of evidenceOf(graph, claim, asOfSeq).filter((item) => role === undefined || item.body.role === role))
     for (const item of fragmentsOf(graph, link)) {
       const representation = graph.get(item.fragment.body.representation, "representation")
       const source = graph.get(graph.get(representation.body.copy, "copy").body.source, "source")

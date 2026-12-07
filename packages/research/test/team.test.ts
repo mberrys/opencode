@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { Add, Find, Skill } from "@opencode/research-library"
+import { Add, Find, Rating, Skill } from "@opencode/research-library"
 import { Store } from "@opencode/research-store"
 import type { Permission } from "@opencode/schema/permission"
 import { Effect } from "effect"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { Ratings } from "../src/ratings.js"
 import { Agents } from "../src/agents.js"
 import { sources } from "../src/skills.js"
 import { Team } from "../src/team.js"
@@ -261,6 +262,8 @@ describe("what the writer reads", () => {
     const claims = await run.execute("claims", {}, "ses-writer", "writer")
     expect(claims.content).toContain("Union decline explains about a fifth of the rise")
     expect(claims.content).toContain(`claim ${team.claim} (unions)`)
+    // Each cited source's grade comes from its card, never from an agent's memory (#59).
+    expect(claims.content).toMatch(/^- source \S+: grade /m)
     // The reader read the whole section; the sentences it did not quote never reach the writer.
     expect(team.read).toContain("Some argue unions mattered little.")
     expect(claims.content).not.toContain("Some argue unions mattered little.")
@@ -297,8 +300,15 @@ describe("skill pins", () => {
     for (const [agent, written] of byAgent)
       for (const receipt of written) {
         if (receipt.kind !== "receipt") throw new Error("expected a receipt")
-        expect(receipt.body.skills).toEqual(pinsOf(agent))
+        // The ratings an answer is composed under also pin the rubric they were made by (#59).
+        const rating = receipt.body.step.kind === "tool" && receipt.body.step.tool === Ratings.TOOL
+        expect(receipt.body.skills).toEqual(
+          rating
+            ? Skill.sorted([...sources(agent), Rating.source()].map((source) => Skill.prepare(source).pin))
+            : pinsOf(agent),
+        )
       }
+    expect(receipts.some((receipt) => receipt.kind === "receipt" && receipt.body.step.kind === "tool" && receipt.body.step.tool === Ratings.TOOL)).toBe(true)
     expect(pinsOf("writer")).toHaveLength(1)
     expect(pinsOf("build")).toEqual([])
     expect(run.store.verify().ok).toBe(true)
