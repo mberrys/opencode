@@ -168,6 +168,14 @@ describe("quoting and claiming", () => {
         subquestion: "trade",
       }),
     ).toThrow("no sub-question trade")
+    // The refusal names the ids to pass, since a reader briefed with a sub-question's text tends to pass the text.
+    expect(() =>
+      Evidence.claim(lib.store, call("session-reader", started.run), {
+        text: "Unions explain a fifth.",
+        evidence,
+        subquestion: "unions: what share of the rise do unions explain?",
+      }),
+    ).toThrow("it asks unions, education. Pass one of these ids alone")
   })
 })
 

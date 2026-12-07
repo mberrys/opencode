@@ -186,8 +186,7 @@ export function claim(
   const protocol = input.subquestion === undefined ? undefined : protocolOf(graph, call.context.run)
   if (input.subquestion !== undefined && protocol === undefined)
     throw new Error("a claim addresses a sub-question of the run's protocol; write the protocol first")
-  if (protocol !== undefined && !protocol.body.subquestions.some((item) => item.id === input.subquestion))
-    throw new Error(`the protocol has no sub-question ${input.subquestion}`)
+  if (protocol !== undefined && input.subquestion !== undefined) known(protocol, input.subquestion)
   const claimed = authored(store, call, "claim", Receipt.objectId("claim"), {
     text,
     scope: "",
@@ -344,10 +343,7 @@ export function thin(
   const target =
     input.subquestion !== undefined
       ? (() => {
-          if (!protocol.body.subquestions.some((item) => item.id === input.subquestion))
-            throw new Error(
-              `the protocol has no sub-question ${input.subquestion}; it asks ${protocol.body.subquestions.map((item) => item.id).join(", ")}`,
-            )
+          known(protocol, input.subquestion!)
           return { subquestion: input.subquestion }
         })()
       : (() => {
@@ -398,8 +394,7 @@ export function gap(
   const graph = store.graph()
   const protocol = protocolOf(graph, call.context.run)
   if (protocol === undefined) throw new Error("a gap belongs to a sub-question of the run's protocol; write it first")
-  if (!protocol.body.subquestions.some((item) => item.id === input.subquestion))
-    throw new Error(`the protocol has no sub-question ${input.subquestion}`)
+  known(protocol, input.subquestion)
   if (input.searched.length === 0) throw new Error("a gap names the searches it rests on, by their receipts")
   const searched = input.searched.map((objectId) => ResearchRecord.refOf(head(graph, objectId, "receipt")))
   const judgment = authored(store, call, "judgment", Receipt.objectId("judgment"), {
@@ -1363,6 +1358,17 @@ export function claimsOf(graph: Graph.Graph, run: string) {
 }
 
 /** The run's protocol: the newest protocol revision written under that run. */
+/**
+ * A sub-question is named by its id alone. The refusal lists the ids: in C8 a reader that was briefed with a
+ * sub-question's text passed that text, "Q3", "sq2" or "1" dozens of times, and the refusal never told it what to pass.
+ */
+function known(protocol: NonNullable<ReturnType<typeof protocolOf>>, subquestion: string) {
+  if (protocol.body.subquestions.some((item) => item.id === subquestion)) return
+  throw new Error(
+    `the protocol has no sub-question ${subquestion}; it asks ${protocol.body.subquestions.map((item) => item.id).join(", ")}. Pass one of these ids alone, not the sub-question's text`,
+  )
+}
+
 export function protocolOf(graph: Graph.Graph, run: string) {
   return graph
     .inRun(run)

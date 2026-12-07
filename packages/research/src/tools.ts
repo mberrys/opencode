@@ -756,7 +756,9 @@ export const install = Effect.fn("ResearchTools.install")(function* (
             role: Schema.Literals(["supports", "challenges", "qualifies", "contextualizes"]),
           }),
         ),
-        subquestion: Schema.optional(Schema.String),
+        subquestion: Schema.optional(Schema.String).annotate({
+          description: "The sub-question's id from the protocol, alone (for example SQ1), not its text.",
+        }),
       }),
       output: ClaimOutput,
       execute: (input, tool) =>
@@ -771,7 +773,9 @@ export const install = Effect.fn("ResearchTools.install")(function* (
         "Record that a sub-question could not be answered: what is missing, the receipt ids of the searches it rests on, and how to close it.",
       options: { namespace: "evidence", permission: "evidence" },
       input: Schema.Struct({
-        subquestion: Schema.String,
+        subquestion: Schema.String.annotate({
+          description: "The sub-question's id from the protocol, alone (for example SQ1), not its text.",
+        }),
         missing: Schema.String,
         searched: Schema.Array(Schema.String),
         close: Schema.String,
