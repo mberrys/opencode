@@ -49,3 +49,11 @@ test("an unknown algorithm is refused before anything is created", () => {
   expect(() => algorithmOf(at)).toThrow("OPENCODE_RESEARCH_HASH")
   expect(fs.existsSync(path.join(at, ".research", "record.db"))).toBe(false)
 })
+
+test("a typo in the variable does not stop an existing record from opening", () => {
+  const at = directory()
+  delete process.env.OPENCODE_RESEARCH_HASH
+  expect(algorithmOf(at)).toBe("sha256")
+  process.env.OPENCODE_RESEARCH_HASH = "sha3_256"
+  expect(algorithmOf(at)).toBe("sha256")
+})

@@ -210,6 +210,14 @@ describe("a SHA3-256 record", () => {
     expect(refusal(() => Store.open(directory, { projectId: PROJECT })).code).toBe("store-corrupt")
   })
 
+  test("its graph names SHA3-256 even before the first commit", () => {
+    useAlgorithm("sha3-256")
+    const store = open()
+    expect(store.graph().algorithm).toBe("sha3-256")
+    const { store: full } = written()
+    expect(full.graph().algorithm).toBe("sha3-256")
+  })
+
   test("an empty record's head is its SHA3-256 genesis", () => {
     useAlgorithm("sha3-256")
     const store = open()

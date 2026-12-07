@@ -150,12 +150,14 @@ export function openReadOnly(directory: string, options: { readonly busyTimeoutM
 
 /** Every revision the record holds, parsed once; another writer's commits are added as they are read. */
 interface Cache {
+  /** The record's hash algorithm, which every graph of it is made with. */
+  readonly algorithm: Canonical.Algorithm
   head: Head | undefined
   graph: Graph.Graph | undefined
 }
 
 function read(db: Database, layout: Layout.Layout, projectId: string, algorithm: Canonical.Algorithm) {
-  const cache: Cache = { head: undefined, graph: undefined }
+  const cache: Cache = { algorithm, head: undefined, graph: undefined }
   let closed = false
   const assertOpen = () => {
     if (closed) throw new StoreError("store-closed", "the record is closed")
@@ -403,7 +405,7 @@ function refresh(db: Database, projectId: string, cache: Cache): { graph: Graph.
     try {
       return cache.graph !== undefined && since !== undefined
         ? Graph.extend(cache.graph, since)
-        : Graph.make(projectId, entries)
+        : Graph.make(projectId, entries, cache.algorithm)
     } catch (error) {
       throw new StoreError("store-corrupt", `the stored revisions break the contract; run verify: ${messageOf(error)}`)
     }

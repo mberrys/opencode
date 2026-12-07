@@ -196,7 +196,7 @@ export function run(
 
   // A quote is checked against its text even when the history breaks a rule elsewhere, so one damaged commit cannot
   // hide an edited quote. With a valid graph the fragment's representation is checked too.
-  const graph = build(projectId, entries, report)
+  const graph = build(projectId, algorithm, entries, report)
   entries.forEach((entry) => {
     const revision = entry.revision
     if (revision.kind !== "fragment") return
@@ -229,12 +229,18 @@ export function run(
  * The graph of the whole record, or `undefined` with the first commit at which a contract rule breaks. Rules only look
  * backwards, so a prefix that holds stays holding, and the first failing commit is found by halving.
  */
-function build(projectId: string, entries: readonly Graph.Entry[], report: (problem: Problem) => void) {
+function build(
+  projectId: string,
+  algorithm: Canonical.Algorithm,
+  entries: readonly Graph.Entry[],
+  report: (problem: Problem) => void,
+) {
   const attempt = (upTo: number) => {
     try {
       Graph.make(
         projectId,
         entries.filter((entry) => entry.seq <= upTo),
+        algorithm,
       )
       return undefined
     } catch (error) {
@@ -242,7 +248,7 @@ function build(projectId: string, entries: readonly Graph.Entry[], report: (prob
     }
   }
   try {
-    return Graph.make(projectId, entries)
+    return Graph.make(projectId, entries, algorithm)
   } catch (error) {
     const seqs = [...new Set(entries.map((entry) => entry.seq))]
     let low = 0

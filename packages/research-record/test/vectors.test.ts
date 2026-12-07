@@ -343,3 +343,27 @@ describe("digests", () => {
     )
   })
 })
+
+describe("the graph's algorithm (#110)", () => {
+  const sha3Entries = () =>
+    sha3.revisions.map((entry) => ({ seq: entry.seq, revision: ResearchRecord.parse(entry.revision) }))
+
+  test("is the one it was made with, even before any revision", () => {
+    expect(Graph.make(file.projectId, [], "sha3-256").algorithm).toBe("sha3-256")
+    expect(Graph.make(file.projectId, []).algorithm).toBe("sha256")
+    expect(Graph.make(sha3.projectId, sha3Entries()).algorithm).toBe("sha3-256")
+    expect(graph.algorithm).toBe("sha256")
+  })
+
+  test("refuses a first revision of another algorithm than the one it was made with", () => {
+    expect(refusal(() => Graph.make(sha3.projectId, sha3Entries(), "sha256"))).toBe("algorithm-mismatch")
+    expect(refusal(() => Graph.make(file.projectId, entries, "sha3-256"))).toBe("algorithm-mismatch")
+  })
+
+  test("an extended graph keeps it", () => {
+    const empty = Graph.make(sha3.projectId, [], "sha3-256")
+    const [first] = sha3Entries()
+    expect(Graph.extend(empty, [first]).algorithm).toBe("sha3-256")
+    expect(refusal(() => Graph.extend(empty, [entries[0]]))).toBe("algorithm-mismatch")
+  })
+})
