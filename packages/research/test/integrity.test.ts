@@ -215,7 +215,7 @@ describe("the integrity check before an answer", () => {
     ])
     expect(written.markdown).toContain("## Integrity checks")
     expect(written.markdown).toContain(
-      "- The critic judged the evidence on sub-question unions enough: The full text states the figures directly.",
+      "- **Judged enough:** Sub-question unions: The full text states the figures directly.",
     )
     expect(view.integrity?.judged).toHaveLength(1)
     expect(AnswerRender.markdown(view)).toBe(written.markdown)
@@ -249,7 +249,9 @@ describe("the integrity check before an answer", () => {
         { sentence: 2, accepted: "The figure comes from the 2020 release, which the record does not hold yet." },
       ],
     })
-    expect(written.markdown).toContain("**Accepted by you:**")
+    expect(written.markdown).toContain(
+      "- **! Numbers:** Accepted by you: every number appears in a quoted passage or a calculation result.",
+    )
   })
 
   test("reopens an accepted finding once the evidence it rests on changes", async () => {
@@ -401,7 +403,7 @@ describe("the integrity check before an answer", () => {
     expect(owed().filter((detail) => detail.includes("thin"))).toEqual([])
     const written = lib.compose(draft)
     expect(written.markdown).toContain(
-      "- Disclosed: the critic judged the evidence on sub-question unions thin: The causal share rests on one abstract; the full decomposition is not read.",
+      "- **Disclosed:** The critic judged the evidence on sub-question unions thin: The causal share rests on one abstract; the full decomposition is not read.",
     )
   })
 
@@ -671,7 +673,7 @@ describe("sources with a notice (#59)", () => {
     const written = lib.compose([{ text: DRAFT, claim: lib.claimed.claim }])
     const view = Answer.read(lib.store, written.answer)
     expect(view.integrity?.unchecked).toBe(1)
-    expect(written.markdown).toContain("1 cited source was not checked for retractions or corrections.")
+    expect(written.markdown).toContain("- **Not checked:** 1 cited source, for retractions or corrections.")
     expect(Integrity.standing(lib.store, lib.store.graph(), lib.started.run).unchecked).toHaveLength(1)
   })
 

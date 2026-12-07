@@ -385,20 +385,23 @@ const CHECK: Record<string, string> = {
   "unsupported-claim": "No sentence cites a claim its quotes do not support",
 }
 
-/** Each check in a few words, for the one line that lists the checks that passed; the full wording is its tooltip. */
-const CHECK_SHORT: Record<string, string> = {
-  "invented-number": "numbers match the sources",
-  method: "method described as recorded",
-  "thin-evidence": "evidence judged enough",
-  "source-standing": "no retracted sources",
-  "unsupported-claim": "every cited claim supported",
+/** Each check as one word: the parameter it checks. The full wording is its tooltip and its line when it fails. */
+const CHECK_LABEL: Record<string, string> = {
+  "invented-number": "Numbers",
+  method: "Method",
+  "thin-evidence": "Evidence",
+  "source-standing": "Retractions",
+  "unsupported-claim": "Citations",
 }
 
-const checkShort = (check: string) => CHECK_SHORT[check] ?? check.replaceAll("-", " ")
-
+const checkLabel = (check: string) => CHECK_LABEL[check] ?? capitalize(check.replaceAll("-", " "))
 const checkName = (check: string) => CHECK[check] ?? capitalize(check.replaceAll("-", " "))
-const CHECK_RESULT = { pass: "Passed", accepted: "Accepted by you", fail: "Failed" } as const
-const checkResult = (status: string) => CHECK_RESULT[status as keyof typeof CHECK_RESULT] ?? capitalize(status)
+/** The sign and tone of a check's result, the same in Markdown and on the chip. */
+const CHECK_MARK = {
+  pass: { slot: "✓", tone: "quoted", word: "passed" },
+  accepted: { slot: "!", tone: "warning", word: "accepted by you" },
+  fail: { slot: "✗", tone: "unsupported", word: "failed" },
+} as const
 
 /** The integrity checks in one line for the top of the page: all passed, or what did not. */
 function checksSummary(integrity: Integrity | undefined) {
@@ -420,49 +423,56 @@ function sentenceRef(view: View, number: number) {
   return words.length <= 8 ? `“${text}”` : `“${words.slice(0, 8).join(" ")} …”`
 }
 
-/** The lines of the integrity section, as plain text: each check, its findings, and what it disclosed. */
+/**
+ * The integrity section as a set of parameters: every check as one labelled result, in the verdict's order, then the
+ * details as label and text rows: the findings of a check that did not pass, and what the check disclosed or noted.
+ */
 function integrityItems(view: View, integrity: Integrity) {
-  const passed = integrity.checks.filter((item) => item.status === "pass")
-  return [
-    // Checks that passed share one line; a check that failed or that you accepted gets its own, with its findings.
-    ...(passed.length === 0
-      ? []
-      : [
-          {
-            kind: "passed" as const,
-            names: passed.map((item) => ({ short: checkShort(item.check), full: `${checkName(item.check)}.` })),
-          },
-        ]),
-    ...integrity.checks
-      .filter((item) => item.status !== "pass")
-      .map((item) => ({
-        kind: "check" as const,
-        status: item.status,
-        text: `${checkName(item.check)}.`,
-        findings: item.findings.map((finding) => ({
-          ...(finding.sentence === undefined
-            ? {}
-            : { sentence: finding.sentence, where: sentenceRef(view, finding.sentence) }),
-          text: `${sentenceOf(finding.detail)}${finding.accepted === undefined ? "" : ` You accepted it: ${sentenceOf(finding.accepted)}`}`,
+  return {
+    checks: integrity.checks.map((item) => ({
+      label: checkLabel(item.check),
+      full: `${checkName(item.check)}.`,
+      mark: CHECK_MARK[item.status],
+    })),
+    details: [
+      ...integrity.checks
+        .filter((item) => item.status !== "pass")
+        .map((item) => ({
+          label: checkLabel(item.check),
+          mark: CHECK_MARK[item.status] as (typeof CHECK_MARK)[keyof typeof CHECK_MARK] | undefined,
+          text: `${capitalize(CHECK_MARK[item.status].word)}: ${checkName(item.check).replace(/^\w/, (first) => first.toLowerCase())}.`,
+          findings: item.findings.map((finding) => ({
+            ...(finding.sentence === undefined
+              ? {}
+              : { sentence: finding.sentence, where: sentenceRef(view, finding.sentence) }),
+            text: `${sentenceOf(finding.detail)}${finding.accepted === undefined ? "" : ` You accepted it: ${sentenceOf(finding.accepted)}`}`,
+          })),
         })),
-      })),
-    ...integrity.disclosed.map((item) => ({
-      kind: "note" as const,
-      text: `Disclosed: ${item.detail.trim().replace(/\.$/, "")}.`,
-    })),
-    ...((integrity.unchecked ?? 0) === 0
-      ? []
-      : [
-          {
-            kind: "note" as const,
-            text: `${count(integrity.unchecked!, "cited source was", "cited sources were")} not checked for retractions or corrections.`,
-          },
-        ]),
-    ...(integrity.judged ?? []).map((item) => ({
-      kind: "note" as const,
-      text: sentenceOf(item.detail),
-    })),
-  ]
+      ...integrity.disclosed.map((item) => note("Disclosed", sentenceOf(item.detail.trim()))),
+      ...((integrity.unchecked ?? 0) === 0
+        ? []
+        : [note("Not checked", `${count(integrity.unchecked!, "cited source")}, for retractions or corrections.`)]),
+      ...(integrity.judged ?? []).map((item) => {
+        // The verdict words it "the critic judged the evidence on <subject> enough: <reason>"; the label says the first half.
+        const parts = /^the critic judged the evidence on (.+?) enough:\s*(.*)$/is.exec(item.detail.trim())
+        return note(
+          "Judged enough",
+          parts === null
+            ? sentenceOf(item.detail)
+            : `${capitalize(parts[1]!)}: ${sentenceOf(parts[2]!.replace(/^\w/, (first) => first.toLowerCase()))}`,
+        )
+      }),
+    ],
+  }
+}
+
+function note(label: string, text: string) {
+  return {
+    label,
+    mark: undefined,
+    text: capitalize(text),
+    findings: [] as { sentence?: number; where?: string; text: string }[],
+  }
 }
 
 const DENIED_HEADING = "Needed your approval"
@@ -577,18 +587,19 @@ export function markdown(view: View) {
       : [
           "## Integrity checks",
           "",
-          ...integrityItems(view, view.integrity).flatMap((item) =>
-            item.kind === "passed"
-              ? [`- **Passed ${item.names.length}:** ${item.names.map((name) => name.short).join("; ")}.`]
-              : item.kind === "check"
-                ? [
-                    `- **${checkResult(item.status)}:** ${item.text}`,
-                    ...item.findings.map(
-                      (finding) => `  - ${finding.where === undefined ? "" : `In ${finding.where}: `}${finding.text}`,
-                    ),
-                  ]
-                : [`- ${item.text}`],
-          ),
+          ...(() => {
+            const items = integrityItems(view, view.integrity!)
+            return [
+              items.checks.map((item) => `${item.mark.slot} ${item.label}`).join(" · "),
+              "",
+              ...items.details.flatMap((item) => [
+                `- **${item.mark === undefined ? item.label : `${item.mark.slot} ${item.label}`}:** ${item.text}`,
+                ...item.findings.map(
+                  (finding) => `  - ${finding.where === undefined ? "" : `In ${finding.where}: `}${finding.text}`,
+                ),
+              ]),
+            ]
+          })(),
           "",
         ]),
   ].join("\n")
@@ -711,6 +722,41 @@ function htmlOwed(view: View, items: readonly Owed[]) {
   })
 }
 
+function htmlIntegrity(view: View, integrity: Integrity) {
+  const items = integrityItems(view, integrity)
+  return [
+    `<p class="checks">${items.checks
+      .map((item) =>
+        chip({
+          tone: item.mark.tone,
+          slot: item.mark.slot,
+          label: item.label,
+          title: `${capitalize(item.mark.word)}. ${item.full}`,
+        }),
+      )
+      .join(" ")}</p>`,
+    ...(items.details.length === 0
+      ? []
+      : [
+          `<dl class="params">`,
+          ...items.details.map(
+            (item) =>
+              `<div><dt>${item.mark === undefined ? escape(item.label) : chip({ tone: item.mark.tone, slot: item.mark.slot, label: item.label })}</dt><dd>${escape(item.text)}${
+                item.findings.length === 0
+                  ? ""
+                  : `<ul>${item.findings
+                      .map(
+                        (finding) =>
+                          `<li>${finding.sentence === undefined ? "" : `In <a href="#s-${int(finding.sentence)}">${escape(finding.where ?? "")}</a>: `}${escape(finding.text)}</li>`,
+                      )
+                      .join("")}</ul>`
+              }</dd></div>`,
+          ),
+          `</dl>`,
+        ]),
+  ]
+}
+
 function section(className: string, heading: string, body: readonly string[], count?: number) {
   if (body.length === 0) return []
   const tally = count === undefined ? "" : ` <span class="count">${int(count)}</span>`
@@ -798,34 +844,7 @@ export function fragment(view: View) {
     ),
     ...(view.integrity === undefined
       ? []
-      : section("integrity", "Integrity checks", [
-          `<ul>`,
-          ...integrityItems(view, view.integrity).map((item) =>
-            item.kind === "passed"
-              ? `<li class="row">${chip({ tone: "quoted", slot: "✓", label: `${item.names.length} passed` })}<span class="passed">${item.names
-                  .map((name) => `<span title="${escape(name.full)}">${escape(name.short)}</span>`)
-                  .join(`<span class="sep"> · </span>`)}</span></li>`
-              : item.kind === "check"
-                ? `<li class="row">${chip(
-                    item.status === "pass"
-                      ? { tone: "quoted", slot: "✓", label: "passed" }
-                      : item.status === "accepted"
-                        ? { tone: "warning", slot: "!", label: "accepted by you" }
-                        : { tone: "unsupported", slot: "✗", label: "failed" },
-                  )}<span>${escape(item.text)}${
-                    item.findings.length === 0
-                      ? ""
-                      : `<ul>${item.findings
-                          .map(
-                            (finding) =>
-                              `<li>${finding.sentence === undefined ? "" : `In <a href="#s-${int(finding.sentence)}">${escape(finding.where ?? "")}</a>: `}${escape(finding.text)}</li>`,
-                          )
-                          .join("")}</ul>`
-                  }</span></li>`
-                : `<li class="aside">${escape(item.text)}</li>`,
-          ),
-          `</ul>`,
-        ])),
+      : section("integrity", "Integrity checks", htmlIntegrity(view, view.integrity))),
     `</article>`,
   ].join("\n")
 }
@@ -877,8 +896,13 @@ h2 .count { font-size: .72rem; font-weight: 650; color: var(--muted); background
 ul { margin: 0; padding: 0; list-style: none; }
 .row { display: flex; gap: .45rem; align-items: baseline; }
 .row > .chip { flex: none; }
-.passed { color: var(--muted); font-size: var(--small); }
-.passed .sep { opacity: .6; }
+.integrity .checks { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 .8rem; }
+.checks .chip { margin: 0; font-size: .74rem; }
+.params { display: grid; grid-template-columns: max-content 1fr; gap: .3rem .9rem; margin: 0; font-size: var(--small); }
+.params > div { display: contents; }
+.params dt { color: var(--muted); font-weight: 600; }
+.params dd { margin: 0; color: var(--muted); }
+.params dd ul { margin-top: .2rem; padding-left: .9rem; list-style: disc; }
 .integrity ul ul { padding-left: .9rem; list-style: disc; }
 li { margin: 0 0 .35rem; }
 .sources, .gaps, .open, .unfinished, .denied, .integrity { font-size: .95rem; line-height: 1.5; }
