@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin/effect"
 import { Effect } from "effect"
 import { Agents } from "./agents.js"
+import { Arm } from "./arm.js"
 import { Record } from "./record.js"
 import { skills } from "./skills.js"
 import { Team } from "./team.js"
@@ -38,7 +39,11 @@ export default Plugin.define({
                 "",
                 question,
                 "",
-                "Scope it first and write the protocol with research_protocol, then send one reader per sub-question. Quote before you claim, record every gap, and finish with the answer.",
+                ...(Arm.current() === "lean"
+                  ? Arm.LEAN_RUN
+                  : [
+                      "Scope it first and write the protocol with research_protocol, then send one reader per sub-question. Quote before you claim, record every gap, and finish with the answer.",
+                    ]),
               ].join("\n"),
             })
           }),

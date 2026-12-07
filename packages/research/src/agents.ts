@@ -5,7 +5,8 @@ import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import type { Permission } from "@opencode/schema/permission"
-import { method } from "./skills.js"
+import { Arm } from "./arm.js"
+import { method, optional } from "./skills.js"
 import { WRITER_RULES } from "./team.js"
 import { PROTOCOL } from "./tools.js"
 
@@ -118,16 +119,25 @@ const TEAM = (["reader", "critic", "writer"] as const).map(
 /** Readers and critics may message the lead mid-task, such as when a sub-question is ambiguous. */
 const MESSAGE_PARENT = { action: "message_parent", resource: "*", effect: "allow" } as const
 
-export function install(editor: AgentEditor, directory: string) {
+/** An agent's instructions in the given arm: the full workflow and its skills, or the lean runtime description. */
+export function instructions(agent: "research" | "reader" | "critic" | "writer", arm: Arm.Name = Arm.current()) {
+  if (arm === "lean") return Arm.LEAN[agent]
+  const full = { research: RESEARCH, reader: READER, critic: CRITIC, writer: WRITER }[agent]
+  return full + method(agent)
+}
+
+export function install(editor: AgentEditor, directory: string, arm: Arm.Name = Arm.current()) {
   const allowed = rules(directory)
+  const lean = arm === "lean"
   const orchestrator = editor.get("orchestrator")
   if (orchestrator !== undefined) {
-    orchestrator.system = `${orchestrator.system === undefined ? "" : `${orchestrator.system}\n\n`}${LEAD}${RESEARCH}${method("research")}`
+    orchestrator.system = `${orchestrator.system === undefined ? "" : `${orchestrator.system}\n\n`}${LEAD}${instructions("research", arm)}`
     orchestrator.permissions.push(
       { action: "library", resource: "*", effect: "allow" },
       { action: "evidence", resource: "*", effect: "allow" },
       { action: "research", resource: "*", effect: "allow" },
       START_RUN,
+      ...(lean ? optional("research") : []),
     )
   }
   editor.update(Agent.ID.make("research"), (agent) => {
@@ -136,9 +146,9 @@ export function install(editor: AgentEditor, directory: string) {
       "Plans a research question, runs readers over the library, checks gaps and has the writer compose a cited answer."
     agent.mode = "primary"
     agent.model = MODELS.lead
-    agent.system = RESEARCH + method("research")
+    agent.system = instructions("research", arm)
     // The team only: a blanket allow also let the lead send the user's own agents, which may run on another provider.
-    agent.permissions.push(...allowed, START_RUN, ...TEAM)
+    agent.permissions.push(...allowed, START_RUN, ...TEAM, ...(lean ? optional("research") : []))
   })
   editor.update(Agent.ID.make("reader"), (agent) => {
     agent.name = Agent.Name.make("Reader")
@@ -146,8 +156,13 @@ export function install(editor: AgentEditor, directory: string) {
       "The pro reader: answers one sub-question from stored sources: searches, adds, reads, quotes and claims."
     agent.mode = "subagent"
     agent.model = MODELS.subagent
-    agent.system = READER + method("reader")
-    agent.permissions.push(...allowed, { action: "subagent", resource: "*", effect: "deny" }, MESSAGE_PARENT)
+    agent.system = instructions("reader", arm)
+    agent.permissions.push(
+      ...allowed,
+      { action: "subagent", resource: "*", effect: "deny" },
+      MESSAGE_PARENT,
+      ...(lean ? optional("reader") : []),
+    )
   })
   editor.update(Agent.ID.make("critic"), (agent) => {
     agent.name = Agent.Name.make("Critic")
@@ -155,15 +170,20 @@ export function install(editor: AgentEditor, directory: string) {
       "The anti reader: tries to break a sub-question's claims and finds the detractors the answer must recognize."
     agent.mode = "subagent"
     agent.model = MODELS.subagent
-    agent.system = CRITIC + method("critic")
-    agent.permissions.push(...allowed, { action: "subagent", resource: "*", effect: "deny" }, MESSAGE_PARENT)
+    agent.system = instructions("critic", arm)
+    agent.permissions.push(
+      ...allowed,
+      { action: "subagent", resource: "*", effect: "deny" },
+      MESSAGE_PARENT,
+      ...(lean ? optional("critic") : []),
+    )
   })
   editor.update(Agent.ID.make("writer"), (agent) => {
     agent.name = Agent.Name.make("Writer")
     agent.description = "Composes the answer from claims. Cannot search or read documents."
     agent.mode = "subagent"
     agent.model = MODELS.subagent
-    agent.system = WRITER + method("writer")
-    agent.permissions.push(...WRITER_RULES)
+    agent.system = instructions("writer", arm)
+    agent.permissions.push(...WRITER_RULES, ...(lean ? optional("writer") : []))
   })
 }

@@ -8,6 +8,7 @@
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
+    "./arm": "./src/arm.ts",
     "./answer": "./src/answer.ts",
     "./answer-render": "./src/answer-render.ts",
     "./evidence": "./src/evidence.ts",

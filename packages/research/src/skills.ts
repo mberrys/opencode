@@ -1,6 +1,8 @@
 import type { Skill as Pinned } from "@opencode/research-library"
 import { AbsolutePath } from "@opencode/schema/schema"
+import type { Permission } from "@opencode/schema/permission"
 import { Skill } from "@opencode/schema/skill"
+import { Arm } from "./arm.js"
 
 export const skills: readonly Skill.Info[] = [
   Skill.Info.make({
@@ -120,9 +122,27 @@ export function of(agent: string): readonly Skill.Info[] {
   })
 }
 
-/** What a receipt pins for a call by `agent`: each skill's id and its one file. */
-export function sources(agent: string): readonly Pinned.Source[] {
-  return of(agent).map((skill) => ({ name: skill.id, files: { "SKILL.md": skill.content } }))
+/** The source a lean-arm receipt pins beside the skills: the instructions the agent was given instead of them. */
+export const LEAN_PIN = "lean-prompt"
+
+/**
+ * What a receipt pins for a call by `agent`: each skill's id and its one file. In the full arm the skills are pasted
+ * into the agent's instructions; in the lean arm they are only offered through the skill tool, and the receipt also
+ * pins the lean instructions (`lean-prompt`), so a record says which arm wrote it.
+ */
+export function sources(agent: string, arm: Arm.Name = Arm.current()): readonly Pinned.Source[] {
+  const pinned = of(agent).map((skill) => ({ name: skill.id, files: { "SKILL.md": skill.content } }))
+  const lean = (Arm.LEAN as Readonly<Record<string, string>>)[agent]
+  if (arm !== "lean" || lean === undefined) return pinned
+  return [...pinned, { name: LEAN_PIN, files: { "PROMPT.md": lean } }]
+}
+
+/**
+ * In the lean arm an agent's skills are not pasted into its instructions; it may load them with the skill tool when it
+ * chooses. Only its own skills: the rest stay denied by the agent's rules.
+ */
+export function optional(agent: string): Permission.Rule[] {
+  return of(agent).map((skill) => ({ action: "skill", resource: skill.id, effect: "allow" }) as const)
 }
 
 /** The method section appended to `agent`'s instructions: its skills, in full. */
