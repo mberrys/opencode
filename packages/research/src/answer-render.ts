@@ -273,20 +273,42 @@ function parse(text: string): unknown {
   }
 }
 
-/** What the run still owes, as a sentence a reader of the answer understands, and what would close it. */
-function owedText(item: Owed) {
+/**
+ * The actions a reader can take on what the run still owes. Each is a chip naming the action; a host that can run it
+ * (the desktop answer view) wires the chip by its `data-action`, and the static page shows the same chip as a label.
+ */
+export const ACTION = {
+  critic: "Run Critic Now",
+  evidence: "Find Evidence Now",
+  subquestion: "Search Again Now",
+  gap: "Find Sources Now",
+} as const
+export type Action = keyof typeof ACTION
+
+/** What the run still owes, as a sentence a reader of the answer understands, and the action that would close it. */
+function owedText(item: Owed): { text: string; action: Action } {
   const named = item.claim === undefined ? `“${item.text}”` : `Note ${item.claim}`
   if (item.kind === "critic")
-    return {
-      text: `${named} has not yet been checked for sources that dispute it.`,
-      next: "Next step: run the critic on it.",
-    }
-  if (item.kind === "evidence")
-    return { text: `${named} has no evidence.`, next: "Next step: cite a passage, or drop the claim." }
+    return { text: `${named} has not yet been checked for sources that dispute it.`, action: "critic" }
+  if (item.kind === "evidence") return { text: `${named} has no evidence.`, action: "evidence" }
   return {
     text: `The question “${item.text}” has neither a supported claim nor a recorded gap.`,
-    next: "Next step: search for it again, or record a gap.",
+    action: "subquestion",
   }
+}
+
+/** An action chip: a button with a play sign, carrying what a host needs to run it. Inputs are escaped. */
+function actionChip(action: Action, data: Readonly<Record<string, string | number | undefined>>, title?: string) {
+  const attributes = [
+    `type="button"`,
+    `class="chip chip-action"`,
+    `data-action="${action}"`,
+    ...Object.entries(data).flatMap(([key, value]) =>
+      value === undefined ? [] : [`data-${key}="${escape(String(value))}"`],
+    ),
+    ...(title === undefined ? [] : [`title="${escape(title)}"`]),
+  ].join(" ")
+  return `<button ${attributes}><span class="chip-slot">▶</span><span class="chip-label">${ACTION[action]}</span></button>`
 }
 
 /** What a quote's caption says after the source: nothing for an ordinary supporting quote, else its role. */
@@ -480,7 +502,7 @@ export function markdown(view: View) {
   const owed = (items: readonly Owed[]) =>
     items.map((item) => {
       const shown = owedText(item)
-      return `- ${shown.text} ${shown.next}`
+      return `- ${shown.text} **[${ACTION[shown.action]}]**`
     })
   const used = usedTiers(view)
   return [
@@ -511,10 +533,7 @@ export function markdown(view: View) {
       : [
           "## Unanswered questions",
           "",
-          ...view.gaps.map(
-            (gap) =>
-              `- **${gap.subquestion}** ${sentenceOf(gap.missing)} Next step: ${gap.close.trim().replace(/\.$/, "")}.`,
-          ),
+          ...view.gaps.map((gap) => `- **${gap.subquestion}** ${sentenceOf(gap.missing)} **[${ACTION.gap}]**`),
           "",
         ]),
     ...(view.open.length === 0 ? [] : ["## Open items", "", ...owed(view.open), ""]),
@@ -649,11 +668,14 @@ function htmlNote(claim: Claim, references: ReadonlyMap<number, string>) {
 function htmlOwed(items: readonly Owed[]) {
   return items.map((item) => {
     const shown = owedText(item)
-    if (item.claim === undefined)
-      return `<li>${escape(shown.text)} <span class="next">${escape(shown.next)}</span></li>`
+    const action = actionChip(shown.action, {
+      note: item.claim === undefined ? undefined : int(item.claim),
+      text: item.text,
+    })
+    if (item.claim === undefined) return `<li>${escape(shown.text)} ${action}</li>`
     const lead = chip({ tone: "note", slot: String(int(item.claim)), label: "note", href: `#note-${int(item.claim)}` })
     const rest = escape(shown.text.replace(/^Note \d+ /, ""))
-    return `<li class="row">${lead}<span>${capitalize(rest)} <span class="next">${escape(shown.next)}</span></span></li>`
+    return `<li class="row">${lead}<span>${capitalize(rest)} ${action}</span></li>`
   })
 }
 
@@ -716,7 +738,7 @@ export function fragment(view: View) {
             `<ul>`,
             ...view.gaps.map(
               (gap) =>
-                `<li><strong>${escape(gap.subquestion)}</strong> ${escape(sentenceOf(gap.missing))} <span class="next">Next step: ${escape(gap.close.trim().replace(/\.$/, ""))}.</span></li>`,
+                `<li><strong>${escape(gap.subquestion)}</strong> ${escape(sentenceOf(gap.missing))} ${actionChip("gap", { subquestion: gap.subquestion }, capitalize(sentenceOf(gap.close.trim())))}</li>`,
             ),
             `</ul>`,
           ],
@@ -828,8 +850,6 @@ ul { margin: 0; padding: 0; list-style: none; }
 .integrity ul ul { padding-left: .9rem; list-style: disc; }
 li { margin: 0 0 .35rem; }
 .sources, .gaps, .open, .unfinished, .denied, .integrity { font-size: .95rem; line-height: 1.5; }
-.next { color: var(--muted); font-size: var(--small); }
-.next::before { content: " — "; }
 .aside { font-size: var(--small); color: var(--muted); }
 
 /* Notes */
@@ -876,6 +896,9 @@ a.chip:hover { text-decoration: none; background: color-mix(in srgb, var(--tone)
 .chip-unsupported { --tone: var(--unsupported); }
 .chip-warning { --tone: var(--warning); }
 .chip-note { --tone: var(--link); }
+.chip-action { --tone: var(--link); cursor: pointer; margin-left: .3rem; padding-right: 0; appearance: none; }
+button.chip-action:hover { background: color-mix(in srgb, var(--tone) 18%, Canvas); }
+button.chip-action:focus-visible { outline: 2px solid var(--tone); outline-offset: 2px; }
 .integrity .chip { margin-right: .3rem; }
 
 :target { scroll-margin-top: 1.5rem; }
@@ -890,6 +913,7 @@ a.chip:hover { text-decoration: none; background: color-mix(in srgb, var(--tone)
   a { color: inherit; }
   .key { background: none; border: 1px solid var(--rule); }
   .chip-slot { color: #fff; }
+  .chip-action { display: none; }
 }
 `.trim()
 
