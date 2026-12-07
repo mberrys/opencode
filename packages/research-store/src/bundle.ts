@@ -3,7 +3,7 @@ export * as Bundle from "./bundle.js"
 import type { Database } from "bun:sqlite"
 import fs from "node:fs"
 import path from "node:path"
-import { Canonical } from "@opencode/research-record"
+import { Canonical, ResearchRecord } from "@opencode/research-record"
 import { Blobs } from "./blobs.js"
 import { StoreError } from "./error.js"
 import { Layout } from "./layout.js"
@@ -87,7 +87,14 @@ export function write(db: Database, layout: Layout.Layout, projectId: string, di
   const last = commits.at(-1)
   const headSeq = last?.seq ?? 0
   const headDigest = (last?.digest ?? Canonical.digest({ chain: "research-commit@1", projectId })) as Canonical.Digest
-  const manifest = { format: FORMAT, contract: "research-record@1", projectId, headSeq, headDigest }
+  const manifest = {
+    format: FORMAT,
+    contract: ResearchRecord.CONTRACT,
+    contractRevision: ResearchRecord.REVISION,
+    projectId,
+    headSeq,
+    headDigest,
+  }
   fs.writeFileSync(path.join(directory, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`)
   return {
     directory,

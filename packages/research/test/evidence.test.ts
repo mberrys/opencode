@@ -12,6 +12,7 @@ import { Agents } from "../src/agents.js"
 import { Answer } from "../src/answer.js"
 import { AnswerRender } from "../src/answer-render.js"
 import { Evidence } from "../src/evidence.js"
+import { Integrity } from "../src/integrity.js"
 import { Tools } from "../src/tools.js"
 import { sources } from "../src/skills.js"
 import { PAPER as PDF_PAPER } from "../../research-library/test/fixture/pdf.js"
@@ -52,6 +53,20 @@ const critic = (run: string): Evidence.Call => {
     skills: sources("critic"),
     context: { ...base.context, initiator: { voice: "agent", id: "critic" } },
   }
+}
+
+/** The critic judges the evidence on each sub-question (or lone claim) of the run enough, where it has not yet. */
+const enough = (store: Store.Store, run: string) => {
+  for (const group of Integrity.thinGroups(store.graph(), run))
+    if (group.judgment === undefined)
+      Evidence.thin(store, critic(run), {
+        ...(group.key.startsWith("subquestion:")
+          ? { subquestion: group.key.slice("subquestion:".length) }
+          : { claim: group.key.slice("claim:".length) }),
+        claims: group.claims.map((claim) => claim.objectId),
+        verdict: "enough",
+        reason: "The full text of the study states it directly.",
+      })
 }
 
 /** A project whose library holds one paper, and the paper's short address. */
@@ -191,9 +206,13 @@ describe("a run", () => {
       searched: [search.objectId],
       close: "add Goldin and Katz (2008)",
     })
-    // The answer still owes a critic's pass.
+    // The answer still owes a critic's pass, and the critic's judgment of whether the evidence is enough.
     expect(Evidence.status(lib.store.graph(), started.run).open).toEqual([
       expect.objectContaining({ subquestion: "unions", detail: expect.stringContaining("no critic's pass") }),
+      expect.objectContaining({
+        subquestion: "unions",
+        detail: expect.stringContaining("no critic's judgment of whether it is enough"),
+      }),
     ])
     const claimed = Evidence.claims(lib.store, lib.store.graph(), started.run)[0]!
     Evidence.stands(lib.store, critic(started.run), {
@@ -201,6 +220,23 @@ describe("a run", () => {
       searched: [search.objectId],
       reason: "No replication of the decomposition disputes it.",
     })
+    // Only the critic judges the evidence, and it names a sub-question the protocol asks.
+    const judge = {
+      subquestion: "unions",
+      claims: [claimed.claim],
+      verdict: "enough",
+      reason: "A full-text decomposition.",
+    } as const
+    expect(() => Evidence.thin(lib.store, reader(), judge)).toThrow("only the critic")
+    expect(() => Evidence.thin(lib.store, critic(started.run), { ...judge, subquestion: "trade" })).toThrow(
+      "no sub-question trade",
+    )
+    expect(() => Evidence.thin(lib.store, critic(started.run), { ...judge, reason: " " })).toThrow("say why")
+    // It judges the claims it read: all of the sub-question's, as they stand.
+    expect(() => Evidence.thin(lib.store, critic(started.run), { ...judge, claims: [] })).toThrow(
+      `rests on claims ${claimed.claim} now`,
+    )
+    Evidence.thin(lib.store, critic(started.run), judge)
     expect(Evidence.status(lib.store.graph(), started.run)).toMatchObject({ claims: 1, gaps: 1, open: [] })
     expect(lib.store.verify().ok).toBe(true)
   })
@@ -236,6 +272,7 @@ describe("a run", () => {
       fragment: counter.fragment,
       role: "challenges",
       note: "it says unions mattered little",
+      part: "about a fifth",
     })
     const impostor = () => ({ ...critic(started.run), skills: [] })
     const theirs = Evidence.quote(lib.store, impostor(), { address: `${lib.short}:1/p2/s1` })
@@ -244,6 +281,7 @@ describe("a run", () => {
       fragment: theirs.fragment,
       role: "challenges",
       note: "it says unions mattered little",
+      part: "about a fifth",
     })
     expect(unchecked()).toEqual([fifth.claim, density.claim])
 
@@ -254,13 +292,25 @@ describe("a run", () => {
         fragment: objection.fragment,
         role: "challenges",
         note: " ",
+        part: "about a fifth",
       }),
     ).toThrow("what the quote disputes")
+    // A detractor is held to the claim as it was made: the part it disputes is the claim's own words.
+    expect(() =>
+      Evidence.dispute(lib.store, critic(started.run), {
+        claim: fifth.claim,
+        fragment: objection.fragment,
+        role: "challenges",
+        note: "critics point to trade",
+        part: "explains all of the rise",
+      }),
+    ).toThrow("copy the words you dispute exactly")
     Evidence.dispute(lib.store, critic(started.run), {
       claim: fifth.claim,
       fragment: objection.fragment,
       role: "challenges",
       note: "critics point to trade rather than to union decline",
+      part: "Union decline explains about a fifth of the rise",
     })
     expect(unchecked()).toEqual([density.claim])
     const search = Receipt.commit(
@@ -315,6 +365,7 @@ describe("a run", () => {
     ])
 
     // The answer prints the detractor beside the claim it disputes, and says where none was found.
+    enough(lib.store, started.run)
     const answered = Evidence.answer(lib.store, call("session-writer", started.run), {
       sentences: [
         { text: "Union decline explains about a fifth of the rise.", claim: fifth.claim },
@@ -322,7 +373,7 @@ describe("a run", () => {
       ],
     })
     expect(answered.markdown).toContain(
-      "Found by the critic. Contradicts the claim: Critics point to trade rather than to union decline.",
+      "Found by the critic. Contradicts the claim (the part “Union decline explains about a fifth of the rise”): Critics point to trade rather than to union decline.",
     )
     expect(answered.markdown).toContain("The critic searched for sources that dispute this and found none.")
     expect(lib.store.verify().ok).toBe(true)
@@ -365,6 +416,7 @@ describe("a run", () => {
       disclosed: ["education"],
       missing: [],
     })
+    enough(lib.store, started.run)
     const answered = Evidence.answer(lib.store, call("session-writer", started.run), {
       sentences: [
         { text: "Union decline explains about a fifth of the rise.", claim: claimed.claim },
@@ -423,9 +475,24 @@ describe("a computation", () => {
 
   const answer = (lib: Awaited<ReturnType<typeof project>>, run: string, claim: string) => {
     disclose(lib.store, run)
+    enough(lib.store, run)
     return Evidence.answer(lib.store, call("session-writer", run), {
       sentences: [{ text: "Union density fell by about two thirds.", claim }],
     })
+  }
+
+  /** A draft citing a claim that is now unsupported is refused (integrity v3); its rendering still shows why. */
+  const refused = (lib: Awaited<ReturnType<typeof project>>, run: string, claim: string) => {
+    expect(() => answer(lib, run, claim)).toThrow(`unsupported-claim, sentence 1: claim ${claim}`)
+    const revision = lib.store.graph().latest(claim)!.revision as ResearchRecord.Revision<"claim">
+    return AnswerRender.markdown(
+      Evidence.view(lib.store, {
+        answer: "draft",
+        run,
+        sentences: [{ text: "Union density fell by about two thirds." }],
+        claims: [revision],
+      }),
+    )
   }
 
   test("backs a claim at the computed tier, and replays to its recorded result", async () => {
@@ -514,9 +581,9 @@ describe("a computation", () => {
       .query("UPDATE blobs SET bytes = ? WHERE digest = ?")
       .run(new TextEncoder().encode('{"expression":"1","inputs":{}}'), receipt.body.step.script.digest)
     raw.close()
-    const answered = answer(run.lib, run.started.run, claimed.claim)
-    expect(answered.markdown).toContain("Unsupported. Cited once in the answer.")
-    expect(answered.markdown).toContain("Run again, it does not give the recorded result.")
+    const markdown = refused(run.lib, run.started.run, claimed.claim)
+    expect(markdown).toContain("Unsupported. Cited once in the answer.")
+    expect(markdown).toContain("Run again, it does not give the recorded result.")
     expect((await Evidence.check(run.lib.store, run.started.run)).replay).toMatchObject({ ok: false, mismatches: 1 })
   })
 
@@ -552,7 +619,7 @@ describe("a computation", () => {
       text: "Union density fell by 99 percent.",
       evidence: [{ computation: artifact.objectId, role: "supports" }],
     })
-    expect(answer(run.lib, run.started.run, claimed.claim).markdown).toContain("Unsupported. Cited once in the answer.")
+    expect(refused(run.lib, run.started.run, claimed.claim)).toContain("Unsupported. Cited once in the answer.")
     expect((await Evidence.check(run.lib.store, run.started.run)).replay.entries).toContainEqual(
       expect.objectContaining({ step: "script research.compute", status: "mismatch" }),
     )
@@ -685,6 +752,7 @@ describe("the answer renderer", () => {
       subquestion: "unions",
     })
     disclose(lib.store, started.run)
+    enough(lib.store, started.run)
     const written = Evidence.answer(lib.store, call("session-writer", started.run), {
       sentences: sentences(claimed.claim),
     })
@@ -723,14 +791,14 @@ describe("the answer renderer", () => {
     expect(html).not.toContain("<script")
   })
 
-  test("marks numbers a sentence states that its evidence does not", async () => {
-    const run = await answered((claim) => [
-      { text: "Union density fell from 35% to 11% between 1979 and 2019.", claim },
-      { text: "It fell to 9% by 2020.", claim },
-    ])
-    const view = Answer.read(run.lib.store, run.written.answer)
-    expect(view.sentences.map((sentence) => sentence.unbacked)).toEqual([[], ["9", "2020"]])
-    expect(run.written.markdown).toContain("[1, quoted; **the sources do not state 9 or 2020**]")
+  test("refuses numbers a sentence states that its evidence does not, and reads a year in context as a year", async () => {
+    // The integrity check (#63) refuses the draft; an accepted finding is marked in the render (integrity.test.ts).
+    await expect(
+      answered((claim) => [
+        { text: "Union density fell from 35% to 11% between 1979 and 2019.", claim },
+        { text: "It fell to 9% by 2020.", claim },
+      ]),
+    ).rejects.toThrow(/sentence 2: "9%" is in no quote/)
     expect(Evidence.unbacked("about 67% of it", [0.6667])).toEqual([])
     expect(Evidence.unbacked("1.5 points", [1.46])).toEqual([])
     expect(Evidence.unbacked("1.5 points", [1.4])).toEqual(["1.5"])

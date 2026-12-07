@@ -27,6 +27,49 @@ export interface View {
   readonly gaps: readonly { readonly subquestion: string; readonly missing: string; readonly close: string }[]
   readonly open: readonly Owed[]
   readonly unfinished: readonly Owed[]
+  /**
+   * What an unattended run asked for and was denied, because nobody was present to approve it; absent from a view built
+   * before denials were kept.
+   */
+  readonly denied?: readonly { readonly detail: string }[]
+  /** The integrity check the answer passed before it was written (#63); absent for an answer written before it. */
+  readonly integrity?: Integrity
+}
+
+/** The deterministic integrity checks, as the answer's verdict recorded them, with any finding the researcher accepted. */
+export interface Integrity {
+  /** The verdict artifact's id. */
+  readonly verdict: string
+  readonly checks: readonly {
+    readonly check: string
+    readonly status: "pass" | "accepted" | "fail"
+    readonly findings: readonly {
+      readonly sentence?: number
+      readonly detail: string
+      /** The researcher's reason, when they accepted the finding. */
+      readonly accepted?: string
+    }[]
+  }[]
+  /** What the answer discloses rather than refuses: thin evidence a gap names, or a spent budget; a corrected source. */
+  readonly disclosed: readonly { readonly detail: string }[]
+  /** The critic's judgments that a sub-question's evidence is enough. */
+  readonly judged?: readonly { readonly detail: string }[]
+  /** How many cited sources were never looked up for retractions when the answer was checked (#59). */
+  readonly unchecked?: number
+}
+
+/**
+ * A notice on a source a claim cites (#59): a retraction, an expression of concern, a notice that needs review, or a
+ * correction. It is shown beside the claim and never changes its tier.
+ */
+export interface Notice {
+  /** The reference number of the source. */
+  readonly source: number
+  /** `retracted`, `retracted-unconfirmed`, `concern`, `needs-review` or `corrected`. */
+  readonly status: string
+  readonly detail: string
+  /** True when the record learned of it after the answer's integrity check, which did not see it. */
+  readonly since?: boolean
 }
 
 export interface Sentence {
@@ -53,6 +96,8 @@ export interface Claim {
   readonly computations: readonly Computation[]
   /** The sentences that cite it, numbered from 1. */
   readonly citedBy: readonly number[]
+  /** Notices on the sources it cites. Absent when there are none. */
+  readonly notices?: readonly Notice[]
 }
 
 export interface Quote {
@@ -62,6 +107,8 @@ export interface Quote {
   readonly role: string
   /** A detractor the critic attached: its note says what it disputes. */
   readonly detractor: boolean
+  /** The claim's own words this quote disputes, as the critic named them. */
+  readonly disputes?: string
   readonly note: string
   /** False when the quote no longer matches its stored text. */
   readonly verified: boolean
@@ -81,6 +128,8 @@ export interface Computation {
 export interface Reference {
   readonly number: number
   readonly citation: string
+  /** The source's standing, when a notice is recorded on it: `retracted`, `concern` and the like. */
+  readonly standing?: string
 }
 
 /** Something the run still owes: a claim no critic has checked, a claim with no evidence, or an unanswered question. */
@@ -243,7 +292,9 @@ function owedText(item: Owed) {
 /** What a quote's caption says after the source: nothing for an ordinary supporting quote, else its role. */
 function quoteRole(quote: Quote) {
   const note = quote.note.trim() === "" ? "." : `: ${sentenceOf(quote.note)}`
-  if (quote.detractor) return `Found by the critic. ${role(quote.role)}${note}`
+  const part =
+    quote.disputes === undefined || quote.disputes.trim() === "" ? "" : ` (the part “${quote.disputes.trim()}”)`
+  if (quote.detractor) return `Found by the critic. ${role(quote.role)}${part}${note}`
   return quote.role === "supports" ? "" : `${role(quote.role)}.`
 }
 
@@ -257,10 +308,94 @@ function statusOf(claim: Claim) {
   }
 }
 
+const STANDING: Record<string, string> = {
+  retracted: "Retracted",
+  "retracted-unconfirmed": "Flagged as retracted (OpenAlex only, not confirmed)",
+  concern: "Expression of concern",
+  "needs-review": "Notice needs review",
+  corrected: "Corrected",
+}
+
+export const standingLabel = (status: string) => STANDING[status] ?? capitalize(status)
+
+/** A notice on a cited source, naming the source by its citation. */
+function noticeText(notice: Notice, references: ReadonlyMap<number, string>) {
+  const source = (references.get(notice.source) ?? `Source ${notice.source}`).replace(/\.+$/, "")
+  return `${standingLabel(notice.status)}. ${source} is ${notice.detail.trim().replace(/\.$/, "")}.${notice.since ? " This was learned after the answer was checked." : ""}`
+}
+
+const CHECK: Record<string, string> = {
+  "invented-number": "Every number appears in a quoted passage or a calculation result",
+  method: "The method is described as the record shows it",
+  "thin-evidence": "The critic judged the evidence for each question enough",
+  "source-standing": "No claim rests on a retracted source or one under an expression of concern",
+  "unsupported-claim": "No sentence cites a claim its quotes do not support",
+}
+
+const checkName = (check: string) => CHECK[check] ?? capitalize(check.replaceAll("-", " "))
+const CHECK_RESULT = { pass: "Passed", accepted: "Accepted by you", fail: "Failed" } as const
+const checkResult = (status: string) => CHECK_RESULT[status as keyof typeof CHECK_RESULT] ?? capitalize(status)
+
+/** The integrity checks in one line for the top of the page: all passed, or what did not. */
+function checksSummary(integrity: Integrity | undefined) {
+  if (integrity === undefined || integrity.checks.length === 0) return ""
+  const failed = integrity.checks.filter((item) => item.status === "fail").length
+  const accepted = integrity.checks.filter((item) => item.status === "accepted").length
+  if (failed === 0 && accepted === 0) return `All ${count(integrity.checks.length, "integrity check")} passed.`
+  return `Integrity checks: ${and([
+    ...(failed === 0 ? [] : [`${failed} failed`]),
+    ...(accepted === 0 ? [] : [`${accepted} accepted by you`]),
+    `${integrity.checks.length - failed - accepted} passed`,
+  ])}.`
+}
+
+/** The start of a sentence, for naming it where the page has no sentence numbers. */
+function sentenceRef(view: View, number: number) {
+  const text = view.sentences[number - 1]?.text.trim() ?? ""
+  const words = text.split(/\s+/)
+  return words.length <= 8 ? `“${text}”` : `“${words.slice(0, 8).join(" ")} …”`
+}
+
+/** The lines of the integrity section, as plain text: each check, its findings, and what it disclosed. */
+function integrityItems(view: View, integrity: Integrity) {
+  return [
+    ...integrity.checks.map((item) => ({
+      kind: "check" as const,
+      status: item.status,
+      text: `${checkName(item.check)}.`,
+      findings: item.findings.map((finding) => ({
+        ...(finding.sentence === undefined
+          ? {}
+          : { sentence: finding.sentence, where: sentenceRef(view, finding.sentence) }),
+        text: `${sentenceOf(finding.detail)}${finding.accepted === undefined ? "" : ` You accepted it: ${sentenceOf(finding.accepted)}`}`,
+      })),
+    })),
+    ...integrity.disclosed.map((item) => ({
+      kind: "note" as const,
+      text: `Disclosed: ${item.detail.trim().replace(/\.$/, "")}.`,
+    })),
+    ...((integrity.unchecked ?? 0) === 0
+      ? []
+      : [
+          {
+            kind: "note" as const,
+            text: `${count(integrity.unchecked!, "cited source was", "cited sources were")} not checked for retractions or corrections.`,
+          },
+        ]),
+    ...(integrity.judged ?? []).map((item) => ({
+      kind: "note" as const,
+      text: sentenceOf(item.detail),
+    })),
+  ]
+}
+
+const DENIED_HEADING = "Not done: nobody was present to approve these"
+
 /** The opening line of the answer: how many sentences, how each is backed, and how to read the markers. */
 function summaryOf(view: View) {
-  if (view.sentences.length === 0) return "The answer has no sentences."
-  return `${count(view.sentences.length, "sentence")}: ${tierCounts(view)}. Each sentence ends with the number of its note and how it is backed.`
+  const checks = checksSummary(view.integrity)
+  if (view.sentences.length === 0) return `The answer has no sentences.${checks === "" ? "" : ` ${checks}`}`
+  return `${count(view.sentences.length, "sentence")}: ${tierCounts(view)}.${checks === "" ? "" : ` ${checks}`} Each sentence ends with the number of its note and how it is backed.`
 }
 
 const TIER_NAMES = new Set<string>(TIERS)
@@ -299,6 +434,10 @@ export function markdown(view: View) {
       "",
       `${status.tier}${status.caveats === "" ? "" : ` (${status.caveats})`}.${status.disputed === "" ? "" : ` ${status.disputed}`} Cited ${times(claim.citedBy.length)} in the answer.${claim.superseded ? " The claim has been revised since; this is the revision the answer cites." : ""}`,
       "",
+      ...(claim.notices ?? []).flatMap((notice) => [
+        noticeText(notice, references).replace(/^[^.]*\./, (label) => `**${label}**`),
+        "",
+      ]),
       ...claim.quotes.flatMap((quote) => [
         ...quote.quote.split(/\r?\n/).map((line) => `> ${line}`),
         ">",
@@ -335,7 +474,15 @@ export function markdown(view: View) {
     ...(notes.length === 0 ? [] : ["## Notes", "", ...notes]),
     ...(view.references.length === 0
       ? []
-      : ["## Sources", "", ...view.references.map((reference) => `- ${reference.citation}`), ""]),
+      : [
+          "## Sources",
+          "",
+          ...view.references.map(
+            (reference) =>
+              `- ${reference.citation}${reference.standing === undefined ? "" : ` **${standingLabel(reference.standing)}.**`}`,
+          ),
+          "",
+        ]),
     ...(view.gaps.length === 0
       ? []
       : [
@@ -351,6 +498,26 @@ export function markdown(view: View) {
     ...(view.unfinished.length === 0
       ? []
       : ["## Not finished: the research budget ran out", "", ...owed(view.unfinished), ""]),
+    ...((view.denied ?? []).length === 0
+      ? []
+      : [`## ${DENIED_HEADING}`, "", ...(view.denied ?? []).map((item) => `- ${sentenceOf(item.detail)}`), ""]),
+    ...(view.integrity === undefined
+      ? []
+      : [
+          "## Integrity checks",
+          "",
+          ...integrityItems(view, view.integrity).flatMap((item) =>
+            item.kind === "check"
+              ? [
+                  `- **${checkResult(item.status)}:** ${item.text}`,
+                  ...item.findings.map(
+                    (finding) => `  - ${finding.where === undefined ? "" : `In ${finding.where}: `}${finding.text}`,
+                  ),
+                ]
+              : [`- ${item.text}`],
+          ),
+          "",
+        ]),
   ].join("\n")
 }
 
@@ -411,6 +578,10 @@ function htmlNote(claim: Claim, references: ReadonlyMap<number, string>) {
     ...(claim.superseded
       ? [`<p class="aside">The claim has been revised since; this is the revision the answer cites.</p>`]
       : []),
+    ...(claim.notices ?? []).map(
+      (notice) =>
+        `<p class="notice notice-${notice.status === "corrected" ? "corrected" : "serious"}">${escape(noticeText(notice, references))}</p>`,
+    ),
     ...quotes,
     ...computations,
     ...(claim.critic === "stands"
@@ -473,7 +644,8 @@ export function fragment(view: View) {
         : [
             `<ul>`,
             ...view.references.map(
-              (reference) => `<li id="source-${int(reference.number)}">${escape(reference.citation)}</li>`,
+              (reference) =>
+                `<li id="source-${int(reference.number)}">${escape(reference.citation)}${reference.standing === undefined ? "" : ` <strong class="notice notice-${reference.standing === "corrected" ? "corrected" : "serious"}">${escape(standingLabel(reference.standing))}.</strong>`}</li>`,
             ),
             `</ul>`,
           ],
@@ -498,6 +670,33 @@ export function fragment(view: View) {
       "Not finished: the research budget ran out",
       view.unfinished.length === 0 ? [] : [`<ul>`, ...htmlOwed(view.unfinished), `</ul>`],
     ),
+    ...section(
+      "denied",
+      DENIED_HEADING,
+      (view.denied ?? []).length === 0
+        ? []
+        : [`<ul>`, ...(view.denied ?? []).map((item) => `<li>${escape(sentenceOf(item.detail))}</li>`), `</ul>`],
+    ),
+    ...(view.integrity === undefined
+      ? []
+      : section("integrity", "Integrity checks", [
+          `<ul>`,
+          ...integrityItems(view, view.integrity).map((item) =>
+            item.kind === "check"
+              ? `<li><span class="check check-${item.status === "pass" || item.status === "accepted" ? item.status : "fail"}">${escape(checkResult(item.status))}</span> ${escape(item.text)}${
+                  item.findings.length === 0
+                    ? ""
+                    : `<ul>${item.findings
+                        .map(
+                          (finding) =>
+                            `<li>${finding.sentence === undefined ? "" : `In <a href="#s-${int(finding.sentence)}">${escape(finding.where ?? "")}</a>: `}${escape(finding.text)}</li>`,
+                        )
+                        .join("")}</ul>`
+                }</li>`
+              : `<li class="aside">${escape(item.text)}</li>`,
+          ),
+          `</ul>`,
+        ])),
     `</article>`,
   ].join("\n")
 }
@@ -573,6 +772,15 @@ cite { font-style: normal; color: var(--text); }
 .gaps li, .open li, .unfinished li { margin-bottom: .75rem; }
 .next { display: block; font-size: .85rem; color: var(--muted); }
 .warning { color: var(--unsupported); }
+.notice { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: .85rem; margin: 0 0 .75rem; }
+.notice-serious { color: var(--unsupported); font-weight: 600; }
+.notice-corrected { color: var(--warning); }
+.check { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: .8rem; font-weight: 650; margin-right: .4rem; }
+.check-pass { color: var(--quoted); }
+.check-accepted { color: var(--warning); }
+.check-fail { color: var(--unsupported); }
+.integrity li, .denied li { margin-bottom: .5rem; }
+.integrity ul ul { margin-top: .35rem; font-size: .95rem; }
 :target { scroll-margin-top: 2rem; }
 .sentence:target { background: var(--warning-bg); }
 .note:target .claim { background: var(--warning-bg); }

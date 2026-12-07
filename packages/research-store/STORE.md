@@ -76,7 +76,7 @@ Deleting the newest commits leaves a valid record; only `headDigest` shows it, s
 `exportTo(directory)` writes the record, in one read transaction, to a new or empty directory a reader can check with Node alone:
 
 ```text
-manifest.json   research-bundle@2: the project, and the head commit's seq and digest
+manifest.json   research-bundle@2: the project, the contract and its revision (contractRevision), and the head commit's seq and digest
 log.jsonl       one commit per line: seq, prev, digest, key, request, and its revisions in full, in commit order
 blobs/<64 hex>  every cited file over 100 KB
 packed.bin      every smaller cited file, end to end

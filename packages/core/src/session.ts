@@ -7,6 +7,7 @@ import { ListAnchor, ListCursor, ListFilter } from "@opencode/schema/session"
 import { and, desc, eq } from "drizzle-orm"
 import { Project } from "./project.js"
 import { Model } from "@opencode/schema/model"
+import { keepUnattended } from "@opencode/schema/session-metadata"
 import { Location } from "./location.js"
 import type { FileSystem } from "./filesystem.js"
 import { SessionMessage } from "./session/message.js"
@@ -314,7 +315,8 @@ const layer = Layer.effect(
               agent: input.agent,
               // Children inherit metadata and permissions the way they inherit
               // location, so host policies that read them treat the family uniformly.
-              metadata: input.metadata ?? parent?.metadata,
+              // A child of an unattended session stays unattended whatever metadata it is given.
+              metadata: keepUnattended(parent?.metadata, input.metadata ?? parent?.metadata),
               permissions: input.permissions ?? parent?.permissions,
               model: input.model,
             },

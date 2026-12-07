@@ -245,6 +245,8 @@ export const Tiers = {
       (event) =>
         Effect.gen(function* () {
           if (advisor === false) return
+          // Only the Messages call takes server tools: count_tokens and other endpoints would reject the advisor.
+          if (event.request.method !== "POST" || !new URL(event.request.url).pathname.endsWith("/messages")) return
           const headers = new Headers(event.request.headers)
           const beta = headers.get("anthropic-beta")
           if (!beta?.includes(ADVISOR_BETA))
@@ -264,6 +266,8 @@ export const Tiers = {
           const json = typeof body === "object" && body !== null ? (body as { tools?: unknown[] }) : undefined
           const tools = Array.isArray(json?.tools) ? json.tools : []
           const add = json !== undefined && !tools.some((item) => (item as { name?: unknown }).name === "advisor")
+          // The body grows by the tool, so the copied length would cut it off.
+          if (add) headers.delete("content-length")
           event.request = new Request(event.request, {
             headers,
             ...(add ? { body: JSON.stringify({ ...json, tools: [...tools, tool] }) } : {}),

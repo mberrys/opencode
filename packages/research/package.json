@@ -9,7 +9,9 @@
   "exports": {
     ".": "./src/index.ts",
     "./answer": "./src/answer.ts",
-    "./answer-render": "./src/answer-render.ts"
+    "./answer-render": "./src/answer-render.ts",
+    "./evidence": "./src/evidence.ts",
+    "./integrity": "./src/integrity.ts"
   },
   "scripts": {
     "test": "bun test --only-failures",

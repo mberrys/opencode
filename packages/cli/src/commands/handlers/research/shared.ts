@@ -63,10 +63,32 @@ export function runsSince(graph: Graph.Graph, since: Date) {
   const answered = new Set(
     tool("research.answer").map((revision) => (revision.context === "none" ? "" : revision.context.run)),
   )
-  return tool("research.protocol")
-    .filter((revision) => revision.kind === "receipt" && Date.parse(revision.body.at.started) >= since.getTime())
-    .map((revision) => {
-      const run = revision.context === "none" ? "none" : revision.context.run
-      return { run, answered: answered.has(run) }
-    })
+  // Each protocol starts a new run (Evidence.protocol), so a lead that rewrites its protocol leaves the earlier run
+  // without an answer. That run was replaced, not abandoned: count only the latest run each lead session started.
+  const latest = new Map<string, { run: string; at: number }>()
+  for (const revision of tool("research.protocol")) {
+    if (revision.kind !== "receipt" || revision.context === "none") continue
+    const at = Date.parse(revision.body.at.started)
+    if (at < since.getTime()) continue
+    const current = latest.get(revision.context.session)
+    if (current === undefined || at >= current.at)
+      latest.set(revision.context.session, { run: revision.context.run, at })
+  }
+  const runs = new Set([...latest.values()].map((item) => item.run))
+  return [...runs].map((run) => ({ run, answered: answered.has(run) }))
 }
+
+/**
+ * Reports a research command's failure as one line on stderr with exit code 1, instead of the stack trace the CLI prints
+ * for an unexpected failure: a missing record or a mistyped id is the user's to fix, not a crash.
+ */
+export const scopedReported = <A, R>(effect: Effect.Effect<A, Error, R>) =>
+  Effect.scoped(effect).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        process.stderr.write(`${error.message}${EOL}`)
+        // packages/research/CLI.md: 1 is "could not", 2 is "the record failed a check".
+        process.exitCode = 1
+      }),
+    ),
+  )

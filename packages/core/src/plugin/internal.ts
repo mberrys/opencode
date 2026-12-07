@@ -266,11 +266,10 @@ export type InternalPlugin = Plugin<Requirements | Scope.Scope>
 /**
  * With the research flag on, a research agent's session compacts automatically when its context reaches 400k tokens,
  * not near the top of the window (Michael, 2026-12-04). Other agents, such as a coding session's, keep core's default.
- * Compaction is configured as room kept free below the window, so this is the window minus 400k: on a 1M-token window
- * it keeps 600k free. A window of 600k or less ignores a buffer that large and keeps core's default.
+ * It is a fixed count, whatever the window, and the user's own `compaction.buffer` still applies: a smaller window,
+ * or a larger buffer, compacts sooner.
  */
 export const RESEARCH_COMPACT_AT = 400_000
-const RESEARCH_WINDOW = 1_000_000
 const RESEARCH_AGENTS = ["research", "reader", "critic", "writer"]
 
 // The research harness is loaded only when its flag is on, so `@opencode/research` (Bun-only, unpublished) stays out of
@@ -280,22 +279,30 @@ const Research = {
   effect: Effect.fn("ResearchPlugin")(function* (ctx: PluginContext) {
     if (!(yield* Flag.enabled("research"))) return
     const compaction = yield* SessionCompaction.Service
-    const buffer = RESEARCH_WINDOW - RESEARCH_COMPACT_AT
     yield* compaction.transform((editor) =>
-      editor.configure({ agents: Object.fromEntries(RESEARCH_AGENTS.map((agent) => [agent, { buffer }])) }),
+      editor.configure({
+        agents: Object.fromEntries(RESEARCH_AGENTS.map((agent) => [agent, { at: RESEARCH_COMPACT_AT }])),
+      }),
     )
     const research = yield* Effect.promise(() => import("#research"))
     yield* research.default.effect(ctx)
   }),
 }
 
-// Registered last, so its `http.request` hook sees the request body as sent, after every rewrite (check C1).
+// Registered last, so its `http.request` hook sees the request body as sent, after every rewrite (check C1), its
+// agent transform puts the writer's rules after every rule config added, and its unattended permission hook runs after
+// every other plugin's.
 const ResearchCapture = {
   id: "opencode.research.capture",
   effect: Effect.fn("ResearchCapturePlugin")(function* (ctx: PluginContext) {
     if (!(yield* Flag.enabled("research"))) return
     const research = yield* Effect.promise(() => import("#research"))
     yield* research.Capture.effect(ctx)
+    // A session `opencode research run` marked unattended never waits on a person: asks are denied and kept, tools
+    // narrowed to the research team's. Last, so no later permission hook turns its denial back into an ask.
+    yield* research.Unattended.plugin.effect(ctx)
+    // After config's agent rules, so a config that allows tools for every agent does not reach the writer (#22).
+    yield* ctx.agent.transform((editor) => research.Team.seal(editor))
   }),
 }
 

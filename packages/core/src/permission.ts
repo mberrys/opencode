@@ -3,6 +3,7 @@ export * as Permission from "./permission.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Deferred, Effect, Layer, Schema, Scope } from "effect"
 import { Permission } from "@opencode/schema/permission"
+import { unattended as markedUnattended } from "@opencode/schema/session-metadata"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
 import { Location } from "./location.js"
@@ -58,7 +59,9 @@ export { Event } from "@opencode/schema/permission"
 
 /**
  * Rules that settle a request which would otherwise ask, for work nobody is present to answer, such as a schedule's
- * check. A request they do not allow is denied. Configured denies still win, as they are evaluated first.
+ * check. A request they do not allow is denied. Configured denies still win, as they are evaluated first. A session
+ * whose metadata marks it unattended (`UNATTENDED`, which `opencode research run` sets and subagents inherit) is
+ * settled as if this were `[]` when nothing provides it: every ask is denied.
  */
 export const Unattended = Context.Reference<Permission.Ruleset | undefined>("@opencode/Permission/Unattended", {
   defaultValue: () => undefined,
@@ -187,7 +190,10 @@ const layer = Layer.effect(
       const session = yield* sessions.get(sessionID)
       if (!session) return yield* new SessionErrors.NotFoundError({ sessionID })
       const agent = yield* agents.resolve(agentID ?? session.agent)
-      return merge(agent?.permissions ?? missingAgentPermissions, session.permissions ?? [])
+      return {
+        rules: merge(agent?.permissions ?? missingAgentPermissions, session.permissions ?? []),
+        unattended: markedUnattended(session.metadata),
+      }
     })
 
     function denied(input: Pick<Request, "action" | "resources">, rules: Permission.Ruleset) {
@@ -210,7 +216,7 @@ const layer = Layer.effect(
     }
 
     const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
-      const rules = yield* configured(input.sessionID, input.agent)
+      const { rules, unattended: marked } = yield* configured(input.sessionID, input.agent)
       if (denied(input, rules)) return { effect: "deny" as const, rules }
       const all = [...rules, ...(yield* savedRules())]
       const effects = input.resources.map((resource) => evaluate(input.action, resource, all).effect)
@@ -224,7 +230,7 @@ const layer = Layer.effect(
         source: row(input.source),
         effect,
       })
-      const unattended = yield* Unattended
+      const unattended = (yield* Unattended) ?? (marked ? [] : undefined)
       if (event.effect !== "ask" || unattended === undefined)
         return { effect: event.effect, message: event.message, rules: all }
       const settled = [...all, ...unattended]

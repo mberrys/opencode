@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Agent } from "@opencode/core/agent"
 import { Location } from "@opencode/core/location"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -61,8 +62,12 @@ const gap = await tools.evidence.gap({
 })
 const status = await tools.research.status({})
 const check = await tools.evidence.check({})
-const answer = await tools.research.answer({ sentences: [{ text: "Unions explain a fifth.", claim: claim.claim }] })
-return { before, protocol, added, outline, read, grep, search, cites, quote, claim, gap, status, check, answer }
+return { before, protocol, added, outline, read, grep, search, cites, quote, claim, gap, status, check }
+`
+
+/** In a run only the writer composes the answer (#22), so the answer is a second program, the writer's. */
+const ANSWER = (claim: string) => `
+return await tools.research.answer({ sentences: [{ text: "Unions explain a fifth.", claim: ${JSON.stringify(claim)} }] })
 `
 
 describe("research tools", () => {
@@ -91,8 +96,13 @@ describe("research tools", () => {
             assert: () => Effect.void,
           },
           session: {
-            // SAFETY: the plugin reads only `parentID`, to find the run a session joins.
-            get: () => Effect.succeed({ parentID: undefined }) as never,
+            // SAFETY: the plugin reads only `parentID`, to find the run a session joins, `agent`, and `tokens`, to count a
+            // run's usage.
+            get: () =>
+              Effect.succeed({
+                parentID: undefined,
+                tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+              }) as never,
           },
           agent: {
             get: () => Effect.die("unused agent.get"),
@@ -126,6 +136,7 @@ describe("research tools", () => {
         "evidence.gap",
         "evidence.quote",
         "evidence.stands",
+        "evidence.thin",
         "library.add",
         "library.add_many",
         "library.cites",
@@ -134,6 +145,7 @@ describe("research tools", () => {
         "library.outline",
         "library.read",
         "library.search",
+        "library.standing",
         "research.answer",
         "research.claims",
         "research.protocol",
@@ -152,7 +164,7 @@ describe("research tools", () => {
       expect(result.output.toolCalls.filter((call: { status: string }) => call.status !== "completed").length).toBe(0)
       const out = JSON.parse(result.output.output)
 
-      expect(out.before).toEqual({
+      expect(out.before).toMatchObject({
         claims: 0,
         gaps: 0,
         open: [],
@@ -189,17 +201,22 @@ describe("research tools", () => {
         receipt: expect.stringMatching(/^receipt-/),
       })
       expect(out.gap.gap).toMatch(/^judgment-/)
-      expect(out.status).toEqual({
+      expect(out.status).toMatchObject({
         protocol: out.protocol.protocol,
         question: "Why did wage inequality rise?",
         claims: 1,
         gaps: 1,
-        // The claim on `unions` has not had the critic's pass yet, so it is still owed.
+        // The claim on `unions` has not had the critic's pass, nor its evidence the critic's judgment, so both are owed.
         open: [
           {
             subquestion: "unions",
             detail: expect.stringContaining("has no critic's pass"),
             close: expect.stringContaining("send the critic"),
+          },
+          {
+            subquestion: "unions",
+            detail: expect.stringContaining("has no critic's judgment of whether it is enough"),
+            close: expect.stringContaining("evidence_thin"),
           },
         ],
         unfinished: [],
@@ -207,7 +224,48 @@ describe("research tools", () => {
       })
       expect(out.check.record.ok).toBe(true)
       expect(out.check.replay.entries.length).toBeGreaterThan(0)
-      expect(out.answer).toMatchObject({
+      const refused = yield* executeTool(registry, {
+        sessionID,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call_research_lead_answer",
+          name: "execute",
+          input: { code: ANSWER(out.claim.claim) },
+        },
+      })
+      expect(refused.status === "completed" && refused.output.error ? refused.output.output : "").toContain(
+        "Only the writer composes",
+      )
+      // The critic judges the evidence on `unions` enough; the answer needs that judgment.
+      const judged = yield* executeTool(registry, {
+        sessionID,
+        ...toolIdentity,
+        agent: Agent.ID.make("critic"),
+        call: {
+          type: "tool-call",
+          id: "call_research_thin",
+          name: "execute",
+          input: {
+            code: `return await tools.evidence.thin({ subquestion: "unions", claims: [${JSON.stringify(out.claim.claim)}], verdict: "enough", reason: "The full text states the share." })`,
+          },
+        },
+      })
+      expect(judged.output.error ? judged.output.output : undefined).toBeUndefined()
+      const composed = yield* executeTool(registry, {
+        sessionID,
+        ...toolIdentity,
+        agent: Agent.ID.make("writer"),
+        call: {
+          type: "tool-call",
+          id: "call_research_answer",
+          name: "execute",
+          input: { code: ANSWER(out.claim.claim) },
+        },
+      })
+      expect(composed.status).toBe("completed")
+      expect(composed.output.error ? composed.output.output : undefined).toBeUndefined()
+      expect(JSON.parse(composed.output.output)).toMatchObject({
         answer: expect.stringMatching(/^artifact-/),
         receipt: expect.stringMatching(/^receipt-/),
         markdown: expect.stringContaining("Unions explain a fifth."),

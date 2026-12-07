@@ -4,6 +4,7 @@ import { Canonical, Ref, ResearchRecord, type Graph } from "@opencode/research-r
 import type { Store } from "@opencode/research-store"
 import { AnswerRender } from "./answer-render.js"
 import { Evidence } from "./evidence.js"
+import { Integrity } from "./integrity.js"
 
 /**
  * Answers read back from the record, with no model and no session: what `opencode research export` writes and what a
@@ -68,7 +69,25 @@ export function read(store: Store.Reader, answer: Stored | string): AnswerRender
       sentence.claim === "none" ? undefined : graph.get(sentence.claim, "claim"),
     ),
     ...(recorded?.budget === undefined ? {} : { spent: recorded.budget }),
+    ...integrityOf(store, graph, stored.artifact),
   })
+}
+
+/** The integrity verdict an answer passed: the verdict artifact among its inputs, if it was written under one. */
+function integrityOf(store: Store.Reader, graph: Graph.Graph, artifact: ResearchRecord.Revision<"artifact">) {
+  const verdict = artifact.body.inputs
+    .map((ref) => graph.get(ref))
+    .find(
+      (revision): revision is ResearchRecord.Revision<"artifact"> =>
+        revision.kind === "artifact" && revision.body.transformation === Integrity.TRANSFORMATION,
+    )
+  if (verdict === undefined) return {}
+  return {
+    integrity: {
+      artifact: verdict.objectId,
+      verdict: json(store, verdict.body.output.digest) as Integrity.Verdict,
+    },
+  }
 }
 
 /** The stored answer rendered: Markdown, a standalone HTML document, or an HTML fragment for a host page. */

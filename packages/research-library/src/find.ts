@@ -53,7 +53,7 @@ export function outline(reader: Store.Reader, source: string | Ref.Exact): Outli
       ).size,
       sentences: nodes.filter((node) => node.kind === "sentence").length,
     })),
-    note: abstractNote(located),
+    note: copyNote(located),
   }
 }
 
@@ -67,7 +67,12 @@ export interface Read {
   readonly note: string
 }
 
-/** Reads from an address onwards within its section, or a whole section. Every sentence carries its address. */
+/**
+ * Reads from an address onwards within its section, or a whole section. Every sentence carries its address. A work
+ * named without a section is read from its first section that holds sentences, and a whole section that holds none,
+ * such as a heading-only line a PDF's extraction made a section of, reads on from the next section that does: an
+ * empty answer there reads as an unreadable work (#56 live check: arXiv's license line and side stamp).
+ */
 export function read(
   reader: Store.Reader,
   input: { readonly address: string; readonly section?: number; readonly limit?: number },
@@ -75,7 +80,28 @@ export function read(
   const graph = reader.graph()
   const position = Workspace.parseAddress(input.address)
   const located = textOf(reader, graph, entryOf(graph, position.short))
-  const section = position.section ?? input.section ?? located.tree.nodes[0]?.section ?? 1
+  const withText = [
+    ...new Set(located.tree.nodes.filter((node) => node.kind === "sentence").map((node) => node.section)),
+  ].toSorted((a, b) => a - b)
+  const asked = position.section ?? input.section
+  const section =
+    asked === undefined
+      ? (withText[0] ?? located.tree.nodes[0]?.section ?? 1)
+      : position.paragraph === undefined && !withText.includes(asked)
+        ? (withText.find((item) => item > asked) ?? asked)
+        : asked
+  const exists = located.tree.nodes.some((node) => node.section === asked)
+  const onward = section === asked ? "" : `, so this reads on from section ${section}`
+  const moved =
+    asked === undefined
+      ? ""
+      : !exists
+        ? `the work has no section ${asked}${onward}`
+        : onward !== ""
+          ? `section ${asked} holds a heading only${onward}`
+          : !withText.includes(asked) && position.paragraph === undefined
+            ? `section ${asked} holds a heading only, and no later section has text`
+            : ""
   const sentences = located.tree.nodes.filter((node) => node.kind === "sentence" && node.section === section)
   const found = sentences.findIndex(
     (node) =>
@@ -83,8 +109,15 @@ export function read(
       (node.paragraph === position.paragraph && (node.sentence ?? 0) >= (position.sentence ?? 0)),
   )
   const from = found === -1 ? sentences.length : found
-  const limit = Math.min(input.limit ?? 12, 200)
+  const limit = Math.max(1, Math.min(input.limit ?? 12, 200))
   const selected = sentences.slice(from, from + limit).map((node) => view(located, node))
+  // Where to read on once this section is done: a read that stops at a section's end is not truncated.
+  const ended = () => {
+    if (from + selected.length < sentences.length) return ""
+    const next = withText.find((item) => item > section)
+    if (next !== undefined) return `section ${section} ends here; the next with text is section ${next}`
+    return withText.includes(section) || selected.length > 0 ? "this is the end of the work's text" : ""
+  }
   return {
     source: ResearchRecord.refOf(located.entry.source),
     short: located.entry.short,
@@ -92,7 +125,7 @@ export function read(
     address: input.address,
     sentences: selected,
     truncated: from + selected.length < sentences.length,
-    note: abstractNote(located),
+    note: [moved, ended(), copyNote(located)].filter((line) => line !== "").join("; "),
   }
 }
 
@@ -308,8 +341,18 @@ function pageOf(located: Workspace.Located, node: Tree.Node) {
   return page === undefined ? {} : { page }
 }
 
-function abstractNote(located: Workspace.Located) {
-  return located.copy.body.content === "abstract"
-    ? "this copy is an abstract only; every quote from it is flagged abstract-only"
-    : ""
+function copyNote(located: Workspace.Located) {
+  const unverified = located.entry.source.body.identifiers
+    .filter((each) => each.scheme === "doi-unverified")
+    .map((each) => each.value)
+  return [
+    located.copy.body.content === "abstract"
+      ? "this copy is an abstract only; every quote from it is flagged abstract-only"
+      : "",
+    unverified.length === 0
+      ? ""
+      : `the DOI given for this work (${unverified.join(", ")}) did not match this copy or could not be checked; the source needs review before it is cited by that DOI`,
+  ]
+    .filter((line) => line !== "")
+    .join("; ")
 }
