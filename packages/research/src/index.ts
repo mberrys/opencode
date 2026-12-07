@@ -46,3 +46,4 @@ export default Plugin.define({
     )
   }),
 })
+export { Pinned } from "@opencode/research-library"
