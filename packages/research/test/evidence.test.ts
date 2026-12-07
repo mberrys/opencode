@@ -423,7 +423,7 @@ describe("a run", () => {
         { text: "More work is needed." },
       ],
     })
-    expect(answered.markdown).toContain("## What the sources could not answer")
+    expect(answered.markdown).toContain("## Unanswered questions")
     // A source is named by what a reader knows it by, never by its record id: this file has no title or author.
     expect(answered.markdown).toContain("Untitled document added from a file (n.d.).")
     expect(answered.markdown).not.toContain("source-")
@@ -432,7 +432,7 @@ describe("a run", () => {
     )
     expect(answered.markdown).toContain("Quoted. Cited once in the answer.")
     expect(answered.markdown).toContain("> Union decline explains about a fifth of the rise in wage inequality.")
-    expect(answered.markdown).toContain("## Still open")
+    expect(answered.markdown).toContain("## Open items")
     expect(answered.markdown).toContain("Note 1 has not yet been checked for sources that dispute it.")
     expect(answered.markdown).not.toContain(claimed.claim)
     const graph = lib.store.graph()
@@ -783,10 +783,14 @@ describe("the answer renderer", () => {
 
     const html = AnswerRender.html(view)
     expect(html.startsWith("<!DOCTYPE html>")).toBe(true)
-    expect(html.match(/<li class="note" id="note-1"/g)).toHaveLength(1)
-    expect(html.match(/<a class="mark mark-quoted" href="#note-1"[^>]*><sup>1<\/sup>quoted<\/a>/g)).toHaveLength(2)
+    expect(html.match(/<div class="note" id="note-1"/g)).toHaveLength(1)
+    expect(
+      html.match(
+        /<a class="chip chip-quoted" href="#note-1"[^>]*><span class="chip-slot">1<\/span><span class="chip-label">quoted<\/span><\/a>/g,
+      ),
+    ).toHaveLength(2)
     expect(html).toContain(
-      '<span class="sentence sentence-unsupported" id="s-3">Unions will recover.</span><span class="mark mark-unsupported">unsupported</span>',
+      '<span class="sentence sentence-unsupported" id="s-3">Unions will recover.</span> <span class="chip chip-unsupported"',
     )
     expect(html).toContain('<a href="#s-1">first use</a> <a href="#s-2">second use</a>')
     expect(html).toContain('<li id="source-1">')

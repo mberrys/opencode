@@ -587,7 +587,7 @@ describe("input-token budget", () => {
       { sentences: [{ text: "The run stopped before it could answer." }] },
       usage(2_000_000),
     )
-    expect(answered.markdown).toContain("## Not finished: the research budget ran out")
+    expect(answered.markdown).toContain("## Stopped at the budget")
     expect(answered.markdown).toContain("How much did union decline contribute?")
     const receipt = store.graph().latest(answered.receipt)!.revision
     if (receipt.kind !== "receipt") throw new Error("expected a receipt")
