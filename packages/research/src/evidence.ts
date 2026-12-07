@@ -420,6 +420,9 @@ export function gap(
  * `reserve` is the share of each limit kept for the wrap-up: once a run has used the rest of any limit, it stops
  * researching (no searching, no readers, no critics; running readers and critics are stopped) and the lead and writer
  * compose the answer from what the run holds. At the limit itself, every model call of the run is stopped.
+ *
+ * `critic` is the share of each sub-question's slice of the budget kept for its critic (C8: at standard effort 15 of 16
+ * runs reached the wrap-up with readers, and only 11 of 54 sub-questions got the critic's judgment). See `spent`.
  */
 export function budgets(effort: Effort) {
   if (effort === "fast")
@@ -432,6 +435,7 @@ export function budgets(effort: Effort) {
       modelCalls: 60,
       inputTokens: 2_000_000,
       reserve: RESERVE,
+      critic: CRITIC_SHARE,
     }
   if (effort === "deep")
     return {
@@ -443,6 +447,7 @@ export function budgets(effort: Effort) {
       modelCalls: 500,
       inputTokens: 60_000_000,
       reserve: RESERVE,
+      critic: CRITIC_SHARE,
     }
   return {
     subquestions: 4,
@@ -453,11 +458,20 @@ export function budgets(effort: Effort) {
     modelCalls: 200,
     inputTokens: 10_000_000,
     reserve: RESERVE,
+    critic: CRITIC_SHARE,
   }
 }
 
 /** The share of each limit a run keeps for its wrap-up: the lead's last calls and one writer composing the answer. */
 export const RESERVE = 0.1
+
+/**
+ * The share of each sub-question's slice of the budget (each limit less the wrap-up reserve, split evenly over the
+ * sub-questions) kept for the critic's pass on it: at standard effort 16 model calls and about 0.8M input tokens. An
+ * estimate (the deep gate run spent 48% of its calls on critics, C8's standard runs 6 to 27% while being cut short),
+ * to be measured again on the next live runs.
+ */
+export const CRITIC_SHARE = 0.35
 
 /** Starts a run: the protocol is written under a new run id, which every later call in the run carries. */
 export function protocol(
@@ -774,20 +788,44 @@ function spent(
           sessions: usage.sessions,
           unread: usage.unread,
         }
+  const critic = criticReserve(graph, run, protocol, number("critic"), reserve, limit)
+  // Where readers stop, so the critic can still judge each sub-question that has not had its judgment: the wrap-up
+  // point less one critic's share per such sub-question. Minutes are left out: critics run side by side.
+  const readersStop = (value: number | undefined, share: number | undefined) =>
+    value === undefined || share === undefined || critic === undefined
+      ? undefined
+      : Math.max(0, wrapUp(value)! - critic.owed.length * share)
+  const stops = {
+    modelCalls: readersStop(limit.modelCalls, critic?.calls),
+    inputTokens: readersStop(limit.inputTokens, critic?.tokens),
+  }
+  const past = (grace: (share: number) => number) =>
+    (stops.modelCalls !== undefined && models.length >= stops.modelCalls + grace(critic!.calls!)) ||
+    (stops.inputTokens !== undefined && tokens !== undefined && tokens.used >= stops.inputTokens + grace(critic!.tokens!))
+  const over =
+    (limit.minutes !== undefined && minutes >= wrapUp(limit.minutes)!) ||
+    (limit.modelCalls !== undefined && models.length >= wrapUp(limit.modelCalls)!) ||
+    (limit.inputTokens !== undefined && tokens !== undefined && tokens.used >= wrapUp(limit.inputTokens)!)
   return {
     minutes: { used: minutes, ...(limit.minutes === undefined ? {} : { limit: limit.minutes }), ...at(limit.minutes) },
     modelCalls: {
       used: models.length,
       ...(limit.modelCalls === undefined ? {} : { limit: limit.modelCalls }),
       ...at(limit.modelCalls),
+      ...(stops.modelCalls === undefined ? {} : { readersStop: stops.modelCalls }),
       missing: holes(models),
     },
-    ...(tokens === undefined ? {} : { inputTokens: tokens }),
+    ...(tokens === undefined
+      ? {}
+      : { inputTokens: { ...tokens, ...(stops.inputTokens === undefined ? {} : { readersStop: stops.inputTokens }) } }),
+    ...(critic === undefined ? {} : { critic }),
+    // Past the readers' stop point: no reader may be sent or search, and the rest before the wrap-up is the critics'.
+    readersOver: !over && past(() => 0),
+    // A quarter of a critic's share past it: a reader still running is stopped, after a little room to write its
+    // claims for what it has quoted.
+    readersStopped: !over && past((share) => Math.ceil(share / 4)),
     // Past the wrap-up point of any limit: the run stops researching and discloses what is left.
-    over:
-      (limit.minutes !== undefined && minutes >= wrapUp(limit.minutes)!) ||
-      (limit.modelCalls !== undefined && models.length >= wrapUp(limit.modelCalls)!) ||
-      (limit.inputTokens !== undefined && tokens !== undefined && tokens.used >= wrapUp(limit.inputTokens)!),
+    over,
     // At the limit of model calls or input tokens: no model call of the run may be made, the wrap-up's included.
     // Minutes are not a stop: they keep counting after a run, and a lead's later chat must not be cut off by them.
     // A protocol with no reserve leaves nothing for the wrap-up, so its run is never stopped outright: it stops
@@ -796,6 +834,47 @@ function spent(
       reserve > 0 &&
       ((limit.modelCalls !== undefined && models.length >= limit.modelCalls) ||
         (tokens?.limit !== undefined && tokens.used >= tokens.limit)),
+  }
+}
+
+/**
+ * What the run keeps for its critic: one share of each limit for every sub-question that has had no judgment of
+ * whether its evidence is enough and no gap. A sub-question leaves the count at its first judgment, enough or thin,
+ * and never comes back, so the readers' stop point only moves later: a judged sub-question's later rounds come out of
+ * the shared budget, and a claim added after a judgment never takes room back from a reader. A protocol written
+ * before the critic's share existed keeps none.
+ */
+function criticReserve(
+  graph: Graph.Graph,
+  run: string,
+  protocol: ReturnType<typeof protocolOf>,
+  share: number | undefined,
+  reserve: number,
+  limit: { readonly modelCalls?: number; readonly inputTokens?: number },
+) {
+  const subquestions = protocol?.body.subquestions ?? []
+  if (share === undefined || share <= 0 || subquestions.length === 0) return undefined
+  const part = (Math.min(share, 0.9) * (1 - reserve)) / subquestions.length
+  const settled = new Set(
+    graph.inRun(run).flatMap((entry) => {
+      const revision = entry.revision
+      if (revision.kind !== "judgment") return []
+      if (revision.body.type === "gap") return [revision.body.subquestion]
+      if (revision.body.type !== "integrity" || revision.body.mode !== Integrity.THIN || !byCritic(graph, revision))
+        return []
+      return revision.body.rests.flatMap((ref) => {
+        const rested = graph.get(ref)
+        return rested.kind === "claim" && rested.body.addresses !== "none" ? [rested.body.addresses.subquestion] : []
+      })
+    }),
+  )
+  const per = (value: number | undefined) => (value === undefined ? undefined : Math.ceil(value * part))
+  return {
+    /** The sub-questions still owed a critic's judgment, by id. */
+    owed: subquestions.filter((item) => !settled.has(item.id)).map((item) => item.id),
+    /** One critic's share of the model calls and input tokens. */
+    calls: per(limit.modelCalls),
+    tokens: per(limit.inputTokens),
   }
 }
 

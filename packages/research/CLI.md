@@ -29,8 +29,10 @@ sentence about the run's own method ("we searched X", "a systematic review", "we
 protocol and the run's receipts; the critic (a model, not a rule) must have judged each sub-question's evidence
 enough as it now stands (`evidence_thin`, an `integrity` judgment of mode `thin-evidence`), unless a gap recorded after
 a "thin" judgment names the OpenAlex search or fetch that failed to find better (once the budget is spent, unjudged or
-thin evidence is disclosed instead); and no sentence may cite a claim of tier `unsupported` (version 3): a sentence
-the sources do not support is written without a claim, and the answer marks it.
+thin evidence is disclosed instead); no sentence may cite a claim of tier `unsupported` (version 3): a sentence
+the sources do not support is written without a claim, and the answer marks it; and an author or year a sentence
+names as a citation ("Ranehill et al.", "(Western, 2011)") must match the stored metadata of the sources its claim
+quotes (version 5).
 A refused draft names its verdict (an artifact). `accept <verdict>` lists its open findings, and `accept <verdict> <n>
 --reason "..."` records the researcher's acceptance of one, confirmed at a terminal. An acceptance stands only while
 the finding rests on the same claim and evidence revisions. `replay` reruns each verdict at its recorded fence.

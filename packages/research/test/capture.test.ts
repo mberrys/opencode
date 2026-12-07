@@ -66,6 +66,7 @@ describe("budgets", () => {
       modelCalls: 500,
       inputTokens: 60_000_000,
       reserve: 0.1,
+      critic: 0.35,
     })
   })
 
@@ -76,7 +77,11 @@ describe("budgets", () => {
     const at = Date.parse(store.graph().ofKind("receipt").at(-1)!.revision.body.at.started)
     expect(Evidence.status(store.graph(), started.run, new Date(at)).budget).toEqual({
       minutes: { used: 0, limit: 10, wrapUp: 9 },
-      modelCalls: { used: 0, limit: 60, wrapUp: 54, missing: 0 },
+      modelCalls: { used: 0, limit: 60, wrapUp: 54, readersStop: 35, missing: 0 },
+      // One sub-question, not yet judged: a third of the budget before the wrap-up is the critic's.
+      critic: { owed: ["unions"], calls: 19, tokens: 630_000 },
+      readersOver: false,
+      readersStopped: false,
       over: false,
       exhausted: false,
     })
@@ -418,6 +423,7 @@ describe("model-call capture", () => {
       used: 3,
       limit: 500,
       wrapUp: 450,
+      readersStop: 292,
       missing: 0,
     })
     expect(store.verify().ok).toBe(true)
@@ -457,6 +463,7 @@ describe("model-call capture", () => {
       used: 3,
       limit: 60,
       wrapUp: 54,
+      readersStop: 35,
       missing: 0,
     })
     await host.close()
@@ -515,6 +522,7 @@ describe("model-call capture", () => {
       used: 3,
       limit: 60,
       wrapUp: 54,
+      readersStop: 35,
       missing: 2,
     })
   })
@@ -568,6 +576,7 @@ describe("input-token budget", () => {
       used: 1_799_999,
       limit: 2_000_000,
       wrapUp: 1_800_000,
+      readersStop: 1_170_000,
       fresh: 100_000,
       cacheRead: 1_599_999,
       cacheWrite: 100_000,
@@ -682,6 +691,7 @@ describe("input-token budget", () => {
       used: 1_900_000,
       limit: 2_000_000,
       wrapUp: 1_800_000,
+      readersStop: 1_170_000,
       fresh: 600_000,
       cacheRead: 1_200_000,
       cacheWrite: 100_000,

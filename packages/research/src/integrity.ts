@@ -3,6 +3,7 @@ export * as Integrity from "./integrity.js"
 import { Canonical, type Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
 import { Standing } from "@opencode/research-library"
 import type { Store } from "@opencode/research-store"
+import { Attribution } from "./attribution.js"
 import { Critic } from "./critic.js"
 import { facts } from "./facts.js"
 
@@ -28,16 +29,27 @@ import { facts } from "./facts.js"
  *
  * Version 4 hands thin evidence to a model: the critic's `thin-evidence` judgment on each sub-question replaces the
  * abstract-or-secondary rule, which earlier receipts still replay with. The verdict lists the judgments it passed on.
+ *
+ * Version 5 adds a sixth, without a model (C8 run C1-Q2-r1, where quotes from a 2024 paper were attributed to "Ranehill
+ * et al."): a sentence that names an author or a year as a citation must match the stored metadata of the sources its
+ * claim's quotes come from. Version 4 receipts replay as version 4.
  */
 
 export const TOOL = "research.integrity"
-export const VERSION = "4"
-export const VERSIONS = ["1", "2", "3", "4"] as const
+export const VERSION = "5"
+export const VERSIONS = ["1", "2", "3", "4", "5"] as const
 export type Version = (typeof VERSIONS)[number]
 export const SCHEMA = "research-integrity@1"
 export const TRANSFORMATION = "research.integrity@1"
 
-export const CHECKS = ["invented-number", "method", "thin-evidence", "source-standing", "unsupported-claim"] as const
+export const CHECKS = [
+  "invented-number",
+  "method",
+  "thin-evidence",
+  "source-standing",
+  "unsupported-claim",
+  "attribution",
+] as const
 
 /** The mode of the critic's judgment on whether a sub-question's evidence is enough. */
 export const THIN = "thin-evidence"
@@ -143,9 +155,9 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input, ver
   }
   const method = methodFindings(graph, input, protocol, claims)
   const critic = input.critic ?? Critic.PIN.digest
-  // Version 4: the critic, a model, judges whether evidence is thin. Earlier versions replay with the rule they ran.
-  const thin =
-    version === "4"
+  // Version 4 on: the critic, a model, judges whether evidence is thin. Earlier versions replay with the rule they ran.
+  const judging = Number(version) >= 4
+  const thin = judging
       ? thinFindings(graph, input, protocol, claims, critic)
       : { ...ruleThinFindings(graph, input, protocol, claims), judged: [] }
   const checks = [
@@ -170,10 +182,11 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input, ver
       ...checks,
       decide("source-standing", standing.findings),
       ...(version === "2" ? [] : [decide("unsupported-claim", unsupportedFindings(store, graph, input, claims))]),
+      ...(Number(version) >= 5 ? [decide("attribution", attributionFindings(graph, input, claims))] : []),
     ],
     disclosed: [...thin.disclosed, ...standing.disclosed],
     standing: standing.read,
-    ...(version === "4" ? { judged: thin.judged } : {}),
+    ...(judging ? { judged: thin.judged } : {}),
   }
 }
 
@@ -978,6 +991,72 @@ function unsupportedFindings(store: Store.Reader, graph: Graph.Graph, input: Inp
     })
   })
   return findings
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Attribution (version 5)
+
+/**
+ * A sentence that names an author or a year as a citation ("Ranehill et al. (2015)", "(Western, 2011)") is held to
+ * the stored metadata of the sources its claim's quotes come from: each name must be an author of one of them, and a
+ * year given with the first name must be within a year of that source's. A source with no stored authors leaves the
+ * citation unchecked, and a sentence with no claim is left to the answer, which already marks it unsupported.
+ *
+ * The finding's key names the claim and the citation as written, so it survives a redraft of the rest of the
+ * sentence, and it rests on the claim and its evidence: new evidence on the claim reopens an acceptance.
+ */
+function attributionFindings(graph: Graph.Graph, input: Input, claims: Claims) {
+  const at = input.asOfSeq
+  const citedBy = claims.map((claim) =>
+    claim === undefined
+      ? []
+      : sourcesOf(graph, ResearchRecord.refOf(claim), at).map((source) =>
+          Attribution.cited(graph, ResearchRecord.refOf(source), at),
+        ),
+  )
+  // Read only when a sentence makes a citation: every source the library holds at the fence.
+  let library: Attribution.Cited[] | undefined
+  const held = () =>
+    (library ??= graph
+      .ofKind("source")
+      .filter((entry) => entry.seq <= at && graph.isHead(entry, at))
+      .map((entry) => Attribution.cited(graph, ResearchRecord.refOf(entry.revision), at)))
+  return input.sentences.flatMap((sentence, index): Draft[] => {
+    const claim = claims[index]
+    // A sentence with no claim is already shown as unsupported in the answer.
+    if (claim === undefined) return []
+    const found = Attribution.mentions(sentence.text)
+    if (found.length === 0) return []
+    const ref = ResearchRecord.refOf(claim)
+    const evidence = evidenceOf(graph, ref, at)
+    const cited = citedBy[index]!
+    const context = {
+      sentence: sentence.text,
+      quoted: evidence
+        .flatMap((link) => fragmentsOf(graph, link).map((item) => item.fragment.body.selector.quote))
+        .join(" "),
+      elsewhere: citedBy.filter((_, other) => other !== index).flat(),
+      library: held,
+    }
+    return found.flatMap((mention) => {
+      const problem = Attribution.problem(mention, cited, context)
+      if (problem === undefined) return []
+      const sources = cited.map(Attribution.describe).join("; ")
+      return [
+        {
+          key: `attribution:${claim.objectId}:${Attribution.key(mention)}`,
+          sentence: index + 1,
+          detail:
+            problem.kind === "author"
+              ? `the sentence names ${mention.written}, but ${problem.name} wrote none of the sources its claim quotes: ${sources}`
+              : `the sentence dates ${problem.name}'s work to ${mention.year}, but the source its claim quotes is from ${problem.years.join(" or ")}: ${sources}`,
+          close:
+            "name the authors and year of the source the quote comes from, or drop the name; if that source reports another study, say so (\"Smith (2024), citing Ranehill et al. (2015)\"), or rest the sentence on a claim that quotes the named work itself",
+          rests: [ref, ...evidence.map(ResearchRecord.refOf)],
+        },
+      ]
+    })
+  })
 }
 
 // ---------------------------------------------------------------------------------------------------------------

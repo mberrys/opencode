@@ -9,6 +9,7 @@ import path from "node:path"
 import { Answer } from "../src/answer.js"
 import { AnswerRender } from "../src/answer-render.js"
 import { Evidence } from "../src/evidence.js"
+import { Attribution } from "../src/attribution.js"
 import { Integrity } from "../src/integrity.js"
 import { Tools } from "../src/tools.js"
 import { sources } from "../src/skills.js"
@@ -212,6 +213,7 @@ describe("the integrity check before an answer", () => {
       ["thin-evidence", "pass"],
       ["source-standing", "pass"],
       ["unsupported-claim", "pass"],
+      ["attribution", "pass"],
     ])
     expect(written.markdown).toContain("## Integrity checks")
     expect(written.markdown).toContain("- **Sufficient evidence:** Unions. The full text states the figures directly.")
@@ -429,7 +431,7 @@ describe("the integrity check before an answer", () => {
     const latest = Integrity.latest(lib.store, lib.store.graph(), lib.started.run)!
     const finding = latest.checks.find((item) => item.check === "invented-number")!.findings[0]
     expect(finding.rests.map((ref) => ref.objectId)).toContain(lib.claimed.claim)
-    expect(latest.checks.map((item) => item.status)).toEqual(["fail", "pass", "pass", "pass", "pass"])
+    expect(latest.checks.map((item) => item.status)).toEqual(["fail", "pass", "pass", "pass", "pass", "pass"])
     expect(Canonical.isDigest(finding.restsDigest)).toBe(true)
   })
 })
@@ -715,8 +717,12 @@ describe("sources with a notice (#59)", () => {
     const v2 = JSON.parse(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "2", bytes)!))
     expect(v2.checks.at(-1)).toMatchObject({ check: "source-standing", status: "fail" })
     const v3 = JSON.parse(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "3", bytes)!))
-    expect(v3.checks.map((item: { check: string }) => item.check)).toEqual([...Integrity.CHECKS])
-    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "5", bytes)).toBeUndefined()
+    expect(v3.checks.map((item: { check: string }) => item.check)).toEqual(
+      Integrity.CHECKS.filter((check) => check !== "attribution"),
+    )
+    const v5 = JSON.parse(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "5", bytes)!))
+    expect(v5.checks.map((item: { check: string }) => item.check)).toEqual([...Integrity.CHECKS])
+    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "6", bytes)).toBeUndefined()
   })
 })
 
@@ -767,5 +773,168 @@ describe("unsupported claims (version 3)", () => {
     expect(Integrity.check(lib.store, graph, input, "2").checks.every((item) => item.status === "pass")).toBe(true)
     accept(lib.store, refusal.verdict, `unsupported:${weak.claim}`, "tty", "The sentence reports the detractor itself.")
     expect(lib.compose(sentences).answer).toMatch(/^artifact-/)
+  })
+})
+
+describe("attribution (version 5)", () => {
+  /** The run, plus a claim quoting Western (2011), which Crossref holds with its authors and year. */
+  async function western() {
+    const lib = await run()
+    const added = await Add.add(
+      lib.store,
+      { doi: "10.1093/sf/soaa001" },
+      {
+        ...lib.reader(),
+        crossref: `${origin}/works/`,
+        openalex: `${origin}/openalex/`,
+        polite: Polite.none,
+        render: false,
+        allow: (url) => url.origin === origin,
+      },
+    )
+    const short = Find.outline(lib.store, added.source).short
+    const session = call("session-western", lib.started.run)
+    const quoted = Evidence.quote(lib.store, session, {
+      address: Find.read(lib.store, { address: short }).sentences[0].address,
+    })
+    const claimed = Evidence.claim(
+      lib.store,
+      { ...session, key: `call-${(calls += 1)}` },
+      {
+        text: "Union decline explains about a fifth of the rise.",
+        evidence: [{ fragment: quoted.fragment, role: "supports" }],
+        subquestion: "unions",
+      },
+    )
+    lib.judge({ subquestion: "unions" }, "enough")
+    return { ...lib, western: claimed.claim }
+  }
+
+  test("a sentence crediting the quote to an author who wrote none of its sources is refused (C8 run C1-Q2-r1)", async () => {
+    const lib = await western()
+    const refusal = refused(() =>
+      lib.compose([{ text: "Ranehill et al. find that union decline explains about a fifth of the rise.", claim: lib.western }]),
+    )
+    expect(refusal.message).toContain(
+      'attribution, sentence 1: the sentence names Ranehill et al., but Ranehill wrote none of the sources its claim quotes: Western (2011), "Union decline and wage inequality"',
+    )
+    // The operator's text names the source by author, year and title, never by its id.
+    expect(refusal.message).not.toMatch(/attribution[^\n]*source-/)
+    const finding = Integrity.latest(lib.store, lib.store.graph(), lib.started.run)!.checks.find(
+      (item) => item.check === "attribution",
+    )!.findings[0]
+    expect(finding.key).toBe(`attribution:${lib.western}:ranehill et al`)
+    expect(finding.rests.map((ref) => ref.objectId)).toContain(lib.western)
+    // Named right, the same sentence passes, and the verdict is version 5 with six checks.
+    const answered = lib.compose([
+      { text: "Western (2011) finds that union decline explains about a fifth of the rise.", claim: lib.western },
+    ])
+    expect(answered.answer).toMatch(/^artifact-/)
+    const verdict = Integrity.latest(lib.store, lib.store.graph(), lib.started.run)!
+    expect(verdict.checks.map((item) => [item.check, item.status])).toContainEqual(["attribution", "pass"])
+  })
+
+  test("a year more than three years from the source's is refused; a nearby edition passes", async () => {
+    const lib = await western()
+    const refusal = refused(() =>
+      lib.compose([
+        { text: "Union decline explains about a fifth of the rise (Western, 2024).", claim: lib.western },
+      ]),
+    )
+    expect(refusal.message).toContain("the sentence dates Western's work to 2024, but the source its claim quotes is from 2011")
+    expect(
+      lib.compose([{ text: "Union decline explains about a fifth of the rise (Western, 2013).", claim: lib.western }])
+        .answer,
+    ).toMatch(/^artifact-/)
+  })
+
+  test("a source with no stored authors cannot be checked, so naming anyone passes; version 4 never checked", async () => {
+    const lib = await run()
+    const sentences = [{ text: "Ranehill et al. report that union density fell by about two thirds.", claim: lib.claimed.claim }]
+    expect(lib.compose(sentences).answer).toMatch(/^artifact-/)
+    const lib2 = await western()
+    const graph = lib2.store.graph()
+    const input: Integrity.Input = {
+      run: lib2.started.run,
+      asOfSeq: graph.lastSeq,
+      sentences: [
+        {
+          text: "Ranehill et al. find that union decline explains about a fifth of the rise.",
+          claim: ResearchRecord.refOf(graph.latest(lib2.western)!.revision),
+        },
+      ],
+      budgetOver: false,
+    }
+    expect(Integrity.check(lib2.store, graph, input, "4").checks.map((item) => item.check)).not.toContain("attribution")
+    expect(Integrity.check(lib2.store, graph, input).checks.at(-1)).toMatchObject({ check: "attribution", status: "fail" })
+  })
+})
+
+describe("author citations", () => {
+  const western = { authors: [{ family: "Western", given: "Bruce" }], year: 2011, title: "Union decline and wage inequality" }
+  const context = (sentence: string, quoted = "", library = [western]) => ({
+    sentence,
+    quoted,
+    elsewhere: [],
+    library: () => library,
+  })
+  const check = (sentence: string, sources = [western], quoted = "", library = [western]) =>
+    Attribution.mentions(sentence).map((mention) => Attribution.problem(mention, sources, context(sentence, quoted, library)))
+
+  test("reads et al., narrative and bracketed citations, and leaves out words and acronyms", () => {
+    expect(Attribution.mentions("In Ranehill et al.'s replication, the effect vanished.")).toEqual([
+      { written: "Ranehill et al.'s", names: ["Ranehill"], strong: true },
+    ])
+    expect(
+      Attribution.mentions("The rise is large (Western and Rosenfeld, 2011; see also Card et al., 2004).").map(
+        (item) => [item.names, item.year],
+      ),
+    ).toEqual([
+      [["Western", "Rosenfeld"], 2011],
+      [["Card"], 2004],
+    ])
+    expect(Attribution.mentions("García Márquez (1967) and van der Berg et al., 2001 differ.").map((item) => item.names)).toEqual([
+      ["García Márquez"],
+      ["van der Berg"],
+    ])
+    for (const text of [
+      "Density in the United States (2019) fell.",
+      "The OECD (2019) agrees.",
+      "Cohen's d was 0.4 and Cronbach's alpha 0.8.",
+      "Wage inequality rose after 1980.",
+    ])
+      expect(Attribution.mentions(text)).toEqual([])
+  })
+
+  test("a single name before a year is an author's only when the library holds one by that name", () => {
+    // Brexit is no author in the library: a thing, not a citation.
+    expect(check("Union decline sped up after Brexit (2016).")).toEqual([undefined])
+    expect(check("Smith (2016) finds the same.", [western], "", [western, { authors: [{ family: "Smith" }] }])).toEqual([
+      { kind: "author", name: "Smith" },
+    ])
+    // "et al." is a citation whatever the name.
+    expect(check("Smith et al. find the same.")).toEqual([{ kind: "author", name: "Smith" }])
+  })
+
+  test("a finding reported second-hand passes when the sentence says who reports it", () => {
+    const quoted = "Ranehill et al. (2015) found no effect on testosterone."
+    expect(check("Western (2011), citing Ranehill et al. (2015), reports no effect.", [western], quoted)).toEqual([
+      undefined,
+      undefined,
+    ])
+    expect(check("Ranehill et al. (2015) found no effect.", [western], quoted)).toEqual([
+      { kind: "author", name: "Ranehill" },
+    ])
+  })
+
+  test("a name from the title, a contrast with a source cited elsewhere, or a source without authors passes", () => {
+    expect(check("Union (2011) data agree.", [western], "", [{ authors: [{ family: "Union" }] }])).toEqual([undefined])
+    const sentence = "Unlike Card et al., this study finds a large effect."
+    expect(
+      Attribution.mentions(sentence).map((mention) =>
+        Attribution.problem(mention, [western], { ...context(sentence), elsewhere: [{ authors: [{ family: "Card" }] }] }),
+      ),
+    ).toEqual([undefined])
+    expect(check("Ranehill et al. find it.", [western, { authors: [] }])).toEqual([undefined])
   })
 })

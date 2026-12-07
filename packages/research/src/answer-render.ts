@@ -383,6 +383,7 @@ const CHECK: Record<string, string> = {
   "thin-evidence": "The critic judged the evidence for each question enough",
   "source-standing": "No claim rests on a retracted source or one under an expression of concern",
   "unsupported-claim": "No sentence cites a claim its quotes do not support",
+  attribution: "Every author and year a sentence names matches the source it quotes",
 }
 
 /** Each check as one word: the parameter it checks. The full wording is its tooltip and its line when it fails. */
@@ -392,6 +393,7 @@ const CHECK_LABEL: Record<string, string> = {
   "thin-evidence": "Evidence",
   "source-standing": "Retractions",
   "unsupported-claim": "Citations",
+  attribution: "Authors",
 }
 
 const checkLabel = (check: string) => CHECK_LABEL[check] ?? capitalize(check.replaceAll("-", " "))
