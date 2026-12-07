@@ -108,12 +108,14 @@ a run. None of this binds once the run has an answer. A protocol written before 
 never interrupted at its limit: it stops researching there, as before, and the writer may still compose.
 
 Each budget also keeps the critic's share (`critic` in the protocol's budgets, 0.35): for every sub-question that has
-had neither a critic's `evidence_thin` judgment nor a gap, 35% of that sub-question's even slice of the model calls
-and input tokens before the wrap-up (21 calls and about 1M tokens at standard effort, 20 calls and 2.4M at deep).
+had neither a critic's `evidence_thin` judgment nor a gap recorded before any claim answered it, 35% of that
+sub-question's even slice of the model calls and input tokens before the wrap-up (21 calls and about 1M tokens at standard effort, 20 calls and 2.4M at deep).
 Readers stop at the wrap-up point less those shares: past it no reader may be sent, the lead and readers may not search
 or read, and the program stops a reader still running an eighth of a share later, after room to write claims for what
 it quoted. Critics may still be sent and search until the wrap-up. A sub-question leaves the count at its first judgment,
-enough or thin, or its gap, and never comes back, so the stop point only moves later and readers get its room back.
+enough or thin, or at a gap recorded while no claim answered it (a reader's gap beside its claims, for a full text
+it could not reach, leaves the sub-question owed), and never comes back, so the stop point only moves later and
+readers get its room back.
 Each critic session may spend one share: at three quarters of it the program refuses its searches and reads, so it
 can still record and judge, and at the whole share it stops the critic. The run keeps exactly one share per
 sub-question owed, so no critic eats into another's (the lead's own calls still come out of it). The lead is told to send the critic for a sub-question as soon as its reader
