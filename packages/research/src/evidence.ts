@@ -567,6 +567,7 @@ export function status(graph: Graph.Graph, run: string, now = new Date(), usage?
     .filter((item) => evidenced.has(item.objectId) && criticOf(graph, item) === "none")
     .map((item) => ({
       ...(subquestionOf(item) === undefined ? {} : { subquestion: subquestionOf(item) }),
+      claim: item.objectId,
       detail: `claim ${item.objectId} ("${item.body.text}") has no critic's pass`,
       close:
         "send the critic with the claim's id; it attaches each detractor to the claim, or records that its searches found none",
@@ -574,7 +575,13 @@ export function status(graph: Graph.Graph, run: string, now = new Date(), usage?
   const bare = claims.flatMap((item) =>
     evidenced.has(item.objectId)
       ? []
-      : [{ detail: `the claim "${item.body.text}" has no evidence`, close: "cite a fragment, or drop the claim" }],
+      : [
+          {
+            claim: item.objectId,
+            detail: `the claim "${item.body.text}" has no evidence`,
+            close: "cite a fragment, or drop the claim",
+          },
+        ],
   )
   const owed = [...unanswered, ...unchecked]
   const asked = (protocol?.body.subquestions ?? []).map((item) => item.id)
@@ -967,7 +974,7 @@ export function view(
         ? [
             {
               id: graph.get(link.body.basis.output, "artifact").objectId,
-              expression: computationOf(store, graph, link.body.basis.run),
+              ...computationOf(store, graph, link.body.basis.run),
               role: link.body.role,
               replayed: known.replayed(link.body.basis.run),
             },
@@ -986,9 +993,11 @@ export function view(
       computations,
       citedBy: [index + 1],
       // What the claim's evidence states: its own words, its quotes, and its computations' scripts and results.
-      stated: [item.body.text, ...quotes.map((quote) => quote.quote), ...computations.map((c) => c.expression)].flatMap(
-        numbersIn,
-      ),
+      stated: [
+        item.body.text,
+        ...quotes.map((quote) => quote.quote),
+        ...computations.flatMap((c) => [c.script ?? "", c.result ?? ""]),
+      ].flatMap(numbersIn),
     })
   }
   const claims = [...built.values()].toSorted((a, b) => a.number - b.number)
@@ -1015,6 +1024,32 @@ export function view(
   const subquestions = new Map(
     (protocolOf(graph, input.run)?.body.subquestions ?? []).map((item) => [item.id, item.text]),
   )
+  // What the run still owes, in terms a reader of the answer has: the claim's note number, or its words.
+  const noted = new Map(claims.map((claim) => [claim.id, claim.number]))
+  const owing = (item: {
+    readonly subquestion?: string
+    readonly claim?: string
+    readonly detail: string
+    readonly close: string
+  }): AnswerRender.Owed => {
+    if (item.claim === undefined)
+      return {
+        kind: "subquestion",
+        text: item.subquestion === undefined ? item.detail : (subquestions.get(item.subquestion) ?? item.subquestion),
+        detail: item.detail,
+        close: item.close,
+      }
+    const found = graph.latest(item.claim)?.revision
+    const claim = found?.kind === "claim" ? (found as ResearchRecord.Revision<"claim">) : undefined
+    const number = noted.get(item.claim)
+    return {
+      kind: claim !== undefined && evidenceOf(graph, ResearchRecord.refOf(claim)).length > 0 ? "critic" : "evidence",
+      text: claim?.body.text ?? item.claim,
+      ...(number === undefined ? {} : { claim: number }),
+      detail: item.detail,
+      close: item.close,
+    }
+  }
   return {
     answer: input.answer,
     run: input.run,
@@ -1034,8 +1069,8 @@ export function view(
           ]
         : [],
     ),
-    open: owed.open.map((item) => ({ detail: item.detail, close: item.close })),
-    unfinished: owed.unfinished.map((item) => ({ detail: item.detail })),
+    open: owed.open.map(owing),
+    unfinished: owed.unfinished.map(owing),
   }
 }
 
@@ -1138,10 +1173,9 @@ function computedIn(graph: Graph.Graph, artifact: Ref.Exact) {
     )
 }
 
-/** A computation as `expression = result`, read from its stored script and result; damage reads as unreadable. */
+/** A computation's stored script and result as text; either is missing when its file cannot be read. */
 function computationOf(store: Store.Reader, graph: Graph.Graph, run: Ref.Exact) {
   const step = graph.get(run, "receipt").body.step
-  if (step.kind !== "script" || step.result === "none") return "(no result)"
   const read = (digest: string) => {
     try {
       return new TextDecoder().decode(store.readBlob(digest as Canonical.Digest))
@@ -1149,10 +1183,10 @@ function computationOf(store: Store.Reader, graph: Graph.Graph, run: Ref.Exact) 
       return undefined
     }
   }
+  if (step.kind !== "script") return {}
   const script = read(step.script.digest)
-  const result = read(step.result.digest)
-  if (script === undefined || result === undefined) return "(the stored script or result cannot be read)"
-  return `\`${script}\` = \`${result}\``
+  const result = step.result === "none" ? undefined : read(step.result.digest)
+  return { ...(script === undefined ? {} : { script }), ...(result === undefined ? {} : { result }) }
 }
 
 function evidenceOf(graph: Graph.Graph, claim: Ref.Exact) {
