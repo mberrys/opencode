@@ -370,6 +370,9 @@ describe("a run", () => {
       ],
     })
     expect(answered.markdown).toContain("## Gaps: what the sources could not answer")
+    // A source is named by what a reader knows it by, never by its record id: this file has no title or author.
+    expect(answered.markdown).toContain("Untitled document added from a file (n.d.).")
+    expect(answered.markdown).not.toContain("source-")
     expect(answered.markdown).toContain(
       "Union decline explains about a fifth of the rise. [1] _(C1, quoted)_ More work is needed. _(unsupported)_",
     )

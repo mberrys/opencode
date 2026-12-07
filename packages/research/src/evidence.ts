@@ -1179,14 +1179,48 @@ function sourceOf(graph: Graph.Graph, fragment: ResearchRecord.Revision<"fragmen
   return graph.get(copy.body.source, "source")
 }
 
+/**
+ * A source as a reader of the answer knows it: its authors, year and title, as "Western & Rosenfeld (2011). Unions,
+ * norms, and the rise in US wage inequality." The record's ids are internal names and never appear here: a source with
+ * no title is named by its DOI or arXiv id, else by where it was fetched from, else by the file it was added from.
+ */
 function citationOf(graph: Graph.Graph, source: Ref.Exact) {
   const fields = Tier.citation(graph, source, graph.lastSeq)
-  const authors = fields.author?.value
-  const first = Array.isArray(authors) && authors.length > 0 ? (authors[0] as { family?: string }).family : undefined
+  const authors = (Array.isArray(fields.author?.value) ? fields.author.value : []).flatMap((author) => {
+    const item = author as { family?: unknown; literal?: unknown }
+    const name = typeof item.family === "string" ? item.family : typeof item.literal === "string" ? item.literal : ""
+    return name === "" ? [] : [name]
+  })
+  const who =
+    authors.length === 0
+      ? undefined
+      : authors.length === 1
+        ? authors[0]
+        : authors.length === 2
+          ? `${authors[0]} & ${authors[1]}`
+          : `${authors[0]} et al.`
   const issued = fields.issued?.value as { "date-parts"?: number[][] } | undefined
   const year = issued?.["date-parts"]?.[0]?.[0]
-  const title = typeof fields.title?.value === "string" ? fields.title.value : source.objectId
-  return `${first ?? "Anonymous"} (${year ?? "n.d."}). ${title}.`
+  const title = typeof fields.title?.value === "string" && fields.title.value.trim() !== "" ? fields.title.value.trim() : untitled(graph, source)
+  const when = year === undefined ? "n.d." : String(year)
+  if (who === undefined) return `${title.replace(/\.$/, "")} (${when}).`
+  return `${who} (${when}). ${title}${/[.?!]$/.test(title) ? "" : "."}`
+}
+
+/** What names a source that has no title: its DOI or arXiv id, the address it was fetched from, or the word file. */
+function untitled(graph: Graph.Graph, source: Ref.Exact) {
+  const revision = graph.get(source, "source")
+  const id = revision.body.identifiers.find((item) => item.scheme === "doi" || item.scheme === "arxiv")
+  if (id !== undefined) return id.scheme === "doi" ? `doi:${id.value}` : `arXiv:${id.value}`
+  const from = graph
+    .ofKind("copy")
+    .map((entry) => entry.revision)
+    .find((copy) => copy.kind === "copy" && copy.body.source.objectId === revision.objectId)
+  if (from?.kind === "copy" && from.body.retrieved.from !== "file") {
+    const url = new URL(from.body.retrieved.from)
+    return `Untitled page at ${url.host}${url.pathname === "/" ? "" : url.pathname}`
+  }
+  return "Untitled document added from a file"
 }
 
 /** True when the quote equals its stored bytes. A missing or damaged text is a quote that does not verify. */

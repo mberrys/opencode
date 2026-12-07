@@ -70,3 +70,46 @@ export function runsSince(graph: Graph.Graph, since: Date) {
       return { run, answered: answered.has(run) }
     })
 }
+
+/**
+ * A record id as the CLI shows it: the first 8 hex digits of its random part, like a short commit id. The full id is
+ * an internal name (`claim-3880591bd1c8cbbf`); `3880591b` names the same object at the terminal. An id with no
+ * 16-digit random part is shown whole.
+ */
+export function short(objectId: string) {
+  const random = objectId.slice(objectId.lastIndexOf("-") + 1)
+  return /^[0-9a-f]{16}$/.test(random) ? random.slice(0, 8) : objectId
+}
+
+/**
+ * The full object id that `id` names: the id itself, or a short id as the CLI prints it, with or without its kind
+ * (`3880591b`, `claim-3880591b`); at least 4 digits, as for a commit. More than one match is refused, listing them.
+ */
+export function resolve(graph: Graph.Graph, id: string, kind?: string) {
+  const heads = graph.heads(graph.lastSeq).map((entry) => entry.revision)
+  const of = kind === undefined ? heads : heads.filter((revision) => revision.kind === kind)
+  const named = kind ?? "object"
+  if (of.some((revision) => revision.objectId === id)) return id
+  const wanted = id.trim().toLowerCase().replace(/^[a-z]+-/, "")
+  const prefix = /^[0-9a-f]{4,16}$/.test(wanted) ? wanted : undefined
+  const kindOf = /^([a-z]+)-/.exec(id.trim().toLowerCase())?.[1]
+  const matches =
+    prefix === undefined
+      ? []
+      : [
+          ...new Set(
+            of
+              .filter((revision) => kindOf === undefined || revision.kind === kindOf)
+              .filter((revision) => revision.objectId.slice(revision.objectId.lastIndexOf("-") + 1).startsWith(prefix))
+              .map((revision) => `${revision.kind}\0${revision.objectId}`),
+          ),
+        ].map((item) => {
+          const [kind, objectId] = item.split("\0")
+          return { kind, objectId }
+        })
+  if (matches.length === 1) return matches[0].objectId
+  if (matches.length === 0) throw new Error(`no ${named} has the id ${id}`)
+  throw new Error(
+    `the id ${id} names ${matches.length} objects (${matches.map((item) => `${short(item.objectId)}, a ${item.kind}`).join("; ")}): give more digits`,
+  )
+}

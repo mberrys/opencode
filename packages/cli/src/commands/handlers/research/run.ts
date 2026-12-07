@@ -5,7 +5,7 @@ import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { ServerConnection } from "../../../services/server-connection"
 import { waitForPlugins } from "../../../services/plugin-startup"
-import { open, runsSince } from "./shared"
+import { open, runsSince, short } from "./shared"
 
 const PROMPT = [
   "Assess what the sources support; a sub-question they support only in part, or not at all, is a finding too.",
@@ -71,7 +71,7 @@ export default Runtime.handler(
     if (unanswered.length === 0) return
     yield* Effect.sync(() => {
       process.stderr.write(
-        `${unanswered.map((item) => item.run).join(", ")} ended without an answer: answered plus disclosed must equal asked. See research_status, or \`opencode research show\` for the protocol.\n`,
+        `${unanswered.map((item) => `run ${short(item.run)}`).join(", ")} ended without an answer: answered plus disclosed must equal asked. See research_status, or \`opencode research show\` for the protocol.\n`,
       )
       process.exitCode = 2
     })

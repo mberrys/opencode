@@ -4,6 +4,7 @@ import { type Graph, Ref, ResearchRecord } from "@opencode/research-record"
 import type { Store } from "@opencode/research-store"
 import path from "node:path"
 import { OPENCODE_VERSION } from "../../../version"
+import { resolve, short } from "./shared"
 
 /**
  * How a ruling is confirmed. Only a person at a terminal can answer the prompt, so `tty` is recorded only when both
@@ -35,7 +36,8 @@ export async function rule(
   prompt: Terminal,
 ) {
   const graph = store.graph()
-  const claim = graph.heads(graph.lastSeq).find((entry) => entry.revision.objectId === input.claim)?.revision
+  const id = resolve(graph, input.claim, "claim")
+  const claim = graph.heads(graph.lastSeq).find((entry) => entry.revision.objectId === id)?.revision
   if (claim?.kind !== "claim") throw new Error(`no claim has the id ${input.claim}`)
   const evidence = graph
     .heads(graph.lastSeq)
@@ -51,10 +53,11 @@ export async function rule(
       `${surface} records a ruling only when you confirm it at a terminal; an unattested ruling would count for nothing`,
     )
   const shown = [
-    `${input.ruling === "adopt" ? "Adopt" : "Reject"} claim ${claim.objectId} at revision ${claim.revisionId}:`,
+    // The revision is what the ruling binds to, so it is shown, as short as a commit's.
+    `${input.ruling === "adopt" ? "Adopt" : "Reject"} claim ${short(claim.objectId)} (revision ${claim.revisionId.replace(/^sha256:/, "").slice(0, 8)}):`,
     `  "${claim.body.text}"`,
     evidence.length === 0 ? "with no evidence read." : `having read ${evidence.length} pieces of evidence:`,
-    ...evidence.map((item) => `  - ${item.body.role} ${item.objectId}: ${summary(graph, item)}`),
+    ...evidence.map((item) => `  - ${item.body.role}: ${summary(graph, item)}`),
     ...(input.reason === "" ? [] : [`Reason: ${input.reason}`]),
     "Record this ruling as yours?",
   ].join("\n")
@@ -85,10 +88,10 @@ export async function rule(
     store,
     actor(input.researcher),
     started,
-    { command: `research.${input.ruling}`, input: { claim: input.claim, reason: input.reason } },
+    { command: `research.${input.ruling}`, input: { claim: claim.objectId, reason: input.reason } },
     [decision],
   )
-  return { decision: ResearchRecord.refOf(decision), receipt: written.receipt }
+  return { claim: claim.objectId, decision: ResearchRecord.refOf(decision), receipt: written.receipt }
 }
 
 /**
@@ -143,6 +146,6 @@ export function researcher() {
 /** What an evidence link rests on, as one line: its first quote, or the computation it cites. */
 function summary(graph: Graph.Graph, evidence: ResearchRecord.Revision<"evidence">) {
   const basis = evidence.body.basis
-  if (basis.kind === "computation") return `the computation ${basis.output.objectId}`
+  if (basis.kind === "computation") return `a computation (${short(basis.output.objectId)})`
   return basis.cited.map((cited) => `"${graph.get(cited.fragment, "fragment").body.selector.quote}"`).join(" ")
 }

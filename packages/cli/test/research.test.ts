@@ -153,7 +153,9 @@ describe("opencode research", () => {
     const out = path.join(root, "bundle")
     const exported = await cli(root, ["research", "export", out, "--directory", project])
     expect(exported.exitCode).toBe(0)
-    expect(exported.stdout).toContain(`answer ${answered.answer} (run ${started.run})`)
+    // Ids print short, as commit ids do: the first 8 digits of their random part.
+    const shortOf = (id: string) => id.slice(id.lastIndexOf("-") + 1, id.lastIndexOf("-") + 9)
+    expect(exported.stdout).toContain(`answer ${shortOf(answered.answer)} (run ${shortOf(started.run)})`)
     expect(exported.stdout).toContain("sentences 1 quoted, 1 unsupported")
     const html = fs.readFileSync(path.join(out, "answers", `${answered.answer}.html`), "utf8")
     expect(html).toContain('<a class="claim-link" href="#claim-1">C1</a> <span class="tier tier-quoted">quoted</span>')
