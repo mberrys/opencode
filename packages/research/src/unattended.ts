@@ -26,7 +26,7 @@ export { GATE, local }
  *
  * - a permission request that would ask is denied, and the denial is kept in the record as a `research.denied`
  *   receipt, which research_status lists and the answer discloses. The one exception is the library's own gate: the
- *   requests library_find, library_add, library_add_many and library_standing make for a URL the program worked out (an
+ *   requests library_find, library_add, library_add_many, library_standing and library_card make for a URL the program worked out (an
  *   index's API, a DOI's resolution, the PDF a landing page links to, a redirect), never one a model typed, and never to
  *   a private or local address. Those obey robots.txt and keep a receipt of what they fetched, so they are allowed;
  * - the agents are offered the research team's tools only (`OFFERED`): no shell, no raw web fetch or search, no edits,
@@ -48,7 +48,7 @@ export const denials = Evidence.denials
  * by one, so an MCP server called `library` cannot slip its tools in by prefix.
  */
 export const OFFERED: ReadonlySet<string> = new Set([
-  ...["find", "add", "add_many", "standing", "outline", "read", "grep", "search", "cites"].map(
+  ...["find", "add", "add_many", "standing", "card", "outline", "read", "grep", "search", "cites"].map(
     (name) => `library_${name}`,
   ),
   ...["quote", "compute", "claim", "gap", "dispute", "stands", "thin", "check"].map((name) => `evidence_${name}`),

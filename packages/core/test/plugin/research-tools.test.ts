@@ -139,6 +139,7 @@ describe("research tools", () => {
         "evidence.thin",
         "library.add",
         "library.add_many",
+        "library.card",
         "library.cites",
         "library.find",
         "library.grep",
