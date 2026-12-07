@@ -42,7 +42,7 @@ describe("frozen revision identities", () => {
     const variants = (kind: "judgment" | "decision") =>
       new Set(revisions.flatMap((revision) => (revision.kind === kind ? [revision.body.type] : [])))
     expect(variants("judgment")).toEqual(
-      new Set(["screening", "support", "challenge", "gap", "metadata", "lens-choice", "integrity"]),
+      new Set(["screening", "support", "challenge", "gap", "metadata", "lens-choice", "integrity", "disputed-part"]),
     )
     expect(variants("decision")).toEqual(
       new Set([
@@ -182,5 +182,30 @@ describe("skill digests", () => {
   test.each(file.skills)("$name", (vector) => {
     const files = Object.fromEntries(Object.entries(vector.files).map(([path, text]) => [path, encoder.encode(text)]))
     expect(ResearchRecord.skillDigest(files)).toBe(vector.digest as Canonical.Digest)
+  })
+})
+
+describe("a disputed part (revision 2)", () => {
+  const swap = (part: string, evidence?: Ref.Exact) => {
+    const { revisionId: _id, ...preimage } = named("judgment disputed part")
+      .revision as ResearchRecord.Revision<"judgment">
+    const body = { ...preimage.body, part, ...(evidence === undefined ? {} : { evidence }) }
+    const revision = ResearchRecord.create({ ...preimage, body })
+    return file.revisions.map((entry) =>
+      entry.name === "judgment disputed part"
+        ? { seq: entry.seq, revision }
+        : { seq: entry.seq, revision: ResearchRecord.parse(entry.revision) },
+    )
+  }
+  const refused = (entries: { seq: number; revision: ResearchRecord.Revision }[]) =>
+    refusal(() => Graph.make(file.projectId, entries))
+
+  test("is words of the claim, copied exactly", () => {
+    expect(refused(swap("a decline of more than 20 points"))).toBe("ok")
+    expect(refused(swap("a decline of 20 points"))).toBe("invalid-record")
+  })
+
+  test("names a detractor, not supporting evidence", () => {
+    expect(refused(swap("Two of the five sources", refOf("evidence computed")))).toBe("invalid-record")
   })
 })

@@ -452,6 +452,26 @@ add(
     rests: sortRefs([claim, evidence]),
   }),
 )
+const detractor = add(
+  "evidence detractor",
+  7,
+  base("evidence", "evidence-detractor", checker, inSession("call-dispute"), {
+    claim: claim2,
+    role: "qualifies",
+    basis: { kind: "quote", cited: [{ fragment, read: [{ start: 0, end: 34 }], insertions: [], secondary: "no" }] },
+    note: "The decline is in density, not in the number of sources.",
+  }),
+)
+add(
+  "judgment disputed part",
+  7,
+  base("judgment", "judgment-disputed-part", checker, inSession("call-dispute"), {
+    type: "disputed-part",
+    reason: "The quote bears on the size of the decline.",
+    evidence: detractor,
+    part: "a decline of more than 20 points",
+  }),
+)
 const verdict = add(
   "artifact integrity verdict",
   7,

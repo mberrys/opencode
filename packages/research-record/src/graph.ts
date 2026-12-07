@@ -288,6 +288,13 @@ function check(graph: Graph, entry: Entry) {
   }
   if (revision.kind === "judgment") {
     const judgment = revision.body
+    if (judgment.type === "disputed-part") {
+      const link = graph.get(judgment.evidence, "evidence")
+      if (link.body.role !== "challenges" && link.body.role !== "qualifies")
+        invalid("a disputed part names a detractor: evidence that challenges or qualifies its claim")
+      if (!graph.get(link.body.claim, "claim").body.text.includes(judgment.part))
+        invalid("a disputed part is words of the claim, copied exactly")
+    }
     if (judgment.type === "gap") {
       subquestion(graph, judgment)
       if (

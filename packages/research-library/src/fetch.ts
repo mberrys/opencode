@@ -18,6 +18,8 @@ export interface Options {
    * rest is wanted. An unwanted body is cancelled there, so a large file that is not what was sought is never pulled.
    */
   readonly accept?: (mediaType: string, head: Uint8Array) => boolean
+  /** OpenAlex's API key; `OPENALEX_API_KEY` when absent. Without one OpenAlex allows $0.10 of requests a day. */
+  readonly openalexKey?: string
 }
 
 export interface Fetched {
@@ -56,11 +58,14 @@ export async function get(url: string | URL, options: Options): Promise<Fetched>
     // The time limit runs from when the request is sent, not from while it waited its turn at the host.
     const signal = AbortSignal.timeout(options.timeoutMs ?? 20_000)
     // Inside `Pinned.run`, the request goes only to the address checked for it.
-    const response = await (Pinned.current() ?? options.fetch ?? fetch)(current, {
-      redirect: "manual",
-      signal,
-      headers: { "user-agent": "opencode-research/1" },
-    })
+    const response = await (Pinned.current() ?? options.fetch ?? fetch)(
+      keyed(current, options.openalexKey ?? process.env.OPENALEX_API_KEY),
+      {
+        redirect: "manual",
+        signal,
+        headers: { "user-agent": "opencode-research/1" },
+      },
+    )
     // A server that is busy or rate-limiting is asked once more, after the wait it names.
     if ((response.status === 429 || response.status === 503) && !retried) {
       const wait = retryAfter(response.headers.get("retry-after"))
@@ -78,7 +83,8 @@ export async function get(url: string | URL, options: Options): Promise<Fetched>
           "too-many-redirects",
           `${url} redirected more than ${options.maxRedirects ?? MAX_REDIRECTS} times`,
         )
-      return follow(new URL(location, current), hops + 1)
+      // A redirect may echo the query it was sent, key and all: the key is taken off before the URL is kept anywhere.
+      return follow(unkeyed(new URL(location, current)), hops + 1)
     }
     if (!response.ok) {
       await response.body?.cancel()
@@ -89,6 +95,25 @@ export async function get(url: string | URL, options: Options): Promise<Fetched>
     return { url: current, mediaType, bytes: await capped(response, options.maxBytes ?? MAX_BYTES, current, accept) }
   }
   return follow(new URL(url), 0)
+}
+
+/**
+ * The URL sent for `url`: an OpenAlex request carries the API key, if there is one. Only the sent request has it: rules,
+ * robots, errors and the returned `url` see the URL without it, so the key never reaches a receipt or an export.
+ */
+function keyed(url: URL, key: string | undefined) {
+  if (key === undefined || key.trim() === "" || url.hostname !== "api.openalex.org") return url
+  const sent = new URL(url)
+  sent.searchParams.set("api_key", key.trim())
+  return sent
+}
+
+/** `url` without an `api_key`, so a key a server echoed in a redirect never reaches a rule, an error or a receipt. */
+function unkeyed(url: URL) {
+  if (!url.searchParams.has("api_key")) return url
+  const clean = new URL(url)
+  clean.searchParams.delete("api_key")
+  return clean
 }
 
 /** A `Retry-After` header in milliseconds: seconds, or an HTTP date. Absent, it is a short default. */

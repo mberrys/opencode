@@ -92,6 +92,7 @@ export const install = Effect.fn("ResearchTeam.install")(function* (
       for (const name of Object.keys(event.tools)) if (!WRITER_TOOLS.has(name)) delete event.tools[name]
     })
   yield* ctx.session.hook("context", prune)
+  yield* ctx.session.hook("compaction", prune)
   yield* ctx.session.hook("generate", prune)
 
   yield* ctx.tool.hook("execute.before", (event) =>

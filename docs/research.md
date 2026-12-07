@@ -36,10 +36,25 @@ The goal is to assess what the sources support, not to find support: a sub-quest
 disagree on, or do not support is answered by a claim that says so. Answered plus disclosed must equal asked:
 `research_answer` refuses until every sub-question has a claim that cites evidence, a gap, or (once the budget is
 spent) a place among the unfinished, and `opencode research run` exits 2 when its run ended without an answer.
-It then runs the integrity check, with no model: a number no quote or computation result states, a method the record
-does not show ("we searched PubMed", "a systematic review"), a sub-question resting only on abstracts or secondary
-citations, or a claim citing a source that was retracted or drew an expression of concern (#59, below) refuses the
-draft. The writer fixes it, or the researcher accepts the finding with a reason at a terminal
+It then runs the integrity check. With no model, a number no quote or computation result states, a method the record
+does not show ("we searched PubMed", "a systematic review"), a claim citing a source that was retracted or drew an
+expression of concern (#59, below), or a sentence citing a claim of tier `unsupported` (no shown, verified quote
+supports it, such as a claim its quotes only qualify or challenge; integrity version 3) refuses the draft. A sentence
+the sources do not support is written without a claim, and the answer marks it unsupported. Whether a sub-question's
+evidence is enough is a model's call: the critic judges it with `evidence_thin`, and a sub-question it judged thin, or
+has not judged as its evidence now stands, refuses the draft too, unless a later gap names the search for better
+evidence (integrity version 4; earlier verdicts replay with the abstract-or-secondary rule they ran). With no model
+again, a sentence that names an author or a year as a citation ("Ranehill et al.", "Western (2011)", "(Western and
+Rosenfeld, 2011)") must match the stored authors and year of the sources its claim quotes (integrity version 5, after
+C8 found quotes from a 2024 paper credited to "Ranehill et al."): a name none of them wrote, or a year more than three
+years from that author's source, refuses the draft. It passes a name from the source's title, an author of a source
+another sentence cites (a contrast), and a second-hand report the sentence owns up to ("Smith (2024), citing Ranehill
+et al. (2015)", with the name in the quote). A single name before a year counts as an author only when the library
+holds a work by that name, or when the claim's quotes name it and the sentence names no author of the cited sources
+(the one-author form of the C8 case), so "Brexit (2016)" and "the United States (2019)" are left alone; words before
+a comma ("Similarly, Western (2011)") are not read as co-authors, and a given name never matches; a source with no stored authors leaves the sentence
+unchecked, and only the program's and the researcher's metadata count, never an agent's. The finding names the
+sources by author, year and title. The writer fixes it, or the researcher accepts the finding with a reason at a terminal
 (`opencode research accept`); an agent cannot. Each verdict is recorded as an artifact that replay reruns, and the
 answer lists the checks it passed. Only
 the lead starts a run: `research_protocol` has its own permission, which the reader, critic and writer are not given,
@@ -68,11 +83,39 @@ The protocol's effort sets every budget, and the budget is written into the prot
 | Effort     | Sub-questions | Sources each | Full text | Gap rounds | Minutes | Model calls | Input tokens |
 | ---------- | ------------: | -----------: | --------- | ---------: | ------: | ----------: | -----------: |
 | `fast`     |             2 |            3 | no        |          1 |      10 |          60 |           2M |
-| `standard` |             4 |            8 | yes       |          2 |      30 |         200 |          10M |
-| `deep`     |             8 |           12 | yes       |          3 |      60 |         500 |          25M |
+| `standard` |             4 |            8 | yes       |          2 |      30 |         260 |          13M |
+| `deep`     |             8 |           12 | yes       |          3 |      60 |         500 |          60M |
 
-Once a run's budget is spent, searching, adding, reading and sending readers or critics are refused. The writer
-composes from what the run holds, and what is left is listed as unfinished in the answer.
+Each limit keeps a 10% reserve for the wrap-up (`reserve` in the protocol's budgets). Once a run uses the rest of any
+limit, it reaches its wrap-up point: searching, adding, reading and sending readers or critics are refused, and a
+reader or critic still running is interrupted at its next model call (its lead is told it was cancelled). The lead can
+still read the status, record a claim or a gap, look up a source's standing and send the writer, which composes from
+what the run holds; what is left is listed as unfinished in the answer. At the limit of model calls or input tokens
+itself, every session of the run is interrupted at its next model call, the lead's and the writer's too, so a run cannot
+pass its limit by more than the calls already in flight. Each session is interrupted once per run, so a lead the
+researcher prompts again afterwards carries on. Minutes start the wrap-up but never interrupt: they keep counting after
+a run. None of this binds once the run has an answer. A protocol written before the reserve existed keeps none, and is
+never interrupted at its limit: it stops researching there, as before, and the writer may still compose.
+
+Each budget also keeps the critic's share (`critic` in the protocol's budgets, 0.35): for every sub-question that has
+had neither a critic's `evidence_thin` judgment nor a gap, 35% of that sub-question's even slice of the model calls
+and input tokens before the wrap-up (21 calls and about 1M tokens at standard effort, 20 calls and 2.4M at deep).
+Readers stop at the wrap-up point less those shares: past it no reader may be sent, the lead and readers may not search
+or read, and the program stops a reader still running an eighth of a share later, after room to write claims for what
+it quoted. Critics may still be sent and search until the wrap-up. A sub-question leaves the count at its first judgment,
+enough or thin, or its gap, and never comes back, so the stop point only moves later and readers get its room back.
+Each critic session may spend one share: at three quarters of it the program refuses its searches and reads, so it
+can still record and judge, and at the whole share it stops the critic. The run keeps exactly one share per
+sub-question owed, so no critic eats into another's (the lead's own calls still come out of it). The lead is told to send the critic for a sub-question as soon as its reader
+returns. A protocol written before the share existed keeps none. C8 (2026-12-07) is why: at standard effort 15 of 16
+runs reached the wrap-up with readers still running, and only 11 of 54 sub-questions got the critic's judgment. The
+35% is an estimate (the deep gate run spent 48% of its calls on critics), to be measured on the next live runs. The deep run's input-token limit is 60M (Michael, 2026-12-06; it was 25M, which left a deep run with 4 of
+its 8 sub-questions because cache reads count in full). The standard run's limits are 260 model calls and 13M input tokens (Michael, 2026-12-07; they were 200 and 10M,
+which could not fit four readers and their critics before the wrap-up).
+
+`research run` checks the agents' permissions before it starts. If the user's config denies the subagent tool
+(`permission.task`) or `webfetch`, which config rules do for every agent after the research plugin's, it says so and
+stops with exit code 1 rather than override the config.
 
 Minutes run from the protocol or the first call made while scoping it. Model calls are the `model` receipts on the
 record. Input tokens come from OpenCode's own per-session usage (`Session.Info.tokens`), summed over every session

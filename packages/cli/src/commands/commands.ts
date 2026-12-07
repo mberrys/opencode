@@ -34,7 +34,7 @@ const ResearchDirectory = Flag.String("directory").pipe(
 )
 
 const ResearchClaim = Argument.String("claim").pipe(
-  Argument.withDescription("A claim id, such as claim-0123456789abcdef"),
+  Argument.withDescription("A claim's id as the CLI prints it, such as 3880591b (at least 4 digits, like a commit)"),
 )
 
 declare const OPENCODE_CLI_NAME: string | undefined
@@ -181,7 +181,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           description: "Print the newest revision of an object, by its id",
           params: {
             directory: ResearchDirectory,
-            id: Argument.String("id").pipe(Argument.withDescription("An object id, such as claim-0123456789abcdef")),
+            id: Argument.String("id").pipe(Argument.withDescription("An object's id as the CLI prints it, such as 3880591b, or its full id")),
           },
         }),
         Spec.make("add", {

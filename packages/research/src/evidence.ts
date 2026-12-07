@@ -1,13 +1,14 @@
 export * as Evidence from "./evidence.js"
 
 import { Canonical, Fragment, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
-import { Compute, Receipt, Script, Skill, Standing, Tree, Workspace } from "@opencode/research-library"
+import { Compute, Receipt, Script, Standing, Tree, Workspace } from "@opencode/research-library"
 import { Replay, type Store } from "@opencode/research-store"
 import { Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
 import { AnswerRender } from "./answer-render.js"
+import { Critic } from "./critic.js"
+import { cutIn, facts } from "./facts.js"
 import { Integrity } from "./integrity.js"
-import { sources } from "./skills.js"
 
 /** One tool call: who acts, in which context, and the call's idempotency key. */
 export type Call = Receipt.Actor
@@ -185,8 +186,7 @@ export function claim(
   const protocol = input.subquestion === undefined ? undefined : protocolOf(graph, call.context.run)
   if (input.subquestion !== undefined && protocol === undefined)
     throw new Error("a claim addresses a sub-question of the run's protocol; write the protocol first")
-  if (protocol !== undefined && !protocol.body.subquestions.some((item) => item.id === input.subquestion))
-    throw new Error(`the protocol has no sub-question ${input.subquestion}`)
+  if (protocol !== undefined && input.subquestion !== undefined) known(protocol, input.subquestion)
   const claimed = authored(store, call, "claim", Receipt.objectId("claim"), {
     text,
     scope: "",
@@ -249,6 +249,8 @@ export function dispute(
     readonly fragment: string
     readonly role: "challenges" | "qualifies"
     readonly note: string
+    /** The words of the claim the quote disputes, copied exactly from the claim, hedges included. */
+    readonly part: string
   },
 ) {
   const started = Receipt.now(call)
@@ -256,14 +258,26 @@ export function dispute(
   if (note === "") throw new Error("say in the note what the quote disputes in the claim")
   const graph = store.graph()
   const target = claimInRun(graph, call, input.claim)
+  // A detractor disputes the claim as it was made: the part it names must be the claim's own words.
+  const part = input.part.trim()
+  if (part === "" || !target.body.text.includes(part))
+    throw new Error(
+      `copy the words you dispute exactly from the claim, hedges included; the claim says: "${target.body.text}"`,
+    )
   const link = authored(store, call, "evidence", Receipt.objectId("evidence"), {
     claim: ResearchRecord.refOf(target),
     role: input.role,
     basis: quoted(graph, call, input.fragment, "dispute"),
     note,
   })
+  const disputed = authored(store, call, "judgment", Receipt.objectId("judgment"), {
+    type: "disputed-part",
+    reason: note,
+    evidence: ResearchRecord.refOf(link),
+    part,
+  })
   const result = { evidence: link.objectId }
-  const written = Receipt.commit(store, call, started, stored("evidence.dispute", input, result), [link])
+  const written = Receipt.commit(store, call, started, stored("evidence.dispute", input, result), [link, disputed])
   return { ...result, receipt: written.receipt.objectId }
 }
 
@@ -298,6 +312,71 @@ export function stands(
 }
 
 /**
+ * The critic's judgment on whether a sub-question's evidence is enough for an academic answer: an `integrity`
+ * judgment, mode `thin-evidence`, resting on the sub-question's claims and the evidence that counts for them as they
+ * stand. A model decides it, not a rule: one abstract may be enough for a narrow factual point and three full texts
+ * too little for a causal one. The integrity check refuses an answer on a sub-question judged thin, or not judged as
+ * its evidence now stands. Only the critic may judge.
+ */
+export function thin(
+  store: Store.Store,
+  call: Call,
+  input: {
+    readonly subquestion?: string
+    readonly claim?: string
+    /** The claims the critic read and judges, by id: refused when the sub-question's claims have changed since. */
+    readonly claims: readonly string[]
+    readonly verdict: "enough" | "thin"
+    readonly reason: string
+  },
+) {
+  const started = Receipt.now(call)
+  if (call.context.initiator.id !== CRITIC)
+    throw new Error("only the critic judges whether evidence is enough; send the critic with the sub-question")
+  const reason = input.reason.trim()
+  if (reason === "") throw new Error("say why the evidence is enough or thin, in one or two sentences")
+  if ((input.subquestion === undefined) === (input.claim === undefined))
+    throw new Error("name either the sub-question or, for a claim that answers none, the claim")
+  const graph = store.graph()
+  const protocol = protocolOf(graph, call.context.run)
+  if (protocol === undefined) throw new Error("this run has no protocol")
+  const target =
+    input.subquestion !== undefined
+      ? (() => {
+          known(protocol, input.subquestion!)
+          return { subquestion: input.subquestion }
+        })()
+      : (() => {
+          const claim = claimInRun(graph, call, input.claim ?? "")
+          const target = Integrity.thinTarget(graph, claim, protocol)
+          if ("subquestion" in target)
+            throw new Error(
+              `claim ${claim.objectId} answers sub-question ${target.subquestion}: judge the sub-question`,
+            )
+          return target
+        })()
+  const group = Integrity.thinGroup(graph, call.context.run, target, graph.lastSeq)
+  if (group === undefined) throw new Error("nothing supports it yet, so there is no evidence to judge")
+  // The judgment covers exactly the claims the critic read: a claim a reader added meanwhile asks for a fresh read.
+  const now = group.claims.map((claim) => claim.objectId).toSorted()
+  const read = [...new Set(input.claims)].toSorted()
+  if (now.join(",") !== read.join(","))
+    throw new Error(
+      `the ${group.subject} rests on claims ${now.join(", ")} now; read them with research_claims and judge them all`,
+    )
+  const judgment = authored(store, call, "judgment", Receipt.objectId("judgment"), {
+    type: "integrity",
+    reason,
+    mode: Integrity.THIN,
+    verdict: input.verdict === "enough" ? "pass" : "fail",
+    rests: group.rests,
+  })
+  const result = { judgment: judgment.objectId, verdict: input.verdict, rests: group.rests.length }
+  const written = Receipt.commit(store, call, started, stored("evidence.thin", input, result), [judgment])
+  return { ...result, receipt: written.receipt.objectId }
+}
+
+/**
  * Records that a sub-question could not be answered. A gap names the searches it rests on, by their receipts, and how
  * to close it; the contract refuses one without them.
  */
@@ -315,8 +394,7 @@ export function gap(
   const graph = store.graph()
   const protocol = protocolOf(graph, call.context.run)
   if (protocol === undefined) throw new Error("a gap belongs to a sub-question of the run's protocol; write it first")
-  if (!protocol.body.subquestions.some((item) => item.id === input.subquestion))
-    throw new Error(`the protocol has no sub-question ${input.subquestion}`)
+  known(protocol, input.subquestion)
   if (input.searched.length === 0) throw new Error("a gap names the searches it rests on, by their receipts")
   const searched = input.searched.map((objectId) => ResearchRecord.refOf(head(graph, objectId, "receipt")))
   const judgment = authored(store, call, "judgment", Receipt.objectId("judgment"), {
@@ -336,7 +414,17 @@ export function gap(
 /**
  * One setting sets every budget, and it is written into the protocol so two runs can be compared. The deep setting is
  * the run the layer gates were sized for (board #21, #27): 8 sub-questions with 12 sources each, read in full text, in
- * up to 3 loop passes, inside 60 minutes, 500 model calls and 25 million input tokens.
+ * up to 3 loop passes, inside 60 minutes, 500 model calls and 60 million input tokens (Michael, 2026-12-06: every input
+ * token counts, cache reads included, and the 25M first set left a deep run 4 of its 8 sub-questions).
+ * The standard setting is 260 model calls and 13M input tokens (Michael, 2026-12-07; 200 and 10M could not fit four
+ * readers and their critics before the wrap-up in C8).
+ *
+ * `reserve` is the share of each limit kept for the wrap-up: once a run has used the rest of any limit, it stops
+ * researching (no searching, no readers, no critics; running readers and critics are stopped) and the lead and writer
+ * compose the answer from what the run holds. At the limit itself, every model call of the run is stopped.
+ *
+ * `critic` is the share of each sub-question's slice of the budget kept for its critic (C8: at standard effort 15 of 16
+ * runs reached the wrap-up with readers, and only 11 of 54 sub-questions got the critic's judgment). See `spent`.
  */
 export function budgets(effort: Effort) {
   if (effort === "fast")
@@ -348,6 +436,8 @@ export function budgets(effort: Effort) {
       minutes: 10,
       modelCalls: 60,
       inputTokens: 2_000_000,
+      reserve: RESERVE,
+      critic: CRITIC_SHARE,
     }
   if (effort === "deep")
     return {
@@ -357,7 +447,9 @@ export function budgets(effort: Effort) {
       gapRounds: 3,
       minutes: 60,
       modelCalls: 500,
-      inputTokens: 25_000_000,
+      inputTokens: 60_000_000,
+      reserve: RESERVE,
+      critic: CRITIC_SHARE,
     }
   return {
     subquestions: 4,
@@ -365,10 +457,23 @@ export function budgets(effort: Effort) {
     readFullText: true,
     gapRounds: 2,
     minutes: 30,
-    modelCalls: 200,
-    inputTokens: 10_000_000,
+    modelCalls: 260,
+    inputTokens: 13_000_000,
+    reserve: RESERVE,
+    critic: CRITIC_SHARE,
   }
 }
+
+/** The share of each limit a run keeps for its wrap-up: the lead's last calls and one writer composing the answer. */
+export const RESERVE = 0.1
+
+/**
+ * The share of each sub-question's slice of the budget (each limit less the wrap-up reserve, split evenly over the
+ * sub-questions) kept for the critic's pass on it: at standard effort 21 model calls and about 1M input tokens. An
+ * estimate (the deep gate run spent 48% of its calls on critics, C8's standard runs 6 to 27% while being cut short),
+ * to be measured again on the next live runs.
+ */
+export const CRITIC_SHARE = 0.35
 
 /** Starts a run: the protocol is written under a new run id, which every later call in the run carries. */
 export function protocol(
@@ -476,29 +581,13 @@ export interface Open {
 }
 
 /** The anti reader's agent id. */
-export const CRITIC = "critic"
+export const CRITIC = Critic.ID
 
 /** The call id prefix of a captured model call: `model:<process>#<n>`, numbered per run in each process. */
 export const MODEL_CALL = "model:"
 
-/** The skill every critic receipt pins. A revision is the critic's only when the receipt that wrote it pins it. */
-const DETRACTORS = (() => {
-  const source = sources(CRITIC).find((item) => item.name === "find-detractors")
-  if (source === undefined) throw new Error("the critic is not given the find-detractors skill")
-  return Skill.prepare(source).pin
-})()
-
 /** True when the critic wrote `revision`: its initiator is the critic, and its receipt pins the critic's skill. */
-export function byCritic(graph: Graph.Graph, revision: ResearchRecord.Revision) {
-  if (revision.context === "none" || revision.context.initiator.id !== CRITIC) return false
-  return graph
-    .writers(ResearchRecord.refOf(revision))
-    .some(
-      (entry) =>
-        entry.revision.kind === "receipt" &&
-        entry.revision.body.skills.some((pin) => pin.name === DETRACTORS.name && pin.digest === DETRACTORS.digest),
-    )
-}
+export const byCritic = Critic.wrote
 
 /**
  * The critic's pass over one claim: `disputed` when it attached a detractor to the claim, `stands` when it recorded
@@ -506,7 +595,12 @@ export function byCritic(graph: Graph.Graph, revision: ResearchRecord.Revision) 
  */
 export function criticOf(graph: Graph.Graph, claim: ResearchRecord.Revision<"claim">) {
   const links = evidenceOf(graph, ResearchRecord.refOf(claim))
-  if (links.some((link) => link.body.role !== "supports" && byCritic(graph, link))) return "disputed" as const
+  if (
+    links.some(
+      (link) => link.body.role !== "supports" && byCritic(graph, link) && disputedPart(graph, link) !== undefined,
+    )
+  )
+    return "disputed" as const
   const judged = links.some((link) =>
     graph
       .referrers(link.objectId)
@@ -519,6 +613,24 @@ export function criticOf(graph: Graph.Graph, claim: ResearchRecord.Revision<"cla
       ),
   )
   return judged ? ("stands" as const) : ("none" as const)
+}
+
+/**
+ * The words of its claim a detractor disputes, as the critic recorded them with it; undefined for a detractor that names
+ * none, which is not counted as the critic's pass: a detractor is held to the claim as it was made.
+ */
+export function disputedPart(graph: Graph.Graph, link: ResearchRecord.Revision<"evidence">) {
+  const found = graph
+    .referrers(link.objectId)
+    .map((entry) => entry.revision)
+    .findLast(
+      (revision) =>
+        revision.kind === "judgment" &&
+        revision.body.type === "disputed-part" &&
+        Ref.equals(revision.body.evidence, ResearchRecord.refOf(link)) &&
+        byCritic(graph, revision),
+    )
+  return found?.kind === "judgment" && found.body.type === "disputed-part" ? found.body.part : undefined
 }
 
 /**
@@ -568,16 +680,45 @@ export function status(graph: Graph.Graph, run: string, now = new Date(), usage?
     .filter((item) => evidenced.has(item.objectId) && criticOf(graph, item) === "none")
     .map((item) => ({
       ...(subquestionOf(item) === undefined ? {} : { subquestion: subquestionOf(item) }),
+      claim: item.objectId,
       detail: `claim ${item.objectId} ("${item.body.text}") has no critic's pass`,
       close:
         "send the critic with the claim's id; it attaches each detractor to the claim, or records that its searches found none",
     }))
+  // Whether each sub-question's evidence is enough is the critic's call, made once its evidence is in. Evidence it
+  // judged thin is owed stronger evidence, or a gap naming the search for it.
+  const unjudged = Integrity.thinGroups(graph, run).flatMap((group) => {
+    const subquestion = group.subquestion === undefined ? {} : { subquestion: group.subquestion }
+    if (group.judgment === undefined)
+      return [
+        {
+          ...subquestion,
+          detail: `the evidence on ${group.subject} has no critic's judgment of whether it is enough as it now stands (${group.hint})`,
+          close: `send the critic with ${group.subject} and its claims; it judges whether the evidence is enough with evidence_thin`,
+        },
+      ]
+    if (group.judgment.body.verdict === "fail" && group.gap === undefined)
+      return [
+        {
+          ...subquestion,
+          detail: `the critic judged the evidence on ${group.subject} thin: ${group.judgment.body.reason}`,
+          close: Integrity.THIN_CLOSE,
+        },
+      ]
+    return []
+  })
   const bare = claims.flatMap((item) =>
     evidenced.has(item.objectId)
       ? []
-      : [{ detail: `the claim "${item.body.text}" has no evidence`, close: "cite a fragment, or drop the claim" }],
+      : [
+          {
+            claim: item.objectId,
+            detail: `the claim "${item.body.text}" has no evidence`,
+            close: "cite a fragment, or drop the claim",
+          },
+        ],
   )
-  const owed = [...unanswered, ...unchecked]
+  const owed = [...unanswered, ...unchecked, ...unjudged]
   const asked = (protocol?.body.subquestions ?? []).map((item) => item.id)
   const unfinished = budget.over ? new Set(unanswered.map((item) => item.subquestion)) : new Set<string>()
   return {
@@ -631,12 +772,17 @@ function spent(
   )
   const minutes = opened === undefined ? 0 : Math.floor((now.getTime() - Math.min(...first)) / 60_000)
   const limit = { minutes: number("minutes"), modelCalls: number("modelCalls"), inputTokens: number("inputTokens") }
+  // A protocol written before the reserve existed keeps none: its run stopped researching at the limit, as it did then.
+  const reserve = Math.min(Math.max(number("reserve") ?? 0, 0), 0.5)
+  const wrapUp = (value: number | undefined) => (value === undefined ? undefined : Math.floor(value * (1 - reserve)))
+  const at = (value: number | undefined) => (value === undefined ? {} : { wrapUp: wrapUp(value)! })
   const tokens =
     usage === undefined
       ? undefined
       : {
           used: inputOf(usage),
           ...(limit.inputTokens === undefined ? {} : { limit: limit.inputTokens }),
+          ...at(limit.inputTokens),
           fresh: usage.input,
           cacheRead: usage.cacheRead,
           cacheWrite: usage.cacheWrite,
@@ -644,18 +790,93 @@ function spent(
           sessions: usage.sessions,
           unread: usage.unread,
         }
+  const critic = criticReserve(graph, run, protocol, number("critic"), reserve, limit)
+  // Where readers stop, so the critic can still judge each sub-question that has not had its judgment: the wrap-up
+  // point less one critic's share per such sub-question. Minutes are left out: critics run side by side.
+  const readersStop = (value: number | undefined, share: number | undefined) =>
+    value === undefined || share === undefined || critic === undefined
+      ? undefined
+      : Math.max(0, wrapUp(value)! - critic.owed.length * share)
+  const stops = {
+    modelCalls: readersStop(limit.modelCalls, critic?.calls),
+    inputTokens: readersStop(limit.inputTokens, critic?.tokens),
+  }
+  const past = (grace: (share: number) => number) =>
+    (stops.modelCalls !== undefined && models.length >= stops.modelCalls + grace(critic!.calls!)) ||
+    (stops.inputTokens !== undefined && tokens !== undefined && tokens.used >= stops.inputTokens + grace(critic!.tokens!))
+  const over =
+    (limit.minutes !== undefined && minutes >= wrapUp(limit.minutes)!) ||
+    (limit.modelCalls !== undefined && models.length >= wrapUp(limit.modelCalls)!) ||
+    (limit.inputTokens !== undefined && tokens !== undefined && tokens.used >= wrapUp(limit.inputTokens)!)
   return {
-    minutes: { used: minutes, ...(limit.minutes === undefined ? {} : { limit: limit.minutes }) },
+    minutes: { used: minutes, ...(limit.minutes === undefined ? {} : { limit: limit.minutes }), ...at(limit.minutes) },
     modelCalls: {
       used: models.length,
       ...(limit.modelCalls === undefined ? {} : { limit: limit.modelCalls }),
+      ...at(limit.modelCalls),
+      ...(stops.modelCalls === undefined ? {} : { readersStop: stops.modelCalls }),
       missing: holes(models),
     },
-    ...(tokens === undefined ? {} : { inputTokens: tokens }),
-    over:
-      (limit.minutes !== undefined && minutes >= limit.minutes) ||
-      (limit.modelCalls !== undefined && models.length >= limit.modelCalls) ||
-      (tokens?.limit !== undefined && tokens.used >= tokens.limit),
+    ...(tokens === undefined
+      ? {}
+      : { inputTokens: { ...tokens, ...(stops.inputTokens === undefined ? {} : { readersStop: stops.inputTokens }) } }),
+    ...(critic === undefined ? {} : { critic }),
+    // Past the readers' stop point: no reader may be sent or search, and the rest before the wrap-up is the critics'.
+    readersOver: !over && past(() => 0),
+    // An eighth of a critic's share past it: a reader still running is stopped, after a little room to write its
+    // claims for what it has quoted.
+    readersStopped: !over && past((share) => Math.ceil(share / 8)),
+    // Past the wrap-up point of any limit: the run stops researching and discloses what is left.
+    over,
+    // At the limit of model calls or input tokens: no model call of the run may be made, the wrap-up's included.
+    // Minutes are not a stop: they keep counting after a run, and a lead's later chat must not be cut off by them.
+    // A protocol with no reserve leaves nothing for the wrap-up, so its run is never stopped outright: it stops
+    // researching at the limit, as it did before the reserve existed, and the writer may still compose.
+    exhausted:
+      reserve > 0 &&
+      ((limit.modelCalls !== undefined && models.length >= limit.modelCalls) ||
+        (tokens?.limit !== undefined && tokens.used >= tokens.limit)),
+  }
+}
+
+/**
+ * What the run keeps for its critic: one share of each limit for every sub-question that has had no judgment of
+ * whether its evidence is enough and no gap. A sub-question leaves the count at its first judgment, enough or thin,
+ * and never comes back, so the readers' stop point only moves later: a judged sub-question's later rounds come out of
+ * the shared budget, and a claim added after a judgment never takes room back from a reader. A protocol written
+ * before the critic's share existed keeps none.
+ */
+function criticReserve(
+  graph: Graph.Graph,
+  run: string,
+  protocol: ReturnType<typeof protocolOf>,
+  share: number | undefined,
+  reserve: number,
+  limit: { readonly modelCalls?: number; readonly inputTokens?: number },
+) {
+  const subquestions = protocol?.body.subquestions ?? []
+  if (share === undefined || share <= 0 || subquestions.length === 0) return undefined
+  const part = (Math.min(share, 0.9) * (1 - reserve)) / subquestions.length
+  const settled = new Set(
+    graph.inRun(run).flatMap((entry) => {
+      const revision = entry.revision
+      if (revision.kind !== "judgment") return []
+      if (revision.body.type === "gap") return [revision.body.subquestion]
+      if (revision.body.type !== "integrity" || revision.body.mode !== Integrity.THIN || !byCritic(graph, revision))
+        return []
+      return revision.body.rests.flatMap((ref) => {
+        const rested = graph.get(ref)
+        return rested.kind === "claim" && rested.body.addresses !== "none" ? [rested.body.addresses.subquestion] : []
+      })
+    }),
+  )
+  const per = (value: number | undefined) => (value === undefined ? undefined : Math.ceil(value * part))
+  return {
+    /** The sub-questions still owed a critic's judgment, by id. */
+    owed: subquestions.filter((item) => !settled.has(item.id)).map((item) => item.id),
+    /** One critic's share of the model calls and input tokens. */
+    calls: per(limit.modelCalls),
+    tokens: per(limit.inputTokens),
   }
 }
 
@@ -788,20 +1009,7 @@ export function replay(store: Store.Reader, run: string | undefined) {
   })
 }
 
-/**
- * The facts a tier needs that the record cannot state about itself, from the store and the session's own cuts. A
- * computation counts only when its script runs again here to the recorded result.
- */
-export function facts(store: Store.Reader, graph: Graph.Graph): Tier.Facts {
-  return {
-    verified: (fragment) => verifies(store, graph.get(fragment, "fragment")),
-    shown: (evidence, fragment) => {
-      const link = graph.get(evidence)
-      return cutIn(graph, link.context === "none" ? "none" : link.context.session, fragment, graph.entry(evidence).seq)
-    },
-    replayed: (run) => Replay.receipt(store, run, { script: Compute.replay }).status === "match",
-  }
-}
+export { facts }
 
 export interface Sentence {
   readonly text: string
@@ -832,7 +1040,8 @@ export function answer(
   )
   // What the run had spent when it answered, kept with the answer: a later read has no session usage to recount.
   const spentThen = budget(graph, call.context.run, new Date(), usage)
-  // The integrity check (#63): deterministic, recorded whether it passes or not, and refusing while a finding is open.
+  // The integrity check (#63): recorded whether it passes or not, and refusing while a finding is open. It reads the
+  // critic's thin-evidence judgments by this build's critic pin, which the input records for replay.
   const checked: Integrity.Input = {
     run: call.context.run,
     asOfSeq: graph.lastSeq,
@@ -841,6 +1050,7 @@ export function answer(
       claim: claims[index] === undefined ? ("none" as const) : ResearchRecord.refOf(claims[index]),
     })),
     budgetOver: spentThen.over,
+    critic: Critic.PIN.digest,
   }
   const verdict = Integrity.check(store, graph, checked)
   const verdictArtifact = recordVerdict(store, call, checked, verdict)
@@ -1018,6 +1228,7 @@ export function view(
               quote: fragment.body.selector.quote,
               role: link.body.role,
               detractor: link.body.role !== "supports" && byCritic(graph, link),
+              ...(link.body.role === "supports" ? {} : withPart(disputedPart(graph, link))),
               note: link.body.note,
               verified: known.verified(ResearchRecord.refOf(fragment)),
             }
@@ -1029,7 +1240,7 @@ export function view(
         ? [
             {
               id: graph.get(link.body.basis.output, "artifact").objectId,
-              expression: computationOf(store, graph, link.body.basis.run),
+              ...computationOf(store, graph, link.body.basis.run),
               role: link.body.role,
               replayed: known.replayed(link.body.basis.run),
             },
@@ -1115,6 +1326,32 @@ export function view(
   const subquestions = new Map(
     (protocolOf(graph, input.run)?.body.subquestions ?? []).map((item) => [item.id, item.text]),
   )
+  // What the run still owes, in terms a reader of the answer has: the claim's note number, or its words.
+  const noted = new Map(claims.map((claim) => [claim.id, claim.number]))
+  const owing = (item: {
+    readonly subquestion?: string
+    readonly claim?: string
+    readonly detail: string
+    readonly close: string
+  }): AnswerRender.Owed => {
+    if (item.claim === undefined)
+      return {
+        kind: "subquestion",
+        text: item.subquestion === undefined ? item.detail : (subquestions.get(item.subquestion) ?? item.subquestion),
+        detail: item.detail,
+        close: item.close,
+      }
+    const found = graph.latest(item.claim)?.revision
+    const claim = found?.kind === "claim" ? (found as ResearchRecord.Revision<"claim">) : undefined
+    const number = noted.get(item.claim)
+    return {
+      kind: claim !== undefined && evidenceOf(graph, ResearchRecord.refOf(claim)).length > 0 ? "critic" : "evidence",
+      text: claim?.body.text ?? item.claim,
+      ...(number === undefined ? {} : { claim: number }),
+      detail: item.detail,
+      close: item.close,
+    }
+  }
   return {
     answer: input.answer,
     run: input.run,
@@ -1134,8 +1371,8 @@ export function view(
           ]
         : [],
     ),
-    open: owed.open.map((item) => ({ detail: item.detail, close: item.close })),
-    unfinished: owed.unfinished.map((item) => ({ detail: item.detail })),
+    open: owed.open.map(owing),
+    unfinished: owed.unfinished.map(owing),
     denied: denials(store, input.run).map((item) => ({
       detail: `${item.agent}: ${item.action}${item.resources.length === 0 ? "" : ` ${item.resources.join(", ")}`}`,
     })),
@@ -1159,6 +1396,8 @@ function integrityView(input: {
       })),
     })),
     disclosed: input.verdict.disclosed.map((item) => ({ detail: item.detail })),
+    // A verdict recorded before judgments were listed has none.
+    judged: (input.verdict.judged ?? []).map((item) => ({ detail: item.detail })),
     ...(input.verdict.standing === undefined
       ? {}
       : { unchecked: input.verdict.standing.filter((item) => item.status === "unchecked").length }),
@@ -1195,6 +1434,8 @@ export function unbacked(text: string, stated: readonly number[]) {
   ]
 }
 
+const withPart = (part: string | undefined) => (part === undefined ? {} : { disputes: part })
+
 /** A revision written by the call's initiator, the agent or the researcher, in the call's context. */
 function authored<K extends ResearchRecord.Kind>(
   store: Store.Store,
@@ -1222,7 +1463,7 @@ function head<K extends ResearchRecord.Kind>(graph: Graph.Graph, objectId: strin
   return found.revision as ResearchRecord.Revision<K>
 }
 
-/** The ids of the run's claims, in the order they were written. */
+/** The ids of the run's claims, in the order of each claim's newest revision. */
 export function claimsOf(graph: Graph.Graph, run: string) {
   return graph
     .inRun(run)
@@ -1231,27 +1472,23 @@ export function claimsOf(graph: Graph.Graph, run: string) {
 }
 
 /** The run's protocol: the newest protocol revision written under that run. */
+/**
+ * A sub-question is named by its id alone. The refusal lists the ids: in C8 a reader that was briefed with a
+ * sub-question's text passed that text, "Q3", "sq2" or "1" dozens of times, and the refusal never told it what to pass.
+ */
+function known(protocol: NonNullable<ReturnType<typeof protocolOf>>, subquestion: string) {
+  if (protocol.body.subquestions.some((item) => item.id === subquestion)) return
+  throw new Error(
+    `the protocol has no sub-question ${subquestion}; it asks ${protocol.body.subquestions.map((item) => item.id).join(", ")}. Pass one of these ids alone, not the sub-question's text`,
+  )
+}
+
 export function protocolOf(graph: Graph.Graph, run: string) {
   return graph
     .inRun(run)
     .filter((entry) => graph.isHead(entry))
     .map((entry) => entry.revision)
     .findLast((revision): revision is ResearchRecord.Revision<"protocol"> => revision.kind === "protocol")
-}
-
-/** True when the session cut this fragment itself with `evidence.quote`, at or before `asOfSeq`. */
-function cutIn(graph: Graph.Graph, session: string, fragment: Ref.Exact, asOfSeq = graph.lastSeq) {
-  return graph
-    .writers(fragment)
-    .some(
-      (entry) =>
-        entry.seq <= asOfSeq &&
-        entry.revision.kind === "receipt" &&
-        entry.revision.context !== "none" &&
-        entry.revision.context.session === session &&
-        entry.revision.body.step.kind === "tool" &&
-        entry.revision.body.step.tool === "evidence.quote",
-    )
 }
 
 /** The numbers a quote states, such as 35 in "35%" and 1234.5 in "1,234.5". */
@@ -1272,10 +1509,9 @@ function computedIn(graph: Graph.Graph, artifact: Ref.Exact) {
     )
 }
 
-/** A computation as `expression = result`, read from its stored script and result; damage reads as unreadable. */
+/** A computation's stored script and result as text; either is missing when its file cannot be read. */
 function computationOf(store: Store.Reader, graph: Graph.Graph, run: Ref.Exact) {
   const step = graph.get(run, "receipt").body.step
-  if (step.kind !== "script" || step.result === "none") return "(no result)"
   const read = (digest: string) => {
     try {
       return new TextDecoder().decode(store.readBlob(digest as Canonical.Digest))
@@ -1283,10 +1519,10 @@ function computationOf(store: Store.Reader, graph: Graph.Graph, run: Ref.Exact) 
       return undefined
     }
   }
+  if (step.kind !== "script") return {}
   const script = read(step.script.digest)
-  const result = read(step.result.digest)
-  if (script === undefined || result === undefined) return "(the stored script or result cannot be read)"
-  return `\`${script}\` = \`${result}\``
+  const result = step.result === "none" ? undefined : read(step.result.digest)
+  return { ...(script === undefined ? {} : { script }), ...(result === undefined ? {} : { result }) }
 }
 
 function evidenceOf(graph: Graph.Graph, claim: Ref.Exact) {
@@ -1305,28 +1541,48 @@ function sourceOf(graph: Graph.Graph, fragment: ResearchRecord.Revision<"fragmen
   return graph.get(copy.body.source, "source")
 }
 
+/**
+ * A source as a reader of the answer knows it: its authors, year and title, as "Western & Rosenfeld (2011). Unions,
+ * norms, and the rise in US wage inequality." The record's ids are internal names and never appear here: a source with
+ * no title is named by its DOI or arXiv id, else by where it was fetched from, else by the file it was added from.
+ */
 function citationOf(graph: Graph.Graph, source: Ref.Exact) {
   const fields = Tier.citation(graph, source, graph.lastSeq)
-  const authors = fields.author?.value
-  const first = Array.isArray(authors) && authors.length > 0 ? (authors[0] as { family?: string }).family : undefined
+  const authors = (Array.isArray(fields.author?.value) ? fields.author.value : []).flatMap((author) => {
+    const item = author as { family?: unknown; literal?: unknown }
+    const name = typeof item.family === "string" ? item.family : typeof item.literal === "string" ? item.literal : ""
+    return name === "" ? [] : [name]
+  })
+  const who =
+    authors.length === 0
+      ? undefined
+      : authors.length === 1
+        ? authors[0]
+        : authors.length === 2
+          ? `${authors[0]} & ${authors[1]}`
+          : `${authors[0]} et al.`
   const issued = fields.issued?.value as { "date-parts"?: number[][] } | undefined
   const year = issued?.["date-parts"]?.[0]?.[0]
-  const title = typeof fields.title?.value === "string" ? fields.title.value : source.objectId
-  return `${first ?? "Anonymous"} (${year ?? "n.d."}). ${title}.`
+  const title = typeof fields.title?.value === "string" && fields.title.value.trim() !== "" ? fields.title.value.trim() : untitled(graph, source)
+  const when = year === undefined ? "n.d." : String(year)
+  if (who === undefined) return `${title.replace(/\.$/, "")} (${when}).`
+  return `${who} (${when}). ${title}${/[.?!]$/.test(title) ? "" : "."}`
 }
 
-/** True when the quote equals its stored bytes. A missing or damaged text is a quote that does not verify. */
-function verifies(store: Store.Reader, fragment: ResearchRecord.Revision<"fragment">) {
-  try {
-    Fragment.verify({
-      representationDigest: fragment.body.representationDigest as Canonical.Digest,
-      selector: fragment.body.selector,
-      bytes: store.readBlob(fragment.body.representationDigest as Canonical.Digest),
-    })
-    return true
-  } catch {
-    return false
+/** What names a source that has no title: its DOI or arXiv id, the address it was fetched from, or the word file. */
+function untitled(graph: Graph.Graph, source: Ref.Exact) {
+  const revision = graph.get(source, "source")
+  const id = revision.body.identifiers.find((item) => item.scheme === "doi" || item.scheme === "arxiv")
+  if (id !== undefined) return id.scheme === "doi" ? `doi:${id.value}` : `arXiv:${id.value}`
+  const from = graph
+    .ofKind("copy")
+    .map((entry) => entry.revision)
+    .find((copy) => copy.kind === "copy" && copy.body.source.objectId === revision.objectId)
+  if (from?.kind === "copy" && from.body.retrieved.from !== "file") {
+    const url = new URL(from.body.retrieved.from)
+    return `Untitled page at ${url.host}${url.pathname === "/" ? "" : url.pathname}`
   }
+  return "Untitled local file"
 }
 
 /** The receipt that keeps a request an unattended run denied because nobody was present to approve it (unattended.ts). */

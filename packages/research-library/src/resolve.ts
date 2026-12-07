@@ -32,6 +32,7 @@ export function candidates(html: string, base: URL): Candidate[] {
       push(attribute(link, "href"), "the page's PDF alternate link")
   }
   for (const pattern of platform(base)) push(pattern.url.href, pattern.how)
+  const scholarly = describesWork(html)
   for (const anchor of anchors(html)) {
     // OJS lists each galley as a link to its viewer; the viewer's download URL is the PDF itself.
     const galley = /\/article\/view\/([^/?#]+)\/([^/?#]+)/.exec(anchor.href)
@@ -39,8 +40,11 @@ export function candidates(html: string, base: URL): Candidate[] {
       push(anchor.href.replace("/article/view/", "/article/download/"), "the page's PDF galley link")
       continue
     }
-    if (/\.pdf(\?|#|$)/i.test(anchor.href) || /^\s*(download\s+)?(full[\s-]?text\s+)?pdf\b/i.test(anchor.text))
-      push(anchor.href, "a PDF link on the page")
+    // A link that says it is the PDF is taken on any page. A bare link to a `.pdf` file is taken only on a page that
+    // describes a work in its tags: elsewhere (an encyclopedia article, a blog post) it is a reference or an
+    // attachment, not the page's own full text.
+    if (/^\s*(download\s+)?(full[\s-]?text\s+)?pdf\b/i.test(anchor.text)) push(anchor.href, "a PDF link on the page")
+    else if (scholarly && /\.pdf(\?|#|$)/i.test(anchor.href)) push(anchor.href, "a PDF link on the page")
   }
   return found.slice(0, MAX_CANDIDATES)
 }
@@ -160,6 +164,18 @@ function absolute(href: string, base?: URL) {
   } catch {
     return undefined
   }
+}
+
+/**
+ * Whether a page describes a scholarly work in its tags (Highwire `citation_`, Dublin Core, PRISM, EPrints, bepress),
+ * as the landing pages of journals and repositories do.
+ */
+function describesWork(html: string) {
+  return tags(html, "meta").some((tag) =>
+    /^(?:citation_|dc\.|dcterms\.|prism\.|eprints\.|bepress_citation_)/i.test(
+      attribute(tag, "name") ?? attribute(tag, "property") ?? "",
+    ),
+  )
 }
 
 function metaTags(html: string, names: readonly string[]) {

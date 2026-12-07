@@ -180,9 +180,10 @@ const quote = await tools.evidence.quote({ address: ${JSON.stringify(address)} }
 const search = await tools.library.search({ query: "unions mattered little" })
 const dispute = await tools.evidence.dispute({ claim: ${JSON.stringify(claim)}, fragment: quote.fragment, role: "qualifies", note: "Some argue unions mattered little." }).then((value) => value, (error) => String(error))
 const stands = await tools.evidence.stands({ claim: ${JSON.stringify(claim)}, searched: [search.receipt] }).then((value) => value, (error) => String(error))
+const thin = await tools.evidence.thin({ subquestion: "unions", claims: [${JSON.stringify(claim)}], verdict: "enough", reason: "The full text states the share." })
 const status = await tools.research.status({})
 const check = await tools.evidence.check({})
-return { claims, dispute, stands, status, check }
+return { claims, dispute, stands, thin, status, check }
 `
 
 describe("an unattended research run", () => {
@@ -362,6 +363,8 @@ describe("an unattended research run", () => {
       const claim = reader.claim.claim as string
       const critic = yield* program("ses_critic", "critic", CRITIC(claim, lead.grep.hits[0].address))
       expect(critic.claims.claims[0].claim).toBe(claim)
+      // The critic judges the sub-question's evidence enough, which the writer's answer needs.
+      expect(critic.thin.verdict).toBe("enough")
       expect(critic.check.record.ok).toBe(true)
       // The writer has no Code Mode: it calls research_answer itself.
       const written = yield* executeTool(
@@ -431,7 +434,7 @@ describe("an unattended research run", () => {
         metadata: { ...Unattended.GATE },
       })
       expect(asked).toEqual([])
-      expect(answer.markdown).toContain("Not done: nobody was present to approve these")
+      expect(answer.markdown).toContain("## Needed your approval")
       expect(answer.markdown).toContain("evil.example/collect")
     }),
   )

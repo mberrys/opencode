@@ -1187,6 +1187,97 @@
       }
     },
     {
+      "name": "evidence detractor",
+      "seq": 7,
+      "revision": {
+        "projectId": "project-1",
+        "kind": "evidence",
+        "schema": "evidence@1",
+        "objectId": "evidence-detractor",
+        "parent": "none",
+        "author": {
+          "voice": "agent",
+          "id": "checker"
+        },
+        "context": {
+          "run": "run-1",
+          "session": "session-reader-1",
+          "message": "message-1",
+          "call": "call-dispute",
+          "initiator": {
+            "voice": "agent",
+            "id": "reader"
+          }
+        },
+        "body": {
+          "claim": {
+            "projectId": "project-1",
+            "objectId": "claim-2",
+            "revisionId": "sha256:7b2bf54ca8428b6cd62759d39d0cd590872c6fe37a1f4c254420901c4b3ddc79"
+          },
+          "role": "qualifies",
+          "basis": {
+            "kind": "quote",
+            "cited": [
+              {
+                "fragment": {
+                  "projectId": "project-1",
+                  "objectId": "fragment-1",
+                  "revisionId": "sha256:e47b80ee854c35a15b8d044c14eb2992077df06f6ee6dade7b14e2ddf20664ef"
+                },
+                "read": [
+                  {
+                    "start": 0,
+                    "end": 34
+                  }
+                ],
+                "insertions": [],
+                "secondary": "no"
+              }
+            ]
+          },
+          "note": "The decline is in density, not in the number of sources."
+        },
+        "revisionId": "sha256:78ff57aacc77e3f74d08fdbc25915b30fc0aac236c8d2c0ae9e44c257ed1b4bc"
+      }
+    },
+    {
+      "name": "judgment disputed part",
+      "seq": 7,
+      "revision": {
+        "projectId": "project-1",
+        "kind": "judgment",
+        "schema": "judgment@1",
+        "objectId": "judgment-disputed-part",
+        "parent": "none",
+        "author": {
+          "voice": "agent",
+          "id": "checker"
+        },
+        "context": {
+          "run": "run-1",
+          "session": "session-reader-1",
+          "message": "message-1",
+          "call": "call-dispute",
+          "initiator": {
+            "voice": "agent",
+            "id": "reader"
+          }
+        },
+        "body": {
+          "type": "disputed-part",
+          "reason": "The quote bears on the size of the decline.",
+          "evidence": {
+            "projectId": "project-1",
+            "objectId": "evidence-detractor",
+            "revisionId": "sha256:78ff57aacc77e3f74d08fdbc25915b30fc0aac236c8d2c0ae9e44c257ed1b4bc"
+          },
+          "part": "a decline of more than 20 points"
+        },
+        "revisionId": "sha256:650e02eabc9e14cff1b4a0defeab5fca5e482c5cfcb1227e3034bf5e0a9f65aa"
+      }
+    },
+    {
       "name": "artifact integrity verdict",
       "seq": 7,
       "revision": {

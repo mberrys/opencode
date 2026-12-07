@@ -8,6 +8,7 @@ import { Add } from "../src/add.js"
 import { Extract } from "../src/extract.js"
 import { Fetch } from "../src/fetch.js"
 import { Metadata } from "../src/metadata.js"
+import type { Ocr } from "../src/ocr.js"
 import { Polite } from "../src/polite.js"
 import { Render } from "../src/render.js"
 import { Resolve } from "../src/resolve.js"
@@ -15,6 +16,9 @@ import { makePdf, PAPER as PDF } from "./fixture/pdf.js"
 
 /** A scan: a page with no text layer. */
 const SCAN = makePdf([[]])
+
+/** Page 1 of `PDF` as a scanned image with no text layer (see ocr.test.ts). */
+const IMAGE_SCAN = new Uint8Array(fs.readFileSync(path.join(import.meta.dir, "fixture", "paper-scan.pdf")))
 
 /** A PDF of another work, as a landing page or shadow source sometimes serves for a DOI. */
 const WRONG = makePdf([
@@ -109,6 +113,15 @@ const server = Bun.serve({
         return Response.json({ message: { ...WORK, DOI: "10.1093/sf/scan" } })
       case "/openalex/doi:10.1093%2Fsf%2Fscan":
         return Response.json({ best_oa_location: { pdf_url: `${origin}/oa/scan.pdf`, is_oa: true }, locations: [] })
+      case "/works/10.1093%2Fsf%2Focr":
+        return Response.json({ message: { ...WORK, DOI: "10.1093/sf/ocr" } })
+      case "/openalex/doi:10.1093%2Fsf%2Focr":
+        return Response.json({
+          best_oa_location: { pdf_url: `${origin}/oa/image-scan.pdf`, is_oa: true },
+          locations: [],
+        })
+      case "/oa/image-scan.pdf":
+        return new Response(new Blob([IMAGE_SCAN]), { headers: { "content-type": "application/pdf" } })
       case "/oa/scan.pdf":
         return new Response(new Blob([new Uint8Array(SCAN)]), { headers: { "content-type": "application/pdf" } })
       case "/oa/wrong.pdf":
@@ -156,6 +169,8 @@ const agent = (overrides: Partial<Add.Options> = {}): Add.Options => ({
   openalex: `${origin}/openalex/`,
   polite: Polite.none,
   render: false,
+  // Whether Tesseract is installed must not change what a test sees; OCR has its own tests.
+  ocr: false,
   allow: (url) => url.origin === origin,
   ...overrides,
 })
@@ -269,6 +284,29 @@ describe("adding by DOI", () => {
     expect(added.doi).toMatchObject({ verdict: "match", needsReview: false })
   })
 
+  test("an OCR-read scan is checked against the DOI by its text; a misread title does not turn it away", async () => {
+    const reading = (title: string): Ocr.Engine => ({
+      id: "stub",
+      version: "1",
+      language: "eng",
+      read: async () => [
+        { text: title, box: [150, 160, 800, 200], baseline: 195, size: 36 },
+        { text: "Western and Rosenfeld", box: [150, 260, 600, 290], baseline: 285, size: 24 },
+      ],
+    })
+    const read = await Add.add(library(), { doi: "10.1093/sf/ocr" }, agent({ ocr: reading(WORK.title[0]!) }))
+    expect(read.status).toBe("added")
+    expect(read.doi).toMatchObject({ verdict: "match", needsReview: false })
+    // Misread past recognition, it is judged as a scan without text was: kept, and unchecked.
+    const misread = await Add.add(
+      library(),
+      { doi: "10.1093/sf/ocr" },
+      agent({ ocr: reading("Unlon dccline amd wagc incqnality") }),
+    )
+    expect(misread.status).toBe("added")
+    expect(misread.doi).toMatchObject({ verdict: "unchecked", needsReview: true })
+  })
+
   test("a scanned open-access PDF is kept, and the verdict says it could not be checked (#55)", async () => {
     const store = library()
     const added = await Add.add(store, { doi: "10.1093/sf/scan" }, agent())
@@ -324,6 +362,27 @@ describe("robots.txt and the gap between requests", () => {
     expect((await polite.admit(new URL("https://other.example/a"))).ok).toBe(true)
     expect(slept).toEqual([2_000])
     expect(reads).toBe(2)
+  })
+
+  test("a robots.txt that could not be read closes the site until it is asked again", async () => {
+    let clock = 0
+    let fail = true
+    const polite = Polite.make({
+      robots: async () => {
+        if (fail) throw new Error("503")
+        return undefined
+      },
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms
+      },
+    })
+    const url = new URL("https://example.org/a")
+    expect((await polite.admit(url)).ok).toBe(false)
+    fail = false
+    expect((await polite.admit(url)).ok).toBe(false)
+    clock += Polite.UNREACHABLE_TTL_MS
+    expect((await polite.admit(url)).ok).toBe(true)
   })
 
   test("rules follow RFC 9309: the named group wins, the longest match wins, allow wins a tie", () => {
@@ -389,6 +448,21 @@ describe("platforms known by their URLs", () => {
       "https://x.example/alt.pdf",
       "https://x.example/s0.pdf",
       "https://x.example/s1.pdf",
+    ])
+  })
+
+  test("a page that describes no work keeps its own text: its links to .pdf files are references, not its full text", () => {
+    const base = new URL("https://wiki.example/wiki/OCR")
+    const article = `<head><title>OCR</title></head><body><p>Text.</p><a href="https://charts.example/U2440.pdf">Unicode chart</a></body>`
+    expect(Resolve.candidates(article, base)).toEqual([])
+    // A link that says it is the PDF still counts, as on a repository's viewer page.
+    expect(Resolve.candidates(`<a href="/real.pdf">Download PDF</a>`, base).map((each) => each.url.href)).toEqual([
+      "https://wiki.example/real.pdf",
+    ])
+    // A landing page's bare .pdf links still count.
+    const landing = `<head><meta name="dc.title" content="A paper"></head><a href="/files/paper.pdf">paper</a>`
+    expect(Resolve.candidates(landing, base).map((each) => each.url.href)).toEqual([
+      "https://wiki.example/files/paper.pdf",
     ])
   })
 
@@ -507,5 +581,57 @@ describe("preprint servers", () => {
     expect(Metadata.page('<meta name="citation_author" content="Franklin L. Nobrega">').authors).toEqual([
       { family: "Nobrega", given: "Franklin L." },
     ])
+  })
+})
+
+describe("OpenAlex API key", () => {
+  // A stand-in fetch records the URL each request was sent to; no request leaves the process.
+  const recording = () => {
+    const sent: string[] = []
+    const fetch = (async (input: URL | RequestInfo) => {
+      sent.push(String(input))
+      return new Response('{"results":[]}', { headers: { "content-type": "application/json" } })
+    }) as typeof globalThis.fetch
+    return { sent, fetch }
+  }
+
+  test("an OpenAlex request is sent with the key, and the key is nowhere in what the caller sees", async () => {
+    const seen: string[] = []
+    const stub = recording()
+    const fetched = await Fetch.get("https://api.openalex.org/works?search=sleep", {
+      allow: (url) => (seen.push(url.href), true),
+      fetch: stub.fetch,
+      openalexKey: "k-123",
+    })
+    expect(stub.sent).toEqual(["https://api.openalex.org/works?search=sleep&api_key=k-123"])
+    expect(fetched.url.href).toBe("https://api.openalex.org/works?search=sleep")
+    expect(seen).toEqual(["https://api.openalex.org/works?search=sleep"])
+  })
+
+  test("a redirect that echoes the key back does not put it in the URL the caller sees", async () => {
+    const seen: string[] = []
+    const sent: string[] = []
+    const fetch = (async (input: URL | RequestInfo) => {
+      sent.push(String(input))
+      if (sent.length === 1)
+        return new Response(null, { status: 301, headers: { location: "/works/W1?api_key=k-123" } })
+      return new Response('{"id":"W1"}', { headers: { "content-type": "application/json" } })
+    }) as typeof globalThis.fetch
+    const fetched = await Fetch.get("https://api.openalex.org/works/doi:10.1/x", {
+      allow: (url) => (seen.push(url.href), true),
+      fetch,
+      openalexKey: "k-123",
+    })
+    expect(sent[1]).toBe("https://api.openalex.org/works/W1?api_key=k-123")
+    expect(fetched.url.href).toBe("https://api.openalex.org/works/W1")
+    expect(seen.join(" ")).not.toContain("k-123")
+  })
+
+  test("no key, a blank key, or another host leaves the URL as it is", async () => {
+    const stub = recording()
+    const allow = () => true
+    await Fetch.get("https://api.openalex.org/works/doi:10.1/x", { allow, fetch: stub.fetch, openalexKey: " " })
+    await Fetch.get("https://api.crossref.org/works/10.1/x", { allow, fetch: stub.fetch, openalexKey: "k-123" })
+    expect(stub.sent).toEqual(["https://api.openalex.org/works/doi:10.1/x", "https://api.crossref.org/works/10.1/x"])
   })
 })

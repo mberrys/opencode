@@ -136,6 +136,7 @@ describe("research tools", () => {
         "evidence.gap",
         "evidence.quote",
         "evidence.stands",
+        "evidence.thin",
         "library.add",
         "library.add_many",
         "library.cites",
@@ -205,12 +206,17 @@ describe("research tools", () => {
         question: "Why did wage inequality rise?",
         claims: 1,
         gaps: 1,
-        // The claim on `unions` has not had the critic's pass yet, so it is still owed.
+        // The claim on `unions` has not had the critic's pass, nor its evidence the critic's judgment, so both are owed.
         open: [
           {
             subquestion: "unions",
             detail: expect.stringContaining("has no critic's pass"),
             close: expect.stringContaining("send the critic"),
+          },
+          {
+            subquestion: "unions",
+            detail: expect.stringContaining("has no critic's judgment of whether it is enough"),
+            close: expect.stringContaining("evidence_thin"),
           },
         ],
         unfinished: [],
@@ -221,16 +227,41 @@ describe("research tools", () => {
       const refused = yield* executeTool(registry, {
         sessionID,
         ...toolIdentity,
-        call: { type: "tool-call", id: "call_research_lead_answer", name: "execute", input: { code: ANSWER(out.claim.claim) } },
+        call: {
+          type: "tool-call",
+          id: "call_research_lead_answer",
+          name: "execute",
+          input: { code: ANSWER(out.claim.claim) },
+        },
       })
       expect(refused.status === "completed" && refused.output.error ? refused.output.output : "").toContain(
         "Only the writer composes",
       )
+      // The critic judges the evidence on `unions` enough; the answer needs that judgment.
+      const judged = yield* executeTool(registry, {
+        sessionID,
+        ...toolIdentity,
+        agent: Agent.ID.make("critic"),
+        call: {
+          type: "tool-call",
+          id: "call_research_thin",
+          name: "execute",
+          input: {
+            code: `return await tools.evidence.thin({ subquestion: "unions", claims: [${JSON.stringify(out.claim.claim)}], verdict: "enough", reason: "The full text states the share." })`,
+          },
+        },
+      })
+      expect(judged.output.error ? judged.output.output : undefined).toBeUndefined()
       const composed = yield* executeTool(registry, {
         sessionID,
         ...toolIdentity,
         agent: Agent.ID.make("writer"),
-        call: { type: "tool-call", id: "call_research_answer", name: "execute", input: { code: ANSWER(out.claim.claim) } },
+        call: {
+          type: "tool-call",
+          id: "call_research_answer",
+          name: "execute",
+          input: { code: ANSWER(out.claim.claim) },
+        },
       })
       expect(composed.status).toBe("completed")
       expect(composed.output.error ? composed.output.output : undefined).toBeUndefined()

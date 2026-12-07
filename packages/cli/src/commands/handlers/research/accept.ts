@@ -2,7 +2,7 @@ import { Effect, Option } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { accept, findings, researcher, terminal } from "./researcher"
-import { openWriter, print } from "./shared"
+import { openWriter, print, scopedReported, short } from "./shared"
 
 export default Runtime.handler(
   Commands.commands.research.commands.accept,
@@ -40,7 +40,7 @@ export default Runtime.handler(
     })
     if (accepted === undefined) return yield* print(["nothing was recorded"])
     yield* print([
-      `accepted ${accepted.finding.check} finding ${accepted.finding.key}: decision ${accepted.decision.objectId}`,
+      `accepted ${accepted.finding.check} finding ${accepted.finding.key}: decision ${short(accepted.decision.objectId)}`,
     ])
-  }, Effect.scoped),
+  }, scopedReported),
 )

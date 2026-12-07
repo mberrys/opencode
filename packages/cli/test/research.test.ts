@@ -9,6 +9,7 @@ import { OPENCODE_VERSION } from "../src/version"
 import { runsSince } from "../src/commands/handlers/research/shared"
 import { Add, Find, Receipt } from "@opencode/research-library"
 import { Evidence } from "../../research/src/evidence"
+import { sources } from "../../research/src/skills"
 import { isolatedEnv } from "./fixture/environment"
 
 const made: string[] = []
@@ -73,6 +74,8 @@ describe("opencode research", () => {
     const refused = await cli(root, ["research", "verify", "--directory", missing])
     expect(refused.exitCode).toBe(1)
     expect(refused.stderr + refused.stdout).toContain("no research record")
+    // One line for the user, not a stack trace.
+    expect(refused.stderr).not.toMatch(/^\s+at /m)
     expect(fs.existsSync(path.join(missing, ".research"))).toBe(false)
     // Three CLI boots, each about 8s of start-up on Windows, so this needs more than the package's 30s.
   }, 90_000)
@@ -145,6 +148,22 @@ describe("opencode research", () => {
       evidence: [{ fragment: quoted.fragment, role: "supports" }],
       subquestion: "density",
     })
+    // The critic judges the sub-question's evidence enough: its receipt pins the critic's skills.
+    const critic = actor("session-critic", started.run)
+    Evidence.thin(
+      store,
+      {
+        ...critic,
+        skills: sources("critic"),
+        context: { ...critic.context, initiator: { voice: "agent", id: "critic" } },
+      },
+      {
+        subquestion: "density",
+        claims: [claimed.claim],
+        verdict: "enough",
+        reason: "The full text states both figures.",
+      },
+    )
     const answered = Evidence.answer(store, actor("session-writer", started.run), {
       sentences: [{ text: "Density fell from 35% to 11%.", claim: claimed.claim }, { text: "Unions will recover." }],
     })
@@ -153,11 +172,15 @@ describe("opencode research", () => {
     const out = path.join(root, "bundle")
     const exported = await cli(root, ["research", "export", out, "--directory", project])
     expect(exported.exitCode).toBe(0)
-    expect(exported.stdout).toContain(`answer ${answered.answer} (run ${started.run})`)
+    // Ids print short, as commit ids do: the first 8 digits of their random part.
+    const shortOf = (id: string) => id.slice(id.lastIndexOf("-") + 1, id.lastIndexOf("-") + 9)
+    expect(exported.stdout).toContain(`answer ${shortOf(answered.answer)} (run ${shortOf(started.run)})`)
     expect(exported.stdout).toContain("sentences 1 quoted, 1 unsupported")
     const html = fs.readFileSync(path.join(out, "answers", `${answered.answer}.html`), "utf8")
-    expect(html).toContain('<a class="claim-link" href="#claim-1">C1</a> <span class="tier tier-quoted">quoted</span>')
-    expect(html).toContain('Unions will recover. <span class="tier tier-unsupported">unsupported</span>')
+    expect(html).toMatch(
+      /<a class="chip chip-quoted" href="#note-1"[^>]*><span class="chip-slot">1<\/span><span class="chip-label">quoted<\/span><\/a>/,
+    )
+    expect(html).toContain('Unions will recover.</span> <span class="chip chip-unsupported"')
     expect(fs.readFileSync(path.join(out, "answers", `${answered.answer}.md`), "utf8")).toBe(answered.markdown)
     // The rendered answers sit beside the bundle without upsetting its check.
     const checked = Bun.spawnSync(["node", path.join(out, "verify.mjs")])
@@ -202,10 +225,10 @@ describe("research run's check", () => {
   test("a run started since the command began has balanced its sub-questions only when it ended in an answer", () => {
     const store = Store.open(directory(), { projectId: "project-1" })
     try {
-      const actor = (run: string, key: string) => ({
+      const actor = (run: string, key: string, session = run) => ({
         program: "research@2.3.0",
         key,
-        context: { run, session: "s", message: "m", call: key, initiator: { voice: "agent" as const, id: "research" } },
+        context: { run, session, message: "m", call: key, initiator: { voice: "agent" as const, id: "research" } },
       })
       const tool = (name: string) => ({
         tool: name,
@@ -220,9 +243,20 @@ describe("research run's check", () => {
       Receipt.commit(store, actor("run-done", "k1"), "2026-12-05T01:00:00.000Z", tool("research.protocol"), [])
       Receipt.commit(store, actor("run-done", "k2"), "2026-12-05T01:30:00.000Z", tool("research.answer"), [])
       Receipt.commit(store, actor("run-open", "k3"), "2026-12-05T02:00:00.000Z", tool("research.protocol"), [])
+      // A lead that rewrites its protocol starts a new run; the replaced one is not reported as unanswered.
+      Receipt.commit(store, actor("run-first", "k4", "lead"), "2026-12-05T03:00:00.000Z", tool("research.protocol"), [])
+      Receipt.commit(
+        store,
+        actor("run-second", "k5", "lead"),
+        "2026-12-05T03:10:00.000Z",
+        tool("research.protocol"),
+        [],
+      )
+      Receipt.commit(store, actor("run-second", "k6", "lead"), "2026-12-05T03:20:00.000Z", tool("research.answer"), [])
       expect(runsSince(store.graph(), since)).toEqual([
         { run: "run-done", answered: true },
         { run: "run-open", answered: false },
+        { run: "run-second", answered: true },
       ])
     } finally {
       store.close()

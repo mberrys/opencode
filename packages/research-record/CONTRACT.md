@@ -11,7 +11,7 @@ A revision of `research-record@1` only adds a variant to a closed union (a judgm
 | Revision | Date       | Adds                                                                               |
 | -------- | ---------- | ---------------------------------------------------------------------------------- |
 | 1        | 2026-11    | The contract as first frozen                                                       |
-| 2        | 2026-12-06 | The `integrity` judgment and the `integrity-acceptance` decision (board issue #63) |
+| 2        | 2026-12-06 | The `integrity` and `disputed-part` judgments and the `integrity-acceptance` decision (board issue #63) |
 
 ## Identity
 
@@ -99,7 +99,8 @@ Parsing refuses unknown fields, unsupported schemas, a voice the kind does not a
 | `gap`         | `protocol: Ref<protocol>`, `subquestion`, `missing`, `searched: non-empty Ref<receipt>[]`, `close`. A gap without its searches is refused (principle 6). The `evidence.gap` call's receipt names the gap in `written`                                                               |
 | `metadata`    | `source: Ref<source>`, `field`, `value: Json` (an agent's proposed citation field)                                                                                                                                                                                                  |
 | `lens-choice` | `subject: non-empty ExactRef[]`, `chosen: LensPin \| "none"`                                                                                                                                                                                                                        |
-| `integrity`   | `mode` (an open name, such as `strawman`), `verdict: "pass" \| "fail"`, `rests: non-empty ExactRef[]` (sorted, any kind). A model-judged integrity verdict (revision 2). The deterministic checks are the program's measurements and are recorded as artifacts, never as a judgment |
+| `integrity`   | `mode` (an open name: `thin-evidence`, the critic's call on whether a sub-question's evidence is enough, resting on its claims and their counting evidence; later `strawman`), `verdict: "pass" \| "fail"`, `rests: non-empty ExactRef[]` (sorted, any kind). A model-judged integrity verdict (revision 2). The deterministic checks are the program's measurements and are recorded as artifacts, never as a judgment |
+| `disputed-part` | `evidence: Ref<evidence>`, `part` (words of the evidence's claim, copied exactly, hedges included). Which part of the claim a detractor disputes (revision 2). The graph refuses it unless the evidence challenges or qualifies its claim and the claim's text contains `part` |
 
 ### Decision variants
 

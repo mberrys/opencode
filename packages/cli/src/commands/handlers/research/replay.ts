@@ -4,7 +4,7 @@ import { Replay } from "@opencode/research-store"
 import { Effect, Option } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
-import { open, print } from "./shared"
+import { open, print, scopedReported } from "./shared"
 
 export default Runtime.handler(
   Commands.commands.research.commands.replay,
@@ -12,14 +12,17 @@ export default Runtime.handler(
     const reader = yield* open(input.directory)
     const run = Option.getOrUndefined(input.run)
     // A Code Mode script runs again in its interpreter, every tool call answered from its log: no live call is made.
-    const report = yield* Effect.promise(() =>
-      Replay.runAsync(reader, {
-        script: Replay.engines(Compute.replay, Script.replay),
-        // An integrity verdict runs its check again over the record at the fence it recorded.
-        rerun: Integrity.rerun(reader),
-        ...(run === undefined ? {} : { run }),
-      }),
-    )
+    // A replay that throws is reported as one line with exit code 1 (scopedReported), not as a crash.
+    const report = yield* Effect.tryPromise({
+      try: () =>
+        Replay.runAsync(reader, {
+          script: Replay.engines(Compute.replay, Script.replay),
+          // An integrity verdict runs its check again over the record at the fence it recorded.
+          rerun: Integrity.rerun(reader),
+          ...(run === undefined ? {} : { run }),
+        }),
+      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+    })
     yield* print([
       ...report.entries.map(
         (entry) => `${String(entry.seq).padStart(5)}  ${entry.status.padEnd(12)} ${entry.step}: ${entry.detail}`,
@@ -29,5 +32,5 @@ export default Runtime.handler(
         : `${report.entries.length} steps, ${report.mismatches} mismatches, ${report.unverifiable} unverifiable`,
     ])
     if (!report.ok) process.exitCode = 2
-  }, Effect.scoped),
+  }, scopedReported),
 )

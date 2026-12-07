@@ -17,6 +17,8 @@ export const GAP_MS = 1_000
 export const MAX_GAP_MS = 60_000
 /** How long a site's robots.txt is trusted before it is read again. */
 export const TTL_MS = 60 * 60 * 1_000
+/** How long a robots.txt that could not be read keeps the site closed before it is asked again. */
+export const UNREACHABLE_TTL_MS = 60 * 1_000
 
 export interface Rules {
   readonly allow: readonly string[]
@@ -35,7 +37,10 @@ export interface Polite {
 }
 
 export interface Options {
-  /** Reads a site's robots.txt, or answers undefined when there is none or it cannot be had (then all is allowed). */
+  /**
+   * Reads a site's robots.txt, or answers undefined when there is none (then all is allowed). Throws when the site
+   * could not be asked or failed to answer (a 5xx or a network error): RFC 9309 then reads it as disallowing all.
+   */
   readonly robots: (origin: string) => Promise<string | undefined>
   readonly gapMs?: number
   readonly now?: () => number
@@ -45,22 +50,31 @@ export interface Options {
 export function make(options: Options): Polite {
   const now = options.now ?? Date.now
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
-  const rules = new Map<string, { readonly rules: Promise<Rules>; readonly at: number }>()
+  const rules = new Map<string, { readonly rules: Promise<Rules | "unreachable">; readonly at: number }>()
   // The next moment each host may be asked, claimed before waiting so concurrent requests queue behind each other.
   const next = new Map<string, number>()
   const rulesOf = (origin: string) => {
     const cached = rules.get(origin)
     if (cached !== undefined && now() - cached.at < TTL_MS) return cached.rules
-    const read = options
-      .robots(origin)
-      .catch(() => undefined)
-      .then((text) => (text === undefined ? { allow: [], disallow: [] } : parse(text, AGENT)))
+    const read: Promise<Rules | "unreachable"> = options.robots(origin).then(
+      (text) => (text === undefined ? { allow: [], disallow: [] } : parse(text, AGENT)),
+      () => {
+        // Asked again sooner than a robots.txt that was read: the outage may be brief.
+        rules.set(origin, { rules: read, at: now() - TTL_MS + UNREACHABLE_TTL_MS })
+        return "unreachable" as const
+      },
+    )
     rules.set(origin, { rules: read, at: now() })
     return read
   }
   return {
     admit: async (url) => {
       const found = await rulesOf(url.origin)
+      if (found === "unreachable")
+        return {
+          ok: false,
+          reason: `${url.origin}/robots.txt could not be read, so ${url.href} is not fetched until it can be`,
+        }
       if (!allows(found, url.pathname + url.search))
         return { ok: false, reason: `${url.origin}/robots.txt asks that ${url.href} not be fetched` }
       const gap = found.delayMs ?? options.gapMs ?? GAP_MS
@@ -166,7 +180,14 @@ export function web(fetchImpl?: typeof fetch): Polite {
         maxRedirects: 2,
         timeoutMs: 10_000,
         ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }),
-      }).catch(() => undefined)
+      }).catch((error: unknown) => {
+        // RFC 9309: a server error or a request that failed outright means the rules are unreachable, and all is
+        // disallowed. A 4xx, or a robots.txt this fetch will not follow (another host, too many redirects, too
+        // large), means there are none to read: all is allowed.
+        if (!(error instanceof Fetch.FetchError)) throw error
+        if (error.code === "status" && (error.status === undefined || error.status >= 500)) throw error
+        return undefined
+      })
       if (fetched === undefined || !fetched.mediaType.startsWith("text/")) return undefined
       return new TextDecoder().decode(fetched.bytes)
     },
