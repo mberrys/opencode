@@ -163,6 +163,17 @@ async function standard() {
         verdict: "enough",
         reason: "The full text states it directly.",
       }),
+    /** A reader's gap on a sub-question, resting on the run's latest receipt as its search. */
+    gap: (index: number, session: string) => {
+      const graph = store.graph()
+      const search = graph.heads(graph.lastSeq).findLast((entry) => entry.revision.kind === "receipt")!.revision
+      return Evidence.gap(store, call(session, started.run, "reader"), {
+        subquestion: SUBQUESTIONS[index]!.id,
+        missing: "The full text of the primary study.",
+        searched: [search.objectId],
+        close: "Add the primary study by file.",
+      })
+    },
     budget: () => Evidence.budget(store.graph(), started.run),
   }
 }
@@ -200,6 +211,29 @@ describe("the critic's share of the budget", () => {
       readersOver: false,
     })
     expect(await run.allowed("subagent", { agent: "reader" }, "session-lead", "research")).toBe(true)
+  })
+
+  test("a gap frees a sub-question's share only when it came before any claim on it", async () => {
+    // #141 live runs: readers recorded gaps for paywalled full texts after their claims, which settled every answered
+    // sub-question by about call 130, so the critic's share was never kept.
+    const run = await standard()
+    run.join("session-reader")
+    run.spend("session-reader")
+    run.claim(0, "session-reader")
+    run.gap(0, "session-reader")
+    // A gap beside a claim: the sub-question still awaits the critic.
+    expect(run.budget()).toMatchObject({
+      critic: { owed: ["unions", "trade", "technology", "minimum"] },
+      modelCalls: { readersStop: 150 },
+    })
+    // A gap on a sub-question nothing answers stands in for the critic's pass, and a later claim does not undo it.
+    run.gap(1, "session-reader")
+    expect(run.budget()).toMatchObject({ critic: { owed: ["unions", "technology", "minimum"] } })
+    run.claim(1, "session-reader")
+    expect(run.budget()).toMatchObject({
+      critic: { owed: ["unions", "technology", "minimum"] },
+      modelCalls: { readersStop: 171 },
+    })
   })
 
   test("a critic that has spent three quarters of its share may record and judge but no longer search; its share stops it", async () => {

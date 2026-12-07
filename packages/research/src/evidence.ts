@@ -857,11 +857,23 @@ function criticReserve(
   const subquestions = protocol?.body.subquestions ?? []
   if (share === undefined || share <= 0 || subquestions.length === 0) return undefined
   const part = (Math.min(share, 0.9) * (1 - reserve)) / subquestions.length
+  // A gap stands in for the critic's pass only when it was recorded before any claim answered its sub-question.
+  // Readers record gaps for what they could not reach (a paywalled full text) after their claims; in both #141 live runs
+  // such gaps settled every answered sub-question by about call 130, and the critic's share was never kept. Reading the
+  // order, not the current claims, keeps a settled sub-question settled.
+  const answeredAt = new Map<string, number>()
+  for (const entry of graph.inRun(run)) {
+    const revision = entry.revision
+    if (revision.kind !== "claim" || revision.body.addresses === "none" || byCritic(graph, revision)) continue
+    const id = revision.body.addresses.subquestion
+    answeredAt.set(id, Math.min(answeredAt.get(id) ?? entry.seq, entry.seq))
+  }
   const settled = new Set(
     graph.inRun(run).flatMap((entry) => {
       const revision = entry.revision
       if (revision.kind !== "judgment") return []
-      if (revision.body.type === "gap") return [revision.body.subquestion]
+      if (revision.body.type === "gap")
+        return entry.seq < (answeredAt.get(revision.body.subquestion) ?? Infinity) ? [revision.body.subquestion] : []
       if (revision.body.type !== "integrity" || revision.body.mode !== Integrity.THIN || !byCritic(graph, revision))
         return []
       return revision.body.rests.flatMap((ref) => {
