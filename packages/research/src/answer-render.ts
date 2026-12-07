@@ -858,16 +858,18 @@ cite { font-style: normal; }
 
 /* The chip: one marker for the whole page */
 .chip {
-  display: inline-flex; align-items: stretch; vertical-align: .1em;
+  display: inline-flex; align-items: center; vertical-align: .1em; padding-left: .16em;
   font: 600 .68rem/1 var(--sans); letter-spacing: .01em;
   border: 1px solid color-mix(in srgb, var(--tone) 45%, transparent); border-radius: 999px; overflow: hidden;
   color: var(--tone); background: color-mix(in srgb, var(--tone) 9%, Canvas);
   white-space: nowrap; text-decoration: none;
 }
 a.chip:hover { text-decoration: none; background: color-mix(in srgb, var(--tone) 18%, Canvas); }
-.chip-slot { display: inline-flex; align-items: center; justify-content: center; min-width: 1.55em; padding: .22em .38em;
-  background: var(--tone); color: Canvas; font-variant-numeric: tabular-nums; }
-.chip-label { padding: .22em .55em .22em .45em; }
+/* The slot is a circle inset in the pill's round end, so its number sits at the circle's center both ways. */
+.chip-slot { display: inline-grid; place-items: center; flex: none; box-sizing: border-box; min-width: 1.36em; height: 1.36em;
+  padding: 0 .3em; border-radius: 999px; background: var(--tone); color: Canvas;
+  font-variant-numeric: tabular-nums lining-nums; line-height: 1; text-box: trim-both cap alphabetic; }
+.chip-label { padding: .28em .55em .28em .36em; }
 .chip-quoted { --tone: var(--quoted); }
 .chip-computed { --tone: var(--computed); }
 .chip-adopted { --tone: var(--adopted); }
