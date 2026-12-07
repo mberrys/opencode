@@ -781,7 +781,11 @@ describe("the answer renderer", () => {
     const html = AnswerRender.html(view)
     expect(html.startsWith("<!DOCTYPE html>")).toBe(true)
     expect(html.match(/<div class="note" id="note-1"/g)).toHaveLength(1)
-    expect(html.match(/<a class="chip chip-quoted" href="#note-1"[^>]*><span class="chip-slot">1<\/span><span class="chip-label">quoted<\/span><\/a>/g)).toHaveLength(2)
+    expect(
+      html.match(
+        /<a class="chip chip-quoted" href="#note-1"[^>]*><span class="chip-slot">1<\/span><span class="chip-label">quoted<\/span><\/a>/g,
+      ),
+    ).toHaveLength(2)
     expect(html).toContain(
       '<span class="sentence sentence-unsupported" id="s-3">Unions will recover.</span> <span class="chip chip-unsupported"',
     )
