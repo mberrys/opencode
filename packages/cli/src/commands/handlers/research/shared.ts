@@ -63,12 +63,18 @@ export function runsSince(graph: Graph.Graph, since: Date) {
   const answered = new Set(
     tool("research.answer").map((revision) => (revision.context === "none" ? "" : revision.context.run)),
   )
-  // One entry per run: a lead that rewrites its protocol leaves several protocol receipts in the same run.
-  const runs = new Set(
-    tool("research.protocol")
-      .filter((revision) => revision.kind === "receipt" && Date.parse(revision.body.at.started) >= since.getTime())
-      .map((revision) => (revision.context === "none" ? "none" : revision.context.run)),
-  )
+  // Each protocol starts a new run (Evidence.protocol), so a lead that rewrites its protocol leaves the earlier run
+  // without an answer. That run was replaced, not abandoned: count only the latest run each lead session started.
+  const latest = new Map<string, { run: string; at: number }>()
+  for (const revision of tool("research.protocol")) {
+    if (revision.kind !== "receipt" || revision.context === "none") continue
+    const at = Date.parse(revision.body.at.started)
+    if (at < since.getTime()) continue
+    const current = latest.get(revision.context.session)
+    if (current === undefined || at >= current.at)
+      latest.set(revision.context.session, { run: revision.context.run, at })
+  }
+  const runs = new Set([...latest.values()].map((item) => item.run))
   return [...runs].map((run) => ({ run, answered: answered.has(run) }))
 }
 

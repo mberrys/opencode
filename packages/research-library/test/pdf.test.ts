@@ -347,3 +347,12 @@ describe("reading order and words across lines", () => {
     expect(texts.join("\n")).toContain("Research Question 2")
   })
 })
+
+describe("OCR's misread quote marks", () => {
+  test("cent signs read for an opening quote become one, and a price keeps its cent sign", () => {
+    expect(Pdf.requote("¢¢ the organic")).toBe("“ the organic")
+    expect(Pdf.requote("1¢¢ Darwin's")).toBe("1“ Darwin's")
+    expect(Pdf.requote("said ¢The")).toBe("said “The")
+    expect(Pdf.requote("wheat sold at 10¢ per bushel")).toBe("wheat sold at 10¢ per bushel")
+  })
+})

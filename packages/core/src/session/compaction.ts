@@ -358,7 +358,7 @@ export const layer = Layer.effect(
       if (!settings.background || !settings.auto) return
       const context = yield* load
       if (context.model.compaction?.type === "native") return
-      // An unknown window has an infinite ceiling, which this never reaches. Past the ceiling it still starts: at the
+      // An unknown window has an infinite ceiling (unless the agent sets `at`), which this never reaches. Past the ceiling it still starts: at the
       // end of a turn, the next prompt then swaps it in instead of waiting for a summary.
       const ceiling = calculateCeiling(context.model.limit, bufferOf(settings, context))
       const estimate = given ?? estimatePrompt(context)
@@ -1163,9 +1163,9 @@ const bufferOf = (settings: Settings, context: SessionContext.Loaded): Threshold
 }
 
 const calculateCeiling = (limit: SessionContext.Loaded["model"]["limit"], threshold: Threshold) => {
-  // With no window at all, only a provider rejection can limit the request.
+  // With no window at all, only the agent's own ceiling or a provider rejection can limit the request.
   const window = inputWindow(limit)
-  if (window <= 0) return Number.POSITIVE_INFINITY
+  if (window <= 0) return threshold.at !== undefined && threshold.at > 0 ? threshold.at : Number.POSITIVE_INFINITY
   const ceiling = windowCeiling(window, threshold.buffer)
   return threshold.at === undefined || threshold.at <= 0 ? ceiling : Math.min(ceiling, threshold.at)
 }

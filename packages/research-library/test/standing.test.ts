@@ -194,6 +194,8 @@ const agent = (overrides: Partial<Add.Options> = {}): Add.Options => ({
   datacite: `${origin}/datacite/`,
   polite: Polite.none,
   render: false,
+  // Whether Tesseract is installed must not change what a test sees; OCR has its own tests.
+  ocr: false,
   allow: (url) => url.origin === origin,
   ...overrides,
 })
