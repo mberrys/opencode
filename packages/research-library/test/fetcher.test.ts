@@ -364,6 +364,27 @@ describe("robots.txt and the gap between requests", () => {
     expect(reads).toBe(2)
   })
 
+  test("a robots.txt that could not be read closes the site until it is asked again", async () => {
+    let clock = 0
+    let fail = true
+    const polite = Polite.make({
+      robots: async () => {
+        if (fail) throw new Error("503")
+        return undefined
+      },
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms
+      },
+    })
+    const url = new URL("https://example.org/a")
+    expect((await polite.admit(url)).ok).toBe(false)
+    fail = false
+    expect((await polite.admit(url)).ok).toBe(false)
+    clock += Polite.UNREACHABLE_TTL_MS
+    expect((await polite.admit(url)).ok).toBe(true)
+  })
+
   test("rules follow RFC 9309: the named group wins, the longest match wins, allow wins a tie", () => {
     const rules = Polite.parse(
       [

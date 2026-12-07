@@ -25,6 +25,8 @@ export interface Extracted {
   readonly ocr?: { readonly engine: string; readonly pages: readonly number[] }
   /** Pages with no text layer that were not read: there was no OCR engine, or it failed on them. */
   readonly unread?: readonly number[]
+  /** Set when OCR was asked for and pages needed it, but no engine could be started. */
+  readonly noEngine?: true
 }
 
 export interface Options {
@@ -124,7 +126,11 @@ export async function blocks(bytes: Uint8Array, options: Options = {}): Promise<
   const { read, scanned } =
     engine === undefined
       ? { read: [], scanned: [...textless.keys()] }
-      : await ocr(bytes, textless, engine)
+      : // OCR never costs the text layer: if the second opening fails as a whole, every textless page is unread.
+        await ocr(bytes, textless, engine).catch(() => ({
+          read: [] as number[],
+          scanned: [...textless].filter(([, slot]) => slot.lines.length === 0).map(([number]) => number),
+        }))
   const unread = scanned.filter((number) => !read.includes(number))
   const kept = dropRunning(pages)
   return {
@@ -135,6 +141,7 @@ export async function blocks(bytes: Uint8Array, options: Options = {}): Promise<
       ? {}
       : { ocr: { engine: engineName(engine), pages: read.toSorted((a, b) => a - b) } }),
     ...(unread.length === 0 ? {} : { unread }),
+    ...(unread.length > 0 && engine === undefined && options.ocr !== undefined ? { noEngine: true as const } : {}),
   }
 }
 
@@ -147,11 +154,7 @@ export async function blocks(bytes: Uint8Array, options: Options = {}): Promise<
  * files so that a bundled binary carries them. The text pass goes without them: it never needs an image's pixels, and
  * pdf.js remembers a decoder that failed to start until its first document is gone.
  */
-async function ocr(
-  bytes: Uint8Array,
-  textless: ReadonlyMap<number, Page>,
-  engine: Ocr.Engine,
-) {
+async function ocr(bytes: Uint8Array, textless: ReadonlyMap<number, Page>, engine: Ocr.Engine) {
   const read: number[] = []
   const scanned: number[] = []
   if (textless.size === 0) return { read, scanned }
@@ -169,9 +172,20 @@ async function ocr(
   try {
     const document = await task.promise
     for (const [number, slot] of textless) {
-      const page = await document.getPage(number)
-      const images = await scans(page, OPS)
-      page.cleanup()
+      // A page whose images pdf.js cannot open is left unread; the pages after it are still read.
+      const images = await document
+        .getPage(number)
+        .then(
+          async (page) => {
+            try {
+              return await scans(page, OPS)
+            } finally {
+              page.cleanup()
+            }
+          },
+          () => "unreadable" as const,
+        )
+        .catch(() => "unreadable" as const)
       if (images === "unreadable") {
         if (slot.lines.length === 0) scanned.push(number)
         continue
@@ -344,8 +358,7 @@ async function recognise(engine: Ocr.Engine, images: readonly Scan[], page: numb
       const base = Math.min(at(left, line.baseline)[1], at(right, line.baseline)[1])
       const size = round(line.size * scale)
       lines.push({
-        // Tesseract reads a printed opening double quote as cent signs (`¢¢ the organic`, `1¢¢ Darwin's`).
-        text: line.text.replace(/¢[¢‘’']?(?=\s?["“‘]?\p{L})/gu, "“"),
+        text: requote(line.text),
         page,
         size,
         box: [round(Math.min(...xs)), round(base), round(Math.max(...xs)), round(base + size)],
@@ -354,6 +367,14 @@ async function recognise(engine: Ocr.Engine, images: readonly Scan[], page: numb
     }
   }
   return lines
+}
+
+/**
+ * Tesseract reads a printed opening double quote as cent signs (`¢¢ the organic`, `1¢¢ Darwin's`, `¢ the`). A lone
+ * cent sign after a figure is a price (`10¢ per bushel`) and is kept.
+ */
+export function requote(text: string) {
+  return text.replace(/(?:¢[¢‘’']|(?<!\d)¢)(?=\s?["“‘]?\p{L})/gu, "“")
 }
 
 /**

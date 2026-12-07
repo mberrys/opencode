@@ -146,7 +146,11 @@ export function wasm(): Promise<Engine> {
     }
     // Tesseract's progress and warnings go to stdout and stderr; the extractor keeps them off the terminal.
     const quiet = () => undefined
-    const module = await Core({ wasmBinary: new Uint8Array(await readFile(tesseractWasm)), print: quiet, printErr: quiet })
+    const module = await Core({
+      wasmBinary: new Uint8Array(await readFile(tesseractWasm)),
+      print: quiet,
+      printErr: quiet,
+    })
     module.FS.writeFile("/eng.traineddata", gunzipSync(await readFile(english)))
     const api = new module.TessBaseAPI()
     // 1: the LSTM recogniser only, the one the model carries.
@@ -156,8 +160,13 @@ export function wasm(): Promise<Engine> {
       version: `${api.Version()}+core-${CORE}-simd+model-${MODEL}`,
       language: "eng",
       async read(image) {
+        // Recognising holds the thread for the whole page; let waiting timers, requests and hooks run between pages.
+        // Nothing below awaits, so two pages never share the engine's one input file.
+        await new Promise((resolve) => setTimeout(resolve, 0))
         module.FS.writeFile("/input", pgm(image))
-        if (image.dpi !== undefined) api.SetVariable("user_defined_dpi", String(Math.round(image.dpi)))
+        // Always set: the engine is shared by the whole process and Clear() keeps variables, so a page with no known
+        // resolution would otherwise be read at the last page's. 0 lets Tesseract estimate it.
+        api.SetVariable("user_defined_dpi", image.dpi === undefined ? "0" : String(Math.round(image.dpi)))
         try {
           if (api.SetImageFile(1, 0) === 1) throw new Error("Tesseract could not read the image")
           api.Recognize(null)

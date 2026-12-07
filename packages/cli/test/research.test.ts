@@ -221,10 +221,10 @@ describe("research run's check", () => {
   test("a run started since the command began has balanced its sub-questions only when it ended in an answer", () => {
     const store = Store.open(directory(), { projectId: "project-1" })
     try {
-      const actor = (run: string, key: string) => ({
+      const actor = (run: string, key: string, session = run) => ({
         program: "research@2.3.0",
         key,
-        context: { run, session: "s", message: "m", call: key, initiator: { voice: "agent" as const, id: "research" } },
+        context: { run, session, message: "m", call: key, initiator: { voice: "agent" as const, id: "research" } },
       })
       const tool = (name: string) => ({
         tool: name,
@@ -239,9 +239,20 @@ describe("research run's check", () => {
       Receipt.commit(store, actor("run-done", "k1"), "2026-12-05T01:00:00.000Z", tool("research.protocol"), [])
       Receipt.commit(store, actor("run-done", "k2"), "2026-12-05T01:30:00.000Z", tool("research.answer"), [])
       Receipt.commit(store, actor("run-open", "k3"), "2026-12-05T02:00:00.000Z", tool("research.protocol"), [])
+      // A lead that rewrites its protocol starts a new run; the replaced one is not reported as unanswered.
+      Receipt.commit(store, actor("run-first", "k4", "lead"), "2026-12-05T03:00:00.000Z", tool("research.protocol"), [])
+      Receipt.commit(
+        store,
+        actor("run-second", "k5", "lead"),
+        "2026-12-05T03:10:00.000Z",
+        tool("research.protocol"),
+        [],
+      )
+      Receipt.commit(store, actor("run-second", "k6", "lead"), "2026-12-05T03:20:00.000Z", tool("research.answer"), [])
       expect(runsSince(store.graph(), since)).toEqual([
         { run: "run-done", answered: true },
         { run: "run-open", answered: false },
+        { run: "run-second", answered: true },
       ])
     } finally {
       store.close()

@@ -885,7 +885,9 @@ async function extractPdf(bytes: Uint8Array, options: Options): Promise<Extracti
         : [
             engine === undefined
               ? `${pages(read.unread)} had no text (a scan, or a blank page), and OCR was turned off`
-              : `OCR could not read ${pages(read.unread)}`,
+              : read.noEngine
+                ? `${pages(read.unread)} had no text (a scan, or a blank page), and no OCR engine could be started`
+                : `OCR could not read ${pages(read.unread)}`,
           ]),
     ],
   }
