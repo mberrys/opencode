@@ -83,7 +83,7 @@ The protocol's effort sets every budget, and the budget is written into the prot
 | Effort     | Sub-questions | Sources each | Full text | Gap rounds | Minutes | Model calls | Input tokens |
 | ---------- | ------------: | -----------: | --------- | ---------: | ------: | ----------: | -----------: |
 | `fast`     |             2 |            3 | no        |          1 |      10 |          60 |           2M |
-| `standard` |             4 |            8 | yes       |          2 |      30 |         200 |          10M |
+| `standard` |             4 |            8 | yes       |          2 |      30 |         260 |          13M |
 | `deep`     |             8 |           12 | yes       |          3 |      60 |         500 |          60M |
 
 Each limit keeps a 10% reserve for the wrap-up (`reserve` in the protocol's budgets). Once a run uses the rest of any
@@ -99,7 +99,7 @@ never interrupted at its limit: it stops researching there, as before, and the w
 
 Each budget also keeps the critic's share (`critic` in the protocol's budgets, 0.35): for every sub-question that has
 had neither a critic's `evidence_thin` judgment nor a gap, 35% of that sub-question's even slice of the model calls
-and input tokens before the wrap-up (16 calls and about 0.8M tokens at standard effort, 20 calls and 2.4M at deep).
+and input tokens before the wrap-up (21 calls and about 1M tokens at standard effort, 20 calls and 2.4M at deep).
 Readers stop at the wrap-up point less those shares: past it no reader may be sent, the lead and readers may not search
 or read, and the program stops a reader still running an eighth of a share later, after room to write claims for what
 it quoted. Critics may still be sent and search until the wrap-up. A sub-question leaves the count at its first judgment,
@@ -110,7 +110,8 @@ sub-question owed, so no critic eats into another's (the lead's own calls still 
 returns. A protocol written before the share existed keeps none. C8 (2026-12-07) is why: at standard effort 15 of 16
 runs reached the wrap-up with readers still running, and only 11 of 54 sub-questions got the critic's judgment. The
 35% is an estimate (the deep gate run spent 48% of its calls on critics), to be measured on the next live runs. The deep run's input-token limit is 60M (Michael, 2026-12-06; it was 25M, which left a deep run with 4 of
-its 8 sub-questions because cache reads count in full).
+its 8 sub-questions because cache reads count in full). The standard run's limits are 260 model calls and 13M input tokens (Michael, 2026-12-07; they were 200 and 10M,
+which could not fit four readers and their critics before the wrap-up).
 
 `research run` checks the agents' permissions before it starts. If the user's config denies the subagent tool
 (`permission.task`) or `webfetch`, which config rules do for every agent after the research plugin's, it says so and

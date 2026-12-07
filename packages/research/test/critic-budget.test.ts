@@ -148,7 +148,7 @@ async function standard() {
     /** The reader's claim on a sub-question, quoting the paper's paragraph for it. */
     claim: (index: number, session: string) => {
       const reader = () => call(session, started.run, "reader")
-      const quoted = Evidence.quote(store, reader(), { address: `${short}:1/p${index + 2}/s1` })
+      const quoted = Evidence.quote(store, reader(), { address: `${short}:1/p${index + 1}/s1` })
       return Evidence.claim(store, reader(), {
         text: `Claim on ${SUBQUESTIONS[index]!.id}.`,
         evidence: [{ fragment: quoted.fragment, role: "supports" }],
@@ -168,17 +168,17 @@ async function standard() {
 }
 
 describe("the critic's share of the budget", () => {
-  test("a standard run keeps 16 calls per sub-question not judged yet; a judgment or a gap frees its share", async () => {
+  test("a standard run keeps 21 calls per sub-question not judged yet; a judgment or a gap frees its share", async () => {
     const run = await standard()
-    // 200 calls, wrap-up at 180; four sub-questions owed a judgment: readers stop at 180 - 4 x 16.
+    // 260 calls, wrap-up at 234; four sub-questions owed a judgment: readers stop at 234 - 4 x 21.
     expect(run.budget()).toMatchObject({
-      modelCalls: { limit: 200, wrapUp: 180, readersStop: 116 },
-      critic: { owed: ["unions", "trade", "technology", "minimum"], calls: 16 },
+      modelCalls: { limit: 260, wrapUp: 234, readersStop: 150 },
+      critic: { owed: ["unions", "trade", "technology", "minimum"], calls: 21 },
       readersOver: false,
     })
     run.join("session-reader")
     const claim = run.claim(0, "session-reader")
-    for (let n = 0; n < 116; n += 1) run.spend("session-reader")
+    for (let n = 0; n < 150; n += 1) run.spend("session-reader")
     expect(run.budget()).toMatchObject({ readersOver: true, over: false })
     // No reader may be sent, and neither the lead nor a reader may search; the critic may be sent and search.
     expect(await run.allowed("subagent", { agent: "reader" }, "session-lead", "research")).toBe(false)
@@ -195,7 +195,7 @@ describe("the critic's share of the budget", () => {
     // The critic judges one sub-question: its share goes back to the readers.
     run.judge(0, "session-critic", [claim])
     expect(run.budget()).toMatchObject({
-      modelCalls: { readersStop: 132 },
+      modelCalls: { readersStop: 171 },
       critic: { owed: ["trade", "technology", "minimum"] },
       readersOver: false,
     })
@@ -205,14 +205,14 @@ describe("the critic's share of the budget", () => {
   test("a critic that has spent three quarters of its share may record and judge but no longer search; its share stops it", async () => {
     const run = await standard()
     run.join("session-critic")
-    for (let n = 0; n < 11; n += 1) run.spend("session-critic")
+    for (let n = 0; n < 15; n += 1) run.spend("session-critic")
     expect(await run.allowed("library_find", {}, "session-critic", "critic")).toBe(true)
     run.spend("session-critic")
     const refusal = await run.refusal("library_find", {}, "session-critic", "critic")
     expect(refusal).toContain("judge the sub-question's evidence with evidence_thin now")
     expect(await run.allowed("evidence_thin", {}, "session-critic", "critic")).toBe(true)
     expect(await run.request("session-critic", "critic")).toBe(true)
-    for (let n = 12; n < 16; n += 1) run.spend("session-critic")
+    for (let n = 16; n < 21; n += 1) run.spend("session-critic")
     expect(await run.request("session-critic", "critic")).toBe(false)
     expect(run.interrupted).toEqual(["session-critic"])
   })
@@ -221,10 +221,10 @@ describe("the critic's share of the budget", () => {
     const run = await standard()
     run.join("session-reader")
     run.join("session-critic")
-    for (let n = 0; n < 116; n += 1) run.spend("session-reader")
+    for (let n = 0; n < 150; n += 1) run.spend("session-reader")
     // Past the stop point the reader may still write the claims for what it quoted.
     expect(await run.request("session-reader", "reader")).toBe(true)
-    for (let n = 0; n < 2; n += 1) run.spend("session-reader")
+    for (let n = 0; n < 3; n += 1) run.spend("session-reader")
     expect(await run.request("session-critic", "critic")).toBe(true)
     expect(await run.request("session-reader", "reader")).toBe(false)
     expect(run.interrupted).toEqual(["session-reader"])
@@ -262,18 +262,14 @@ describe("the critic's share of the budget", () => {
       judged.push(subquestion.id)
       run.spend("session-lead")
     }
-    // Four readers of 45 calls and their critics cannot fit in 180: the fourth reader is refused, and its sub-question
-    // is left for a gap, while each of the three answered gets its judgment. Without the share, the readers took the
-    // budget and the critics were refused (C8: 11 of 54 judged).
-    expect(answered).toEqual(["unions", "trade", "technology"])
+    // At 260 calls four readers of 45 calls and their critics fit before the wrap-up (at 200, C8's limit, the fourth
+    // reader was refused). Without the share, readers took the budget and critics were refused (C8: 11 of 54 judged).
+    expect(answered).toEqual(SUBQUESTIONS.map((item) => item.id))
     expect(judged).toEqual(answered)
     const budget = run.budget()
     expect(budget.over).toBe(false)
-    expect(budget.modelCalls.used).toBeLessThan(180)
-    // The lead is told which sub-question still holds a share: it records a gap for it, and the wrap-up reserve is left
-    // for the writer.
-    expect(await run.refusal("subagent", { agent: "reader" }, "session-lead", "research")).toContain(
-      '"How much did the minimum wage contribute?"',
-    )
+    expect(budget.modelCalls.used).toBeLessThan(234)
+    // The wrap-up reserve is left for the writer.
+    expect(await run.allowed("subagent", { agent: "writer" }, "session-lead", "research")).toBe(true)
   })
 })

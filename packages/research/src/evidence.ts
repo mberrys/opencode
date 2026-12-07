@@ -416,6 +416,8 @@ export function gap(
  * the run the layer gates were sized for (board #21, #27): 8 sub-questions with 12 sources each, read in full text, in
  * up to 3 loop passes, inside 60 minutes, 500 model calls and 60 million input tokens (Michael, 2026-12-06: every input
  * token counts, cache reads included, and the 25M first set left a deep run 4 of its 8 sub-questions).
+ * The standard setting is 260 model calls and 13M input tokens (Michael, 2026-12-07; 200 and 10M could not fit four
+ * readers and their critics before the wrap-up in C8).
  *
  * `reserve` is the share of each limit kept for the wrap-up: once a run has used the rest of any limit, it stops
  * researching (no searching, no readers, no critics; running readers and critics are stopped) and the lead and writer
@@ -455,8 +457,8 @@ export function budgets(effort: Effort) {
     readFullText: true,
     gapRounds: 2,
     minutes: 30,
-    modelCalls: 200,
-    inputTokens: 10_000_000,
+    modelCalls: 260,
+    inputTokens: 13_000_000,
     reserve: RESERVE,
     critic: CRITIC_SHARE,
   }
@@ -467,7 +469,7 @@ export const RESERVE = 0.1
 
 /**
  * The share of each sub-question's slice of the budget (each limit less the wrap-up reserve, split evenly over the
- * sub-questions) kept for the critic's pass on it: at standard effort 16 model calls and about 0.8M input tokens. An
+ * sub-questions) kept for the critic's pass on it: at standard effort 21 model calls and about 1M input tokens. An
  * estimate (the deep gate run spent 48% of its calls on critics, C8's standard runs 6 to 27% while being cut short),
  * to be measured again on the next live runs.
  */
