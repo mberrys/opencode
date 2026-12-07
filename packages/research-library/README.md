@@ -16,7 +16,7 @@ the source that already holds them.
 | `added`         | Full-text copy and its text.                                                  |
 | `abstract-only` | Only the abstract could be had.                                               |
 | `metadata-only` | No copy could be had; the citation is kept.                                   |
-| `no-text`       | The copy is stored but has no text: a scanned PDF with no OCR engine at hand. |
+| `no-text`       | The copy is stored but has no text: a scanned PDF that OCR could not read.    |
 | `existing`      | These bytes were already in the library.                                      |
 
 A work held only as an abstract or without text is fetched again on a later add, since a fuller copy may now exist.
@@ -122,14 +122,18 @@ most 5), and bodies are capped at 50 MiB.
 - PDFs are read from their text layer with pdf.js. Each run of text keeps the page and box it was printed in, so a quote
   can show where it sits on the page. Running headers, footers and bare page numbers are dropped, and hyphenated line
   breaks are rejoined.
-- A PDF page without a text layer (a scan) is read by OCR (`ocr.ts`), on this machine only: the page's scanned image goes
-  to Tesseract over standard input, and each line it reads keeps its box, mapped from the image's pixels to the page, so
-  a quote of it resolves to an address. Tesseract is found on PATH, in its usual install folder, or at
-  `OPENCODE_TESSERACT`; it reads English unless `OPENCODE_OCR_LANGUAGE` names other installed languages (`eng+deu`).
-  Without it, such a page has no text and the add says so; adding the file again once Tesseract is installed extracts
-  it. `Add.Options.ocr` swaps the engine, or turns OCR off.
+- A PDF page without a text layer (a scan) is read by OCR (`ocr.ts`), on this machine only: the page's scanned image is
+  decoded (JBIG2, CCITT fax and JPEG 2000 too, with pdf.js's WebAssembly decoders, which this package carries), shrunk
+  to about 300 dpi, and read by Tesseract. Each line it reads keeps its box, mapped from the image's pixels to the page,
+  so a quote of it resolves to an address. An installed Tesseract is used when there is one: found on PATH, in its
+  usual install folder, or at `OPENCODE_TESSERACT`, reading English unless `OPENCODE_OCR_LANGUAGE` names other installed
+  languages (`eng+deu`). Otherwise the package's own Tesseract runs in process (tesseract.js-core's WebAssembly build
+  with the English `best_int` model, started only for a PDF that needs it), so OCR needs nothing installed.
+  `Add.Options.ocr` swaps the engine, or turns OCR off; `Pdf.Options.forceOcr` reads a page's scan even when it has a
+  text layer, for measuring OCR on scans that already carry one.
 - OCR text is marked three ways: the representation's `ocr` is true (claims citing it carry the `ocr` tier flag), the
-  extractor's version names the engine (`3+pdfjs-6.4.299+ocr-tesseract-5.4.0.20240606-eng`), and the tree lists the
+  extractor's version names the engine (`3+pdfjs-6.4.299+ocr-tesseract-5.4.0.20240606-eng`, or
+  `...+ocr-tesseract-wasm-5.1.0-288-g2a9c1+core-7.0.0-simd+model-4.0.0-best-int-eng` for the carried one), and the tree lists the
   pages OCR read (`ocr`), so its error rate can be measured apart from text layers'. A PDF with a text layer on every
   page extracts exactly as before.
 - The extractor's version names pdf.js too, since another pdf.js can lay the same bytes out differently.
@@ -140,7 +144,10 @@ Known limits: reading order follows the PDF's content stream, which is wrong for
 sentence splitting leaves abbreviations for later; and quote boxes are whole lines.
 
 PDF extraction is measured against the C3 corpus in studio-berry/research-assistant
-(`planning/checks/c3-pdf-extraction`). The pass limit is 2% damaged sentences; run 3 measured 0.45% on held-out files.
+(`planning/checks/c3-pdf-extraction`). The pass limit is 2% damaged sentences; run 3 measured 0.45% on held-out files. OCR
+was measured on the corpus scans with their text layers ignored (`forceOcr`): 1.95% of held-out sentences damaged
+(1.22% on journal articles, where the scans' own OCR layers score 1.41%; 3.14% on government bulletins, mostly tables),
+at about 2 s a page on one core.
 
 ## Reading (`Find`, `Workspace`)
 
