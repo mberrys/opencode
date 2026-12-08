@@ -5,12 +5,14 @@ import type { SessionContext, SessionGenerate, SessionModelResolve } from "@open
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
+import { Flag } from "@opencode/core/flag"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { Permission } from "@opencode/core/permission"
 import { AgentPlugin } from "@opencode/core/plugin/agent"
 import { ConsultPlugin } from "@opencode/core/plugin/consult"
+import { OrchestratorPlugin } from "@opencode/core/plugin/orchestrator"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
@@ -32,19 +34,22 @@ const it = testEffect(
 )
 
 const sessionID = Session.ID.make("ses_consult")
+const childID = Session.ID.make("ses_consult_child")
 const ref = (providerID: string, id: string) => ({ providerID: Provider.ID.make(providerID), id: Model.ID.make(id) })
-const MISTRAL = ["mistral/mistral-large-4"]
+const MISTRAL = { advisor: { outside: ["mistral/mistral-large-4"] } }
+const settings = (experimental: Parameters<typeof OrchestratorPlugin.advisorSettings>[0]) =>
+  OrchestratorPlugin.advisorSettings(experimental)
 
 type Reply = { text: string; output?: number } | { fail: unknown }
 
 /** Installs the plugin against stub session hooks; `session.generate` runs the registered hooks the way core does. */
-const install = Effect.fnUntraced(function* (consultModel: unknown, replies: Reply[] = []) {
+const install = Effect.fnUntraced(function* (experimental: unknown, replies: Reply[] = [], research = false) {
   const agent = yield* Agent.Service
   const tools = new Map<string, Tool.Info>()
   const context: ((event: SessionContext) => Effect.Effect<void>)[] = []
   const resolve: ((event: SessionModelResolve) => Effect.Effect<void>)[] = []
   const generate: ((event: SessionGenerate) => Effect.Effect<void>)[] = []
-  const sent: { prompt: string; model: unknown; maxTokens: unknown }[] = []
+  const sent: { sessionID: string; prompt: string; model: unknown; maxTokens: unknown }[] = []
   const plugin = host({
     agent: agentHost(agent),
     tool: {
@@ -56,6 +61,9 @@ const install = Effect.fnUntraced(function* (consultModel: unknown, replies: Rep
       hook: () => Effect.die("unused tool.hook"),
     },
     session: {
+      // SAFETY: the plugin reads only parentID, to find a run's root.
+      get: (input) =>
+        Effect.succeed({ id: input.sessionID, parentID: input.sessionID === childID ? sessionID : undefined }) as never,
       hook: ((name: string, callback: never) =>
         Effect.sync(() => {
           if (name === "context") context.push(callback)
@@ -65,16 +73,16 @@ const install = Effect.fnUntraced(function* (consultModel: unknown, replies: Rep
         })) as never,
       generate: ((input: { sessionID: Session.ID; prompt: string }) =>
         Effect.gen(function* () {
-          const resolving = {
-            sessionID: input.sessionID,
-            agent: "general",
-            kind: "generate",
-            model: ref("mistral", "x"),
-          }
+          const resolving = { sessionID: input.sessionID, agent: "general", kind: "generate", model: ref("x", "x") }
           yield* Effect.forEach(resolve, (hook) => hook(resolving as never))
           const request = { sessionID: input.sessionID, options: {} as Record<string, unknown> }
           yield* Effect.forEach(generate, (hook) => hook(request as never))
-          sent.push({ prompt: input.prompt, model: resolving.model, maxTokens: request.options.maxTokens })
+          sent.push({
+            sessionID: input.sessionID,
+            prompt: input.prompt,
+            model: resolving.model,
+            maxTokens: request.options.maxTokens,
+          })
           const reply = replies.shift() ?? { text: "Check the edge case first." }
           if ("fail" in reply) return yield* Effect.fail(reply.fail)
           return {
@@ -90,20 +98,28 @@ const install = Effect.fnUntraced(function* (consultModel: unknown, replies: Rep
     Effect.provideService(
       Config.Service,
       // SAFETY: the plugin reads only the config entries.
-      Config.Service.of({
-        entries: () => Effect.succeed([{ type: "document", info: { experimental: { consult_model: consultModel } } }]),
-      } as never),
+      Config.Service.of({ entries: () => Effect.succeed([{ type: "document", info: { experimental } }]) } as never),
+    ),
+    Effect.provideService(
+      Flag.Service,
+      // SAFETY: the plugin reads only the research flag.
+      Flag.Service.of({ enabled: () => Effect.succeed(research) } as never),
     ),
   )
   return { agent, tools, tool: tools.get(ConsultPlugin.NAME)!, context, sent }
 })
 
-/** Runs the context hook for a step on a model, as the Session does before each request. */
-const step = (hooks: ((event: SessionContext) => Effect.Effect<void>)[], model: ReturnType<typeof ref>) =>
+/** Runs the context hook for a step, as the Session does before each request. */
+const step = (
+  hooks: ((event: SessionContext) => Effect.Effect<void>)[],
+  model: ReturnType<typeof ref>,
+  agent = "general",
+  id: Session.ID = sessionID,
+) =>
   Effect.gen(function* () {
     const event = {
-      sessionID,
-      agent: "general",
+      sessionID: id,
+      agent,
       model,
       system: [],
       messages: [],
@@ -118,10 +134,10 @@ type Result = {
   output: { advisor: string; ok: boolean; code?: string; truncated: boolean; used: number; remaining: number }
   content: string
 }
-const call = (tool: Tool.Info, input: { question?: string } = {}, messageID = "msg_1") =>
+const call = (tool: Tool.Info, input: { question?: string } = {}, messageID = "msg_1", id: Session.ID = sessionID) =>
   // SAFETY: the test calls the tool with the context fields it reads.
   (tool.execute as (input: unknown, context: unknown) => Effect.Effect<Result, unknown>)(input, {
-    sessionID,
+    sessionID: id,
     agent: "general",
     messageID,
     id: "call_1",
@@ -129,28 +145,98 @@ const call = (tool: Tool.Info, input: { question?: string } = {}, messageID = "m
   })
 
 describe("ConsultPlugin", () => {
-  it.effect("picks the configured advisor on the step's own provider, above the model doing the work", () =>
+  it.effect("reads one advisor setting, with the old keys as aliases", () =>
     Effect.sync(() => {
-      expect(ConsultPlugin.advisorFor(ref("mistral", "mistral-medium-3"), MISTRAL)).toEqual(
+      expect(settings(undefined)).toEqual({ model: undefined, outside: undefined, maxPerRun: 8 })
+      expect(settings({ advisor_model: false, consult_model: "mistral/m" })).toEqual({
+        model: false,
+        outside: "mistral/m",
+        maxPerRun: 8,
+      })
+      expect(
+        settings({
+          advisor: { model: "anthropic/claude-fable-5-2", outside: false, max_per_run: 4 },
+          advisor_model: false,
+          consult_model: "mistral/m",
+        }),
+      ).toEqual({ model: "anthropic/claude-fable-5-2", outside: false, maxPerRun: 4 })
+    }),
+  )
+
+  it.effect("picks the outside advisor on the step's own provider, above the model doing the work", () =>
+    Effect.sync(() => {
+      const mistral = settings(MISTRAL)
+      expect(ConsultPlugin.advisorFor(ref("mistral", "mistral-medium-3"), mistral, "general")).toEqual(
         ref("mistral", "mistral-large-4"),
       )
       // One entry per provider: a Bedrock step takes the Bedrock entry.
-      const list = ["mistral/mistral-large-4", "amazon-bedrock/us.anthropic.claude-opus-5-5"]
-      expect(ConsultPlugin.advisorFor(ref("amazon-bedrock", "us.anthropic.claude-haiku-5-5"), list)?.id).toBe(
-        Model.ID.make("us.anthropic.claude-opus-5-5"),
-      )
-      // Claude models wrapped by another provider are ranked: never sideways or down.
-      expect(ConsultPlugin.advisorFor(ref("amazon-bedrock", "us.anthropic.claude-fable-5-2"), list)).toBeUndefined()
-      // Anthropic steps belong to the native advisor tool.
+      const list = settings({
+        advisor: { outside: ["mistral/mistral-large-4", "amazon-bedrock/us.anthropic.claude-opus-5-5"] },
+      })
       expect(
-        ConsultPlugin.advisorFor(ref("anthropic", "claude-haiku-5-5"), ["anthropic/claude-opus-5-5"]),
+        ConsultPlugin.advisorFor(ref("amazon-bedrock", "us.anthropic.claude-haiku-5-5"), list, "general")?.id,
+      ).toBe(Model.ID.make("us.anthropic.claude-opus-5-5"))
+      // Claude models wrapped by another provider are ranked: never sideways or down.
+      expect(
+        ConsultPlugin.advisorFor(ref("amazon-bedrock", "us.anthropic.claude-fable-5-2"), list, "general"),
       ).toBeUndefined()
-      // Off by default, off with false, none for a provider without an entry, never the same model.
-      expect(ConsultPlugin.advisorFor(ref("mistral", "mistral-medium-3"), undefined)).toBeUndefined()
-      expect(ConsultPlugin.advisorFor(ref("mistral", "mistral-medium-3"), false)).toBeUndefined()
-      expect(ConsultPlugin.advisorFor(ref("openai", "gpt-5"), MISTRAL)).toBeUndefined()
-      expect(ConsultPlugin.advisorFor(ref("mistral", "mistral-large-4"), MISTRAL)).toBeUndefined()
+      // Off without an entry, off with false, none for a provider without an entry, never the same model.
+      expect(ConsultPlugin.advisorFor(ref("mistral", "mistral-medium-3"), settings({}), "general")).toBeUndefined()
+      expect(
+        ConsultPlugin.advisorFor(
+          ref("mistral", "mistral-medium-3"),
+          settings({ advisor: { outside: false } }),
+          "general",
+        ),
+      ).toBeUndefined()
+      expect(ConsultPlugin.advisorFor(ref("openai", "gpt-5"), mistral, "general")).toBeUndefined()
+      expect(ConsultPlugin.advisorFor(ref("mistral", "mistral-large-4"), mistral, "general")).toBeUndefined()
     }),
+  )
+
+  it.effect(
+    "serves research agents on Anthropic with the Anthropic advisor, and leaves other Anthropic steps native",
+    () =>
+      Effect.sync(() => {
+        const defaults = settings({})
+        expect(ConsultPlugin.advisorFor(ref("anthropic", "claude-haiku-5-5"), defaults, "reader")).toEqual(
+          ref("anthropic", "claude-opus-5-5"),
+        )
+        expect(
+          ConsultPlugin.advisorFor(
+            ref("anthropic", "claude-sonnet-5-5"),
+            settings({ advisor: { model: "anthropic/claude-fable-5-2" } }),
+            "research",
+          ),
+        ).toEqual(ref("anthropic", "claude-fable-5-2"))
+        // Other agents keep the native tool, and the rank and off switch still hold.
+        expect(ConsultPlugin.advisorFor(ref("anthropic", "claude-haiku-5-5"), defaults, "general")).toBeUndefined()
+        expect(ConsultPlugin.advisorFor(ref("anthropic", "claude-opus-5-5"), defaults, "research")).toBeUndefined()
+        expect(
+          ConsultPlugin.advisorFor(
+            ref("anthropic", "claude-haiku-5-5"),
+            settings({ advisor: { model: false } }),
+            "reader",
+          ),
+        ).toBeUndefined()
+        // With the research flag, the orchestrator leads research and consults through the harness too.
+        expect(
+          ConsultPlugin.advisorFor(
+            ref("anthropic", "claude-sonnet-5-5"),
+            defaults,
+            "orchestrator",
+            OrchestratorPlugin.researchAgents(true),
+          ),
+        ).toEqual(ref("anthropic", "claude-opus-5-5"))
+        expect(
+          ConsultPlugin.advisorFor(
+            ref("anthropic", "claude-sonnet-5-5"),
+            defaults,
+            "orchestrator",
+            OrchestratorPlugin.researchAgents(false),
+          ),
+        ).toBeUndefined()
+      }),
   )
 
   it.effect("offers the tool only to steps it serves, and lets explore use it", () =>
@@ -159,6 +245,7 @@ describe("ConsultPlugin", () => {
       expect(yield* step(context, ref("mistral", "mistral-medium-3"))).toEqual(["read", ConsultPlugin.NAME])
       // Never beside the native advisor.
       expect(yield* step(context, ref("anthropic", "claude-haiku-5-5"))).toEqual(["read"])
+      expect(yield* step(context, ref("anthropic", "claude-haiku-5-5"), "reader")).toEqual(["read", ConsultPlugin.NAME])
       expect(yield* step(context, ref("openai", "gpt-5"))).toEqual(["read"])
       const explore = (yield* agent.get(Agent.ID.make("explore")))!
       expect(Permission.evaluate(ConsultPlugin.NAME, "*", explore.permissions).effect).toBe("allow")
@@ -176,7 +263,7 @@ describe("ConsultPlugin", () => {
         ok: true,
         truncated: false,
         used: 1,
-        remaining: ConsultPlugin.MAX_PER_SESSION - 1,
+        remaining: OrchestratorPlugin.ADVISOR_MAX_PER_RUN - 1,
       })
       expect(sent).toHaveLength(1)
       expect(sent[0]!.model).toEqual(ref("mistral", "mistral-large-4"))
@@ -184,6 +271,16 @@ describe("ConsultPlugin", () => {
       expect(sent[0]!.prompt).toContain("Advisor:")
       expect(sent[0]!.prompt).toContain("The assistant asks: I found X, you said Y. Which wins?")
       expect(sent[0]!.prompt).toContain(`under ${ConsultPlugin.WORDS} words`)
+    }),
+  )
+
+  it.effect("consults Opus for a research agent on Anthropic", () =>
+    Effect.gen(function* () {
+      const { tool, context, sent } = yield* install({}, [], true)
+      yield* step(context, ref("anthropic", "claude-haiku-5-5"), "critic")
+      const result = yield* call(tool)
+      expect(result.output).toMatchObject({ ok: true, advisor: "anthropic/claude-opus-5-5" })
+      expect(sent[0]!.model).toEqual(ref("anthropic", "claude-opus-5-5"))
     }),
   )
 
@@ -197,19 +294,28 @@ describe("ConsultPlugin", () => {
     }),
   )
 
-  it.effect("stops at the per-step and per-session caps without failing the step", () =>
+  it.effect("stops at the per-step and per-run caps, shared with subagents, without failing the step", () =>
     Effect.gen(function* () {
       const { tool, context, sent } = yield* install(MISTRAL)
+      const max = OrchestratorPlugin.ADVISOR_MAX_PER_RUN
       yield* step(context, ref("mistral", "mistral-medium-3"))
+      yield* step(context, ref("mistral", "mistral-small-4"), "explore", childID)
       for (let n = 0; n < ConsultPlugin.MAX_PER_STEP; n++) expect((yield* call(tool)).output.ok).toBe(true)
       const over = yield* call(tool)
       expect(over.output.code).toBe("max_uses_exceeded")
       expect(over.content).toBe(ConsultPlugin.unavailable("max_uses_exceeded"))
-      for (let n = ConsultPlugin.MAX_PER_STEP; n < ConsultPlugin.MAX_PER_SESSION; n++)
-        expect((yield* call(tool, {}, `msg_${n}`)).output.ok).toBe(true)
+      // The subagent's consults count against the same run.
+      for (let n = ConsultPlugin.MAX_PER_STEP; n < max; n++)
+        expect((yield* call(tool, {}, `msg_${n}`, childID)).output.ok).toBe(true)
       const spent = yield* call(tool, {}, "msg_last")
-      expect(spent.output).toMatchObject({ code: "budget_spent", used: ConsultPlugin.MAX_PER_SESSION, remaining: 0 })
-      expect(sent).toHaveLength(ConsultPlugin.MAX_PER_SESSION)
+      expect(spent.output).toMatchObject({ code: "budget_spent", used: max, remaining: 0 })
+      expect(sent).toHaveLength(max)
+      expect(sent.filter((item) => item.sessionID === childID)).toHaveLength(max - ConsultPlugin.MAX_PER_STEP)
+      // The run's cap is configurable.
+      const small = yield* install({ advisor: { ...MISTRAL.advisor, max_per_run: 1 } })
+      yield* step(small.context, ref("mistral", "mistral-medium-3"))
+      expect((yield* call(small.tool)).output.ok).toBe(true)
+      expect((yield* call(small.tool, {}, "msg_2")).output.code).toBe("budget_spent")
     }),
   )
 
@@ -229,12 +335,12 @@ describe("ConsultPlugin", () => {
     }),
   )
 
-  it.effect("adds nothing when no outside advisor is configured", () =>
+  it.effect("adds nothing with both advisors off", () =>
     Effect.gen(function* () {
-      expect((yield* install(undefined)).tools.size).toBe(0)
-      const off = yield* install(false)
+      const off = yield* install({ advisor: { model: false, outside: false } })
       expect(off.tools.size).toBe(0)
       expect(off.context).toHaveLength(0)
+      expect((yield* install({ advisor_model: false })).tools.size).toBe(0)
     }),
   )
 

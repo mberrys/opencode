@@ -546,6 +546,8 @@ describe("LocationServiceMap", () => {
           const builtIn = (name: string) => name !== "execute" && name !== "experimental_image_generate"
           const blockedTools = blockedState.tools.map((tool) => tool.name)
           expect(blockedTools.filter(builtIn).sort()).toEqual([
+            // Fork-only: the harness-run advisor (consult plugin), for research agents and providers other than Anthropic.
+            "advisor",
             "edit",
             "glob",
             "grep",
@@ -579,6 +581,8 @@ describe("LocationServiceMap", () => {
             blockedTools.includes("experimental_image_generate"),
           )
           expect(allowedTools.filter(builtIn).sort()).toEqual([
+            // Fork-only: the harness-run advisor (consult plugin), for research agents and providers other than Anthropic.
+            "advisor",
             "edit",
             "glob",
             "grep",
