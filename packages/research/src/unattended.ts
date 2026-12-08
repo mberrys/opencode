@@ -241,7 +241,18 @@ export const install = Effect.fn("ResearchUnattended.install")(function* (
           const question = yield* askedOf(event.sessionID)
           const unseen = yield* Effect.sync(() => dois.filter((doi) => !seen(store(), doi, question)))
           if (unseen.length === 0) {
-            for (const work of works) if (typeof work.doi === "string") work.doi = normalDoi(work.doi)
+            // A new input, never an edit of the old one: a direct call's input is the session's stored, frozen tool call.
+            const normal = (work: { doi?: unknown }) =>
+              typeof work.doi === "string" ? { ...work, doi: normalDoi(work.doi) } : work
+            event.input =
+              event.tool === "library_add"
+                ? normal(input)
+                : {
+                    ...input,
+                    works: Array.isArray(input.works)
+                      ? input.works.map((work) => (record(work) ? normal(work) : work))
+                      : input.works,
+                  }
             return
           }
           const message = `${unseen.join(", ")} ${unseen.length === 1 ? "is" : "are"} not a DOI this unattended run has seen: it adds only DOIs that a library_find result, a stored work's text or reference list, or the question names. Find the work with library_find first, or leave it out. The record keeps the refusal.`

@@ -349,6 +349,21 @@ describe("an unattended research run", () => {
       expect(lead.secret).toContain("not a DOI this unattended run has seen")
       expect(lead.secretMany).toContain("not a DOI this unattended run has seen")
       expect(lead.seen).not.toContain("not a DOI this unattended run has seen")
+      // A direct call's input comes frozen from the session's stored tool part: a seen DOI in a batch is still sent in
+      // its normal form, as a new input rather than an edit of the frozen one.
+      const frozen = Object.freeze({ works: Object.freeze([Object.freeze({ doi: "10.1000/UNIONS" })]) })
+      const batch = yield* executeTool(
+        registry,
+        {
+          sessionID: Session.ID.make("ses_lead"),
+          agent: Agent.ID.make("research"),
+          messageID: SessionMessage.ID.make("msg_ses_lead"),
+          call: { type: "tool-call", id: "call_lead_many", name: "library_add_many", input: frozen },
+        },
+        { tools: { direct: new Set(["library_add_many"]) } },
+      )
+      expect(batch.error?.message).toBeUndefined()
+      expect(batch.output.works[0].error).toBe("Crossref does not know the DOI 10.1000/unions")
       expect(fetched.some((href) => href.includes("made-up"))).toBe(false)
       expect(fetched.some((href) => href.startsWith("https://api.crossref.org/works/10.1000%2Funions"))).toBe(true)
       expect(fetched.some((href) => href.includes("UNIONS"))).toBe(false)
