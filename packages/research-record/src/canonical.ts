@@ -13,6 +13,13 @@ export type Algorithm = (typeof ALGORITHMS)[number]
 /** The algorithm a project gets unless it asks for another. */
 export const DEFAULT_ALGORITHM: Algorithm = "sha256"
 
+/**
+ * The algorithm of everything made before a record could name one: a record without `hash_algorithm`, a bundle
+ * manifest without `algorithm`, and the store schema and bundle format those use. It is SHA-256 for good. Only
+ * `DEFAULT_ALGORITHM` may change (board issue #144); code that reads old records uses this, never the default.
+ */
+export const LEGACY_ALGORITHM = "sha256" satisfies Algorithm
+
 /** `<algorithm>:` followed by 64 lowercase hex digits, such as `sha256:…` or `sha3-256:…`. */
 export type Digest = `${Algorithm}:${string}`
 

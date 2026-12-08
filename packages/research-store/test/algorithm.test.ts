@@ -265,3 +265,13 @@ test("an unknown algorithm is refused", () => {
     refusal(() => Store.open(project(), { projectId: PROJECT, algorithm: "md5" as Canonical.Algorithm })).code,
   ).toBe("invalid-argument")
 })
+
+test("what predates the choice is SHA-256 for good, apart from the default for new records (#144)", () => {
+  expect(Canonical.LEGACY_ALGORITHM).toBe("sha256")
+  // An explicit SHA-256 record is schema 2 and exports as research-bundle@2; that tie is to the legacy algorithm, so
+  // changing the default for new records later leaves old records and bundles reading as they do.
+  const { store, directory } = written(project())
+  const bundle = path.join(directory, "bundle")
+  store.exportTo(bundle)
+  expect(JSON.parse(fs.readFileSync(path.join(bundle, "manifest.json"), "utf8")).format).toBe("research-bundle@2")
+})

@@ -103,7 +103,7 @@ export function write(
   const headSeq = last?.seq ?? 0
   const headDigest = (last?.digest ?? Chain.genesis(projectId, algorithm)) as Canonical.Digest
   const manifest = {
-    format: algorithm === Canonical.DEFAULT_ALGORITHM ? FORMAT : FORMAT_OTHER_HASH,
+    format: algorithm === Canonical.LEGACY_ALGORITHM ? FORMAT : FORMAT_OTHER_HASH,
     contract: ResearchRecord.CONTRACT,
     contractRevision: ResearchRecord.REVISION,
     projectId,

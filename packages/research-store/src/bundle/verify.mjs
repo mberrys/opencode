@@ -178,6 +178,7 @@ export function verifyBundle(directory) {
   const problems = []
   const report = (problem) => problems.push(problem)
   const manifest = readJson(path.join(directory, "manifest.json"))
+  // A manifest from before the field existed is SHA-256 for good, whatever new projects default to (#144).
   const algorithm = manifest?.algorithm ?? "sha256"
   if (
     !BUNDLES.includes(manifest?.format) ||

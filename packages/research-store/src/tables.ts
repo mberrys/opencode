@@ -16,7 +16,7 @@ const SCHEMA_OTHER_HASH = 3
 const READABLE = [1, SCHEMA_VERSION, SCHEMA_OTHER_HASH]
 
 const schemaFor = (algorithm: Canonical.Algorithm) =>
-  algorithm === Canonical.DEFAULT_ALGORITHM ? SCHEMA_VERSION : SCHEMA_OTHER_HASH
+  algorithm === Canonical.LEGACY_ALGORITHM ? SCHEMA_VERSION : SCHEMA_OTHER_HASH
 
 export interface CommitRow {
   readonly seq: number
@@ -155,11 +155,11 @@ export function algorithmOf(db: Database): Canonical.Algorithm {
   const stored = meta(db, "hash_algorithm")
   if (stored !== undefined && !Canonical.isAlgorithm(stored))
     throw new StoreError("unsupported-schema", `the record hashes with ${stored}, which this build does not know`)
-  const algorithm = stored ?? Canonical.DEFAULT_ALGORITHM
+  const algorithm = stored ?? Canonical.LEGACY_ALGORITHM
   // The schema version says which kind of algorithm the record was created with, so removing or relabeling
   // `hash_algorithm` cannot turn a record into one of the other kind, not even while it is still empty.
   const version = Number(meta(db, "schema_version"))
-  if ((version === SCHEMA_OTHER_HASH) !== (algorithm !== Canonical.DEFAULT_ALGORITHM))
+  if ((version === SCHEMA_OTHER_HASH) !== (algorithm !== Canonical.LEGACY_ALGORITHM))
     throw new StoreError("store-corrupt", `a schema ${version} record does not hash with ${algorithm}`)
   return algorithm
 }
