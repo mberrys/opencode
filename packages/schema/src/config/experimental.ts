@@ -71,6 +71,13 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
       description:
         'The stronger model that agents consult through the Anthropic advisor tool, as "providerID/modelID". It is the only way work steps up to a bigger model. Offered only where it ranks above the model doing the work. Defaults to "anthropic/claude-opus-5-5"; false turns it off.',
     }),
+  // Fork-only (mberrys/opencode): read by core's consult plugin.
+  consult_model: Schema.Union([Schema.String, Schema.Array(Schema.String), Schema.Literal(false)])
+    .pipe(optional)
+    .annotate({
+      description:
+        'The outside advisor: the stronger model that agents on providers other than Anthropic consult through the `advisor` tool, as "providerID/modelID", or a list with one per provider. A step gets the tool only when its provider has an entry that outranks its model. Anthropic steps use the Anthropic advisor (advisor_model) instead. Off by default; false turns it off.',
+    }),
   location_idle_timeout: Schema.Union([Schema.DurationFromString, Schema.Literal(false)])
     .pipe(optional)
     .annotate({

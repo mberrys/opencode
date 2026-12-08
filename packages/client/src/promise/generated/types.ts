@@ -2673,6 +2673,7 @@ export type ConfigEntry =
           subagent_depth?: number
           model_tiers?: Array<string>
           advisor_model?: string | false
+          consult_model?: string | Array<string> | false
           location_idle_timeout?: string | false
           policies?: Array<{
             action:

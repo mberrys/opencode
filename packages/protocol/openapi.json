@@ -17808,6 +17808,23 @@
                   }
                 ]
               },
+              "consult_model": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  {
+                    "type": "boolean",
+                    "enum": [false]
+                  }
+                ]
+              },
               "location_idle_timeout": {
                 "anyOf": [
                   {
