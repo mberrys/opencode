@@ -124,11 +124,20 @@ export const Plugin = {
                   message: `Session ${existing.id} is not a child of the current session`,
                 })
               const override = input.model === undefined ? undefined : yield* resolveModel(input.model)
+              // The agent's own model only while its provider can serve it: an agent defaulted to a provider the user
+              // has not connected, such as the research agents' Anthropic models, runs on the parent's model instead.
+              const own =
+                agent.model !== undefined &&
+                (yield* models.available()).some(
+                  (item) => item.providerID === agent.model!.providerID && item.id === agent.model!.id,
+                )
+                  ? agent.model
+                  : undefined
               // Continuing with a different agent switches the child, mirroring create semantics
               // where an explicit model wins over the agent's configured model, which wins over the inherited one.
               if (existing !== undefined) {
                 const switched = existing.agent !== agent.id
-                const model = override ?? (switched ? agent.model : undefined)
+                const model = override ?? (switched ? own : undefined)
                 yield* Effect.all([
                   switched ? sessions.switchAgent({ sessionID: existing.id, agent: agent.id }) : Effect.void,
                   model === undefined ? Effect.void : sessions.switchModel({ sessionID: existing.id, model }),
@@ -139,7 +148,7 @@ export const Plugin = {
                 )
               }
 
-              const model = override ?? agent.model ?? parent.model
+              const model = override ?? own ?? parent.model
               const child =
                 existing ??
                 (yield* sessions

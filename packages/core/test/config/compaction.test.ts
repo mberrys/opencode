@@ -147,6 +147,54 @@ describe("ConfigObservers.compaction", () => {
   )
 })
 
+describe("SessionCompaction per-agent buffer", () => {
+  it.live("an agent's own buffer replaces the global one for that agent's sessions only", () =>
+    Effect.gen(function* () {
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ agents: { reader: { buffer: 50_000 } } }))
+      const reader = Agent.ID.make("reader")
+      const as = (input: typeof nearInput, agent: Agent.ID) => ({
+        ...input.context,
+        agent: { id: agent, info: Agent.Info.default(agent) },
+      })
+      const due = (context: ReturnType<typeof as>) =>
+        compaction.compact({ reason: "auto", context }).pipe(Effect.map((outcome) => outcome.status !== "skipped"))
+      // 60k of a 100k window: past the reader's 50k ceiling, short of the default one.
+      expect(yield* due(as(input(60_000), Agent.defaultID))).toBe(false)
+      expect(yield* due(as(input(40_000), reader))).toBe(false)
+      expect(yield* due(as(input(60_000), reader))).toBe(true)
+    }),
+  )
+
+  it.live("an agent's `at` compacts at that many tokens whatever the window, and never later than the buffer", () =>
+    Effect.gen(function* () {
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ agents: { reader: { at: 30_000 } } }))
+      const reader = Agent.ID.make("reader")
+      const as = (input: typeof nearInput, agent: Agent.ID) => ({
+        ...input.context,
+        agent: { id: agent, info: Agent.Info.default(agent) },
+      })
+      const due = (context: ReturnType<typeof as>) =>
+        compaction.compact({ reason: "auto", context }).pipe(Effect.map((outcome) => outcome.status !== "skipped"))
+      expect(yield* due(as(input(25_000), reader))).toBe(false)
+      expect(yield* due(as(input(35_000), reader))).toBe(true)
+      expect(yield* due(as(input(35_000), Agent.defaultID))).toBe(false)
+      // Above the window's own ceiling `at` changes nothing: the lower of the two wins.
+      yield* compaction.transform((editor) => editor.configure({ agents: { reader: { at: 1_000_000 } } }))
+      expect(yield* due(as(input(60_000), reader))).toBe(false)
+      // With no known window `at` is the only ceiling there is.
+      yield* compaction.transform((editor) => editor.configure({ agents: { reader: { at: 30_000 } } }))
+      const unknown = (context: ReturnType<typeof as>) => ({
+        ...context,
+        model: { ...context.model, limit: { ...context.model.limit, context: 0, input: undefined } },
+      })
+      expect(yield* due(unknown(as(input(35_000), reader)))).toBe(true)
+      expect(yield* due(unknown(as(input(35_000), Agent.defaultID)))).toBe(false)
+    }),
+  )
+})
+
 const session = Session.Info.make({
   id: Session.ID.make("ses_compaction_config"),
   projectID: Project.ID.global,

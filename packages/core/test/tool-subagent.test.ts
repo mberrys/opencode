@@ -197,6 +197,8 @@ const withSubagent = (location: Location.Ref) =>
           model.variants = [{ id: Model.VariantID.make("fast") }]
         })
         editor.models.update(Provider.ID.make("test"), Model.ID.make("plain"), () => {})
+        // The reviewer's own model is served, so it runs on it rather than on its parent's.
+        editor.models.update(childModel.providerID, childModel.id, () => {})
         editor.models.update(Provider.ID.make("test"), Model.ID.make("painter"), (model) => {
           model.type = "image"
         })
@@ -218,6 +220,11 @@ const withSubagent = (location: Location.Ref) =>
         })
         editor.update(Agent.ID.make("fallback"), (agent) => {
           agent.mode = "subagent"
+        })
+        // An agent defaulted to a provider that is not connected, as the research agents are without an Anthropic key.
+        editor.update(Agent.ID.make("unconnected"), (agent) => {
+          agent.mode = "subagent"
+          agent.model = { providerID: Provider.ID.make("unconnected"), id: Model.ID.make("missing") }
         })
         editor.update(Agent.ID.make("primary"), (agent) => {
           agent.mode = "primary"
@@ -480,6 +487,23 @@ describe("SubagentTool", () => {
           })
           const fallbackChild = yield* sessions.get(outputSessionID(fallback.metadata))
           expect(fallbackChild).toMatchObject({ parentID: parent.id, model: parentModel })
+
+          // An agent whose own model no connected provider serves runs on the parent's model.
+          const unconnected = yield* executeTool(registry, {
+            sessionID: parent.id,
+            ...toolIdentity,
+            call: {
+              type: "tool-call",
+              id: "call-subagent-unconnected",
+              name: SubagentTool.name,
+              input: { agent: "unconnected", description: "unconnected", prompt: "unconnected" },
+            },
+          })
+          expect(yield* sessions.get(outputSessionID(unconnected.metadata))).toMatchObject({
+            parentID: parent.id,
+            agent: "unconnected",
+            model: parentModel,
+          })
         }),
       ),
     ),

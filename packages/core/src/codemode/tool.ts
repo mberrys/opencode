@@ -11,6 +11,8 @@ import type {
   Metadata,
   Namespace as ToolNamespace,
   Result,
+  Script,
+  ScriptCall,
 } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import { TextBoundary } from "@opencode/util/text-boundary"
@@ -645,6 +647,8 @@ export const create = (options: {
   readonly db?: Database.Interface["db"]
   /** Scoped REPL service when `mode.repl` is enabled. */
   readonly repl?: CodeModeRepl.Interface
+  /** Receives each program's run, by the `execute` call's id, before the call settles: see `Script`. */
+  readonly onScript?: (id: ToolContext["id"], script: Script) => void
 }) => {
   const locationInfo =
     (options.services && Option.getOrUndefined(Context.getOption(options.services, Location.Service))) ??
@@ -658,8 +662,17 @@ export const create = (options: {
     cancelWork({ state, context, tools: options.inventory.tools, durable: options.durable })
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
-  const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
+  // `code` is given for a fresh run, whose script `onScript` then receives; a resumed run has none.
+  const launch = <E>(
+    runID: string,
+    context: ToolContext,
+    run: CodeMode.Program<RunServices, E>,
+    restored?: RunState,
+    code?: string,
+  ) =>
     Effect.gen(function* () {
+      const started = new Date().toISOString()
+      const script = options.onScript === undefined || code === undefined ? undefined : scriptLog()
       const callIndex = yield* Ref.make(restored?.callIndex ?? 0)
       const nextIndex = Ref.getAndUpdate(callIndex, (index) => index + 1)
       const files = yield* Ref.make<Array<CollectedFiles>>(
@@ -799,17 +812,20 @@ export const create = (options: {
                       }),
                     cancel: phases.cancel,
                   },
-            hooks: progressHooks(record, keys, (call, result) =>
-              Effect.gen(function* () {
-                const settled = settledCalls.get(call.key)
-                settledCalls.delete(call.key)
-                // A suspend interrupts the wait, and the saved run still needs the call's entry and data.
-                if (result.status !== "interrupted") durableCalls.delete(call.key)
-                if (settled === undefined || result.status !== "success") return
-                // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
-                yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
-                yield* collect(settled.index, settled.result)
-              }),
+            hooks: withScript(
+              script,
+              progressHooks(record, keys, (call, result) =>
+                Effect.gen(function* () {
+                  const settled = settledCalls.get(call.key)
+                  settledCalls.delete(call.key)
+                  // A suspend interrupts the wait, and the saved run still needs the call's entry and data.
+                  if (result.status !== "interrupted") durableCalls.delete(call.key)
+                  if (settled === undefined || result.status !== "success") return
+                  // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
+                  yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
+                  yield* collect(settled.index, settled.result)
+                }),
+              ),
             ),
           }),
           // A failed or interrupted call keeps its last progress, so send pending rows before it settles.
@@ -831,6 +847,14 @@ export const create = (options: {
           Effect.provideService(CodeModeDiffs.Service, diffs),
         )
         if (executed.ok === "suspended") return undefined
+        if (script !== undefined && code !== undefined)
+          options.onScript?.(context.id, {
+            code,
+            started,
+            calls: script.calls(),
+            // The error as the model is shown it, without the logs.
+            result: executed.ok ? { ok: true, value: executed.value } : { ok: false, error: errorText(executed.error) },
+          })
         const toolCalls = calls.slice()
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
@@ -1004,6 +1028,8 @@ export const create = (options: {
               bindings: blocks.inputs && { inputs: blocks.inputs },
               onParseError: (error) => CodeModeInputBlocks.explain(blocks, error),
             }),
+            undefined,
+            code,
           )
           return { runID }
         }
@@ -1016,6 +1042,8 @@ export const create = (options: {
             extensions: runExtensions(options.mode),
             runId: runID,
           }),
+          undefined,
+          code,
         )
         return { runID }
       }),
@@ -1149,6 +1177,80 @@ function progressHooks(
 const codemodeOverrides = (tool: Info) => {
   const codemode = tool.options?.codemode
   return typeof codemode === "object" && codemode !== null ? codemode : undefined
+}
+
+/**
+ * The calls a program makes, numbered in the order they start, with what each gave the program back. Tool hooks see
+ * every tool call, `search` included, with its decoded input and the output after its JSON round trip, which is what the
+ * program got, and the order calls ended in. Extension calls are named only.
+ */
+function scriptLog() {
+  const entries: Array<ScriptCall> = []
+  const rows = new WeakMap<object, number>()
+  let settled = 0
+  const hooks = {
+    "tool.before": (call) =>
+      Effect.sync(() => {
+        rows.set(call, entries.length)
+        entries.push({
+          index: entries.length,
+          kind: "tool",
+          tool: call.name,
+          input: call.input,
+          result: { status: "interrupted" },
+        })
+      }),
+    "tool.after": (call, result) =>
+      Effect.sync(() => {
+        const index = rows.get(call)
+        if (index === undefined) return
+        const entry = entries[index]
+        if (entry.kind !== "tool") return
+        entries[index] = {
+          ...entry,
+          result:
+            result.status === "success"
+              ? { status: "success", output: result.value, settled: settled++ }
+              : result.status === "failure"
+                ? { status: "failure", error: failureMessage(result.error), settled: settled++ }
+                : { status: "interrupted" },
+        }
+      }),
+    "extension.before": (call) =>
+      Effect.sync(() => {
+        entries.push({ index: entries.length, kind: "extension", extension: `${call.extension}.${call.name}` })
+      }),
+  } satisfies CodeMode.Hooks
+  return { hooks, calls: () => [...entries] }
+}
+
+const failureMessage = (error: unknown) => {
+  const message = error instanceof globalThis.Error ? error.message : String(error)
+  return message === "" ? "failed" : message
+}
+
+/** Runs both sets of hooks, `first` before `second`. */
+function both(first: CodeMode.Hooks, second: CodeMode.Hooks): CodeMode.Hooks {
+  const keys = ["tool.before", "tool.after", "extension.before", "extension.after"] as const
+  return Object.fromEntries(
+    keys.map((key) => [
+      key,
+      (...args: [never, never]) =>
+        Effect.andThen(
+          (first[key] as ((...args: [never, never]) => Effect.Effect<void>) | undefined)?.(...args) ?? Effect.void,
+          (second[key] as ((...args: [never, never]) => Effect.Effect<void>) | undefined)?.(...args) ?? Effect.void,
+        ),
+    ]),
+  ) as CodeMode.Hooks
+}
+
+/** The progress hooks, followed by the script log's when a run records one. */
+function withScript(script: ReturnType<typeof scriptLog> | undefined, hooks: CodeMode.Hooks): CodeMode.Hooks {
+  return script === undefined ? hooks : both(hooks, script.hooks)
+}
+
+function errorText(error: { readonly message: string; readonly suggestions?: ReadonlyArray<string> }) {
+  return [error.message, ...(error.suggestions ?? []).filter((hint) => !error.message.includes(hint))].join("\n").trim()
 }
 
 const isPinned = (registration: Info) =>

@@ -232,6 +232,15 @@ const layer = Layer.effect(
       ]
     })
 
+    // Each Code Mode program's run, by its `execute` call's id, from the moment it ends until that call's after-hook.
+    const scripts = new Map<string, Tool.Script>()
+
+    const take = (id: string) => {
+      const script = scripts.get(id)
+      scripts.delete(id)
+      return script
+    }
+
     const beforeExecute = (name: string, info: Tool.Info | undefined, input: unknown, context: Call) =>
       hooks.trigger("tool", "execute.before", {
         tool: name,
@@ -251,6 +260,7 @@ const layer = Layer.effect(
       input: unknown,
       context: Call,
       failure: Tool.Error,
+      script?: Tool.Script,
     ): Effect.fn.Return<never, Tool.Error> {
       const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
         tool: name,
@@ -261,6 +271,7 @@ const layer = Layer.effect(
         messageID: context.messageID,
         id: context.id,
         input,
+        ...(script === undefined ? {} : { script }),
         status: "error",
         error: failure,
       }
@@ -276,6 +287,7 @@ const layer = Layer.effect(
       input: unknown,
       context: Call,
       execution: Result.Result<NormalizedResult, Tool.Error>,
+      script?: Tool.Script,
     ) {
       const base = {
         tool: name,
@@ -286,8 +298,9 @@ const layer = Layer.effect(
         messageID: context.messageID,
         id: context.id,
         input,
+        ...(script === undefined ? {} : { script }),
       }
-      if (Result.isFailure(execution)) return yield* fail(tool, name, input, context, execution.failure)
+      if (Result.isFailure(execution)) return yield* fail(tool, name, input, context, execution.failure, script)
       const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
         ...base,
         status: "completed",
@@ -333,8 +346,11 @@ const layer = Layer.effect(
       const execution = yield* execute(runnable, input, { ...rest, tool: calls(reachable, context) }).pipe(
         Effect.map((value) => Result.succeed(value)),
         Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+        // Taken out as the call settles; any other end (a defect, an interrupt) drops it too.
+        Effect.map((settled) => ({ settled, script: take(context.id) })),
+        Effect.ensuring(Effect.sync(() => scripts.delete(context.id))),
       )
-      return yield* complete(tool, name, input, context, execution)
+      return yield* complete(tool, name, input, context, execution.settled, execution.script)
     })
 
     // Nothing between start returning and wait running can be interrupted, so started work is always waited on or
@@ -687,6 +703,7 @@ const layer = Layer.effect(
                   handoff,
                   db: database?.db,
                   repl,
+                  onScript: (id, script) => scripts.set(id, script),
                 })
                 const entry = cached ?? {
                   inventory,

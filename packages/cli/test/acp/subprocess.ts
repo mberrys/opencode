@@ -184,6 +184,8 @@ function verifierConfig(llmUrl: string) {
   return {
     update: "disable",
     model: "test/test-model",
+    // The fork's orchestrator pins agents to Anthropic models by default; these tests only have the test provider.
+    experimental: { model_tiers: ["test/test-model"] },
     providers: {
       test: {
         name: "Test",

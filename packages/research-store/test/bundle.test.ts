@@ -94,6 +94,8 @@ describe("an exported record", () => {
     expect(JSON.parse(fs.readFileSync(path.join(record.directory, "manifest.json"), "utf8"))).toEqual({
       format: "research-bundle@2",
       contract: "research-record@1",
+      contractRevision: 3,
+      algorithm: "sha256",
       projectId: record.store.projectId,
       headSeq: 4,
       headDigest: head.digest,

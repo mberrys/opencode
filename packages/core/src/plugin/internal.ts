@@ -110,10 +110,11 @@ import { BrowserTunnelHost } from "@opencode/plugin-browser/experimental/tunnel-
 import { BrowserTunnelGateway } from "../experimental/browser-tunnel.js"
 import { CommandPlugin } from "./command.js"
 import { IdentityPlugin } from "./identity.js"
+import { OrchestratorPlugin } from "./orchestrator.js"
+import { LoopPlugin } from "./loop.js"
 import { ForkNoticePlugin } from "./fork-notice.js"
 import { HomeMemoryPlugin } from "./home-memory.js"
 import { PlanPlugin } from "./plan.js"
-import { GoalPlugin } from "./goal.js"
 import { DeliveryPlugin } from "./delivery.js"
 import { ModelsDevPlugin } from "./models-dev.js"
 import { McpCodeModeDefaultsPlugin } from "./mcp-codemode-defaults.js"
@@ -206,14 +207,46 @@ export type Requirements = LayerNode.Output<typeof requirements>
 
 export type InternalPlugin = Plugin<Requirements | Scope.Scope>
 
+/**
+ * With the research flag on, a research agent's session compacts automatically when its context reaches 400k tokens,
+ * not near the top of the window (Michael, 2026-12-04). Other agents, such as a coding session's, keep core's default.
+ * It is a fixed count, whatever the window, and the user's own `compaction.buffer` still applies: a smaller window,
+ * or a larger buffer, compacts sooner.
+ */
+export const RESEARCH_COMPACT_AT = 400_000
+const RESEARCH_AGENTS = ["research", "reader", "critic", "writer"]
+
 // The research harness is loaded only when its flag is on, so `@opencode/research` (Bun-only, unpublished) stays out of
-// core's runtime dependencies and the packed SDK. Its id is written out here for the same reason.
+// core's runtime dependencies and the packed SDK. Its plugin ids are written out here for the same reason.
 const Research = {
   id: "opencode.research",
   effect: Effect.fn("ResearchPlugin")(function* (ctx: PluginContext) {
     if (!(yield* Flag.enabled("research"))) return
+    const compaction = yield* SessionCompaction.Service
+    yield* compaction.transform((editor) =>
+      editor.configure({
+        agents: Object.fromEntries(RESEARCH_AGENTS.map((agent) => [agent, { at: RESEARCH_COMPACT_AT }])),
+      }),
+    )
     const research = yield* Effect.promise(() => import("#research"))
     yield* research.default.effect(ctx)
+  }),
+}
+
+// Registered last, so its `http.request` hook sees the request body as sent, after every rewrite (check C1), its
+// agent transform puts the writer's rules after every rule config added, and its unattended permission hook runs after
+// every other plugin's.
+const ResearchCapture = {
+  id: "opencode.research.capture",
+  effect: Effect.fn("ResearchCapturePlugin")(function* (ctx: PluginContext) {
+    if (!(yield* Flag.enabled("research"))) return
+    const research = yield* Effect.promise(() => import("#research"))
+    yield* research.Capture.effect(ctx)
+    // A session `opencode research run` marked unattended never waits on a person: asks are denied and kept, tools
+    // narrowed to the research team's. Last, so no later permission hook turns its denial back into an ask.
+    yield* research.Unattended.plugin.effect(ctx)
+    // After config's agent rules, so a config that allows tools for every agent does not reach the writer (#22).
+    yield* ctx.agent.transform((editor) => research.Team.seal(editor))
   }),
 }
 
@@ -233,11 +266,16 @@ const pre = [
   WellKnownPlugin.Plugin,
   VcsGitPlugin.Plugin,
   AgentPlugin.Plugin,
+  // Fork-only: makes the orchestrator the default agent and adds message_parent.
+  OrchestratorPlugin.Plugin,
+  // Fork-only: loop mode, an OpenResearch-style experiment loop (loop.ts).
+  LoopPlugin.Plugin,
   ForkNoticePlugin.Plugin,
   HomeMemoryPlugin.Plugin,
   PlanPlugin.Plugin,
   CommandPlugin.Plugin,
-  GoalPlugin.Plugin,
+  // Fork-only: upstream GoalPlugin (goal.ts, kept unedited) is not registered. Loop mode supersedes it: /goal starts
+  // a quick loop, and loop serves the Goal RPC that the goal pill reads.
   Delivery,
   SkillPlugin.Plugin,
   VcsHgPlugin.Plugin,
@@ -275,6 +313,8 @@ const pre = [
   WebSearchTool.Plugin,
   WriteTool.Plugin,
   Research,
+  // Fork-only: model tiers for the orchestrator and subagents, after Research so they cover its agents.
+  OrchestratorPlugin.Tiers,
   WarmingPlugin.Plugin,
 ] as const satisfies readonly InternalPlugin[]
 
@@ -300,6 +340,7 @@ const post = [
   DynamicProviderPlugin,
   ConfigObservers.websearch,
   ConfigPolicyPlugin.Plugin,
+  ResearchCapture,
 ] as const satisfies readonly InternalPlugin[]
 
 // Repository config must not switch off policy enforcement or the Console connection that delivers

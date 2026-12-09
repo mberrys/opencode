@@ -66,6 +66,37 @@ export interface Calls {
   readonly call: (name: string, input: unknown) => Effect.Effect<Result, Error>
 }
 
+/**
+ * One call a Code Mode program made, numbered in the order it started. A tool call carries the input the tool was given
+ * and what the program got back: its output, the error message it saw, or that it was cut off when the program ended. A
+ * call that ended is also numbered in the order calls ended (`settled`), since concurrent calls may end in another order.
+ * An extension call (`fetch`, `Bun`, `path`) carries only its name: its result is not logged.
+ */
+export type ScriptCall =
+  | {
+      readonly index: number
+      readonly kind: "tool"
+      readonly tool: string
+      readonly input: unknown
+      readonly result:
+        | { readonly status: "success"; readonly output: unknown; readonly settled: number }
+        | { readonly status: "failure"; readonly error: string; readonly settled: number }
+        | { readonly status: "interrupted" }
+    }
+  | { readonly index: number; readonly kind: "extension"; readonly extension: string }
+
+/**
+ * A Code Mode program's run, as the program saw it: its code, when it started, every call it made and its result. It is
+ * given to `execute.after` hooks for the `execute` call, so a plugin can keep a receipt of it; it is never stored with the
+ * call or shown to the model.
+ */
+export interface Script {
+  readonly code: string
+  readonly started: string
+  readonly calls: ReadonlyArray<ScriptCall>
+  readonly result: { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: string }
+}
+
 export interface Namespace {
   readonly name: string
   readonly description: string

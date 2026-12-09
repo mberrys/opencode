@@ -431,7 +431,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       list,
       visible: agentsVisible,
       current() {
-        return pickAgent(scope()?.agent ?? durable()?.agent ?? (agentsVisible() ? list()[0]?.name : "build"))
+        // Fork: the server lists its default agent first (the orchestrator), so take it even with the picker hidden.
+        return pickAgent(scope()?.agent ?? durable()?.agent ?? list()[0]?.name ?? "build")
       },
       set(name: string | undefined) {
         const item = pickAgent(name)

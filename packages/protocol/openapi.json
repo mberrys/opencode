@@ -20587,6 +20587,23 @@
                 "minimum": 0,
                 "maximum": 9007199254740991
               },
+              "model_tiers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "advisor_model": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "boolean",
+                    "enum": [false]
+                  }
+                ]
+              },
               "location_idle_timeout": {
                 "anyOf": [
                   {

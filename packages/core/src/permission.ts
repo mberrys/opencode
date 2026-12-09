@@ -5,6 +5,7 @@ import { isRecord } from "@opencode/util/record"
 import path from "node:path"
 import { Context, Deferred, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Permission } from "@opencode/schema/permission"
+import { unattended as markedUnattended } from "@opencode/schema/session-metadata"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
@@ -67,7 +68,9 @@ export { Event } from "@opencode/schema/permission"
 
 /**
  * Rules that settle a request which would otherwise ask, for work nobody is present to answer, such as a schedule's
- * check. A request they do not allow is denied. Configured denies still win, as they are evaluated first.
+ * check. A request they do not allow is denied. Configured denies still win, as they are evaluated first. A session
+ * whose metadata marks it unattended (`UNATTENDED`, which `opencode research run` sets and subagents inherit) is
+ * settled as if this were `[]` when nothing provides it: every ask is denied.
  */
 export const Unattended = Context.Reference<Permission.Ruleset | undefined>("@opencode/Permission/Unattended", {
   defaultValue: () => undefined,
@@ -230,7 +233,10 @@ const layer = Layer.effect(
       const session = yield* sessions.get(sessionID)
       if (!session) return yield* new SessionErrors.NotFoundError({ sessionID })
       const agent = yield* agents.resolve(agentID ?? session.agent)
-      return PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? [])
+      return {
+        policy: PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? []),
+        unattended: markedUnattended(session.metadata),
+      }
     })
 
     const nested: Interface["nested"] = (call, parent) =>
@@ -247,7 +253,7 @@ const layer = Layer.effect(
 
     const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
       const statements = ManagedPolicy.statements(yield* config.entries())
-      const base = yield* configured(input.sessionID, input.agent)
+      const { policy: base, unattended: marked } = yield* configured(input.sessionID, input.agent)
       if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
         return { effect: "deny" as const, policy: base }
       const policy = ManagedPolicy.toolPolicy(statements, input, options)
@@ -264,7 +270,7 @@ const layer = Layer.effect(
         source: row(input.source),
         effect,
       })
-      const unattended = yield* Unattended
+      const unattended = (yield* Unattended) ?? (marked ? [] : undefined)
       if (event.effect !== "deny" && policy?.effect === "ask") {
         if (unattended === undefined)
           return { effect: "ask" as const, message: event.message, policy: effective, required: true }

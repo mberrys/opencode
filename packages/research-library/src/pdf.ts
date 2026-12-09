@@ -1,7 +1,12 @@
 /// <reference path="./pdfjs-worker.d.ts" />
+/// <reference path="./ocr-assets.d.ts" />
 export * as Pdf from "./pdf.js"
 
+import { readFile } from "node:fs/promises"
+import jbig2Wasm from "pdfjs-dist/wasm/jbig2.wasm" with { type: "file" }
+import openjpegWasm from "pdfjs-dist/wasm/openjpeg.wasm" with { type: "file" }
 import type { Block, Placed } from "./extract.js"
+import { Ocr } from "./ocr.js"
 
 /**
  * The PDF extractor's id and version as a representation records them. The version names pdf.js too, because a
@@ -16,6 +21,30 @@ export interface Extracted {
   readonly pages: number
   /** Lines dropped as running headers, footers or page numbers. */
   readonly dropped: number
+  /** Pages with no text layer whose text OCR made, and the engine that made it. Absent when OCR did not run. */
+  readonly ocr?: { readonly engine: string; readonly pages: readonly number[] }
+  /** Pages with no text layer that were not read: there was no OCR engine, or it failed on them. */
+  readonly unread?: readonly number[]
+  /** Set when OCR was asked for and pages needed it, but no engine could be started. */
+  readonly noEngine?: true
+}
+
+export interface Options {
+  /**
+   * Reads the pages that have no text layer: an engine, or a way to start one, called only when the PDF has such a
+   * page. Without one, such a page yields no text.
+   */
+  readonly ocr?: Ocr.Engine | (() => Promise<Ocr.Engine | undefined>)
+  /**
+   * Reads every page that carries a scan with `ocr`, its text layer or not, and keeps the text layer only where a page
+   * has no scan. For measuring OCR on scans that already have a text layer; adding a work never sets it.
+   */
+  readonly forceOcr?: boolean
+}
+
+/** How an OCR engine is named in an extractor version: `tesseract-5.4.0-eng`. */
+export function engineName(engine: Ocr.Engine) {
+  return `${engine.id}-${engine.version}-${engine.language}`
 }
 
 type Box = [number, number, number, number]
@@ -25,11 +54,13 @@ interface Line {
   readonly page: number
   readonly size: number
   box: Box
+  /** Read by OCR from the page's scan, not taken from a text layer. */
+  readonly ocr?: true
 }
 
 /** A page's lines, and its height and bottom edge in the units of the lines' boxes (the bottom need not be y = 0). */
 interface Page {
-  readonly lines: Line[]
+  lines: Line[]
   readonly height: number
   readonly bottom: number
 }
@@ -43,42 +74,307 @@ interface TextItem {
 }
 
 /**
- * Reads the text layer of a PDF into blocks, each run of which keeps the page and box it was printed in. A PDF
- * without a text layer (a scan) yields no blocks; OCR is not done here.
+ * Reads the text layer of a PDF into blocks, each run of which keeps the page and box it was printed in. A page
+ * without a text layer (a scan) is read by `options.ocr` when one is given: its scanned image goes to the engine, and
+ * each line the engine reads keeps its box, mapped from the image's pixels to the page, so a quote of it resolves to
+ * an address as a text layer's does. Without an engine such a page yields no text.
  *
  * GUESS: reading order is the content stream's order, which is right for most born-digital papers (LaTeX, Word) and
  * wrong for some two-column layouts and for tables. A one-column page whose stream jumps back up the page is the
  * exception: it is read top to bottom (see `ordered`).
  */
-export async function blocks(bytes: Uint8Array): Promise<Extracted> {
+export async function blocks(bytes: Uint8Array, options: Options = {}): Promise<Extracted> {
   const { getDocument, OPS } = await import("pdfjs-dist/legacy/build/pdf.mjs")
   // pdf.js runs its worker in-process ("fake worker") by importing `./pdf.worker.mjs` next to itself, which is not
   // there once the CLI is bundled. Handing it the worker module first works bundled and unbundled alike.
   globalThis.pdfjsWorker ??= await import("pdfjs-dist/legacy/build/pdf.worker.mjs")
   // pdf.js takes ownership of the buffer it is given, so it reads a copy.
   const task = getDocument({ data: bytes.slice(), disableFontFace: true, useSystemFonts: false, verbosity: 0 })
+  const pages: Page[] = []
+  // Pages with no text layer (or, forced, every page): each one's slot, to fill if OCR reads a scan on it.
+  const textless = new Map<number, Page>()
+  let count: number
   try {
     const document = await task.promise
-    const pages: Page[] = []
+    count = document.numPages
     for (let number = 1; number <= document.numPages; number++) {
       const page = await document.getPage(number)
       const content = await page.getTextContent()
       const raw = content.items as TextItem[]
-      // A page without text (a scan with no OCR layer) skips the operator list, which would decode its images.
-      const items = raw.some((item) => item.str.trim() !== "") ? respace(raw, await spacesOf(page, OPS)) : raw
       const [, y0, , y1] = page.view
-      pages.push({ lines: ordered(linesOf(items, number)), height: Math.abs(y1 - y0) || 792, bottom: Math.min(y0, y1) })
+      const height = Math.abs(y1 - y0) || 792
+      const bottom = Math.min(y0, y1)
+      const text = raw.some((item) => item.str.trim() !== "")
+      const slot: Page = {
+        lines: text ? ordered(linesOf(respace(raw, await spacesOf(page, OPS)), number)) : [],
+        height,
+        bottom,
+      }
+      pages.push(slot)
+      if (!text || (options.forceOcr && options.ocr !== undefined)) textless.set(number, slot)
       page.cleanup()
-    }
-    const kept = dropRunning(pages)
-    return {
-      blocks: group(kept.lines),
-      pages: document.numPages,
-      dropped: kept.dropped,
     }
   } finally {
     await task.destroy()
   }
+  const engine =
+    typeof options.ocr === "function" && textless.size > 0
+      ? await options.ocr().catch(() => undefined)
+      : typeof options.ocr === "function"
+        ? undefined
+        : options.ocr
+  const { read, scanned } =
+    engine === undefined
+      ? { read: [], scanned: [...textless.keys()] }
+      : // OCR never costs the text layer: if the second opening fails as a whole, every textless page is unread.
+        await ocr(bytes, textless, engine).catch(() => ({
+          read: [] as number[],
+          scanned: [...textless].filter(([, slot]) => slot.lines.length === 0).map(([number]) => number),
+        }))
+  const unread = scanned.filter((number) => !read.includes(number))
+  const kept = dropRunning(pages)
+  return {
+    blocks: group(kept.lines),
+    pages: count,
+    dropped: kept.dropped,
+    ...(read.length === 0 || engine === undefined
+      ? {}
+      : { ocr: { engine: engineName(engine), pages: read.toSorted((a, b) => a - b) } }),
+    ...(unread.length === 0 ? {} : { unread }),
+    ...(unread.length > 0 && engine === undefined && options.ocr !== undefined ? { noEngine: true as const } : {}),
+  }
+}
+
+/**
+ * Reads the scans on the given pages with the engine, a few pages at once, and puts each page's lines in its slot.
+ * `scanned` is the pages that carry a scan (or one that cannot be read whole); `read` those the engine read.
+ *
+ * The scans are decoded in a second opening of the document, with the image decoders pdf.js keeps in WebAssembly
+ * (JBIG2 and CCITT fax, which most black-and-white scans use, and JPEG 2000), handed over from this package's own
+ * files so that a bundled binary carries them. The text pass goes without them: it never needs an image's pixels, and
+ * pdf.js remembers a decoder that failed to start until its first document is gone.
+ */
+async function ocr(bytes: Uint8Array, textless: ReadonlyMap<number, Page>, engine: Ocr.Engine) {
+  const read: number[] = []
+  const scanned: number[] = []
+  if (textless.size === 0) return { read, scanned }
+  const { getDocument, OPS } = await import("pdfjs-dist/legacy/build/pdf.mjs")
+  const task = getDocument({
+    data: bytes.slice(),
+    disableFontFace: true,
+    useSystemFonts: false,
+    verbosity: 0,
+    isOffscreenCanvasSupported: false,
+    BinaryDataFactory: Decoders,
+  })
+  // OCR runs a few pages at once while later pages are opened; each page's lines land in its own slot.
+  const running = new Set<Promise<void>>()
+  try {
+    const document = await task.promise
+    for (const [number, slot] of textless) {
+      // A page whose images pdf.js cannot open is left unread; the pages after it are still read.
+      const images = await document
+        .getPage(number)
+        .then(
+          async (page) => {
+            try {
+              return await scans(page, OPS)
+            } finally {
+              page.cleanup()
+            }
+          },
+          () => "unreadable" as const,
+        )
+        .catch(() => "unreadable" as const)
+      if (images === "unreadable") {
+        if (slot.lines.length === 0) scanned.push(number)
+        continue
+      }
+      // A blank page, or (forced) a page whose text layer is all there is.
+      if (images.length === 0) continue
+      scanned.push(number)
+      const job = recognise(engine, images, number).then(
+        (lines) => {
+          slot.lines = ordered(lines)
+          read.push(number)
+        },
+        () => undefined,
+      )
+      running.add(job)
+      void job.finally(() => running.delete(job))
+      if (running.size >= Ocr.PARALLEL) await Promise.race(running)
+    }
+    await Promise.all(running)
+  } finally {
+    await task.destroy()
+  }
+  return { read, scanned }
+}
+
+/** Hands pdf.js its WebAssembly image decoders from this package's files (see `ocr`). */
+class Decoders {
+  async fetch(input: { kind: string; filename: string }) {
+    const path = { "jbig2.wasm": jbig2Wasm, "openjpeg.wasm": openjpegWasm }[input.filename]
+    if (input.kind !== "wasmUrl" || path === undefined) throw new Error(`no ${input.kind} file ${input.filename}`)
+    return new Uint8Array(await readFile(path))
+  }
+}
+
+/** A PDF transformation matrix, `[a b c d e f]`. */
+type Matrix = readonly [number, number, number, number, number, number]
+
+const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0]
+
+function multiply(m: Matrix, n: Matrix): Matrix {
+  // `m` applied in the space `n` sets up: cm's operand times the current matrix.
+  return [
+    m[0] * n[0] + m[1] * n[2],
+    m[0] * n[1] + m[1] * n[3],
+    m[2] * n[0] + m[3] * n[2],
+    m[2] * n[1] + m[3] * n[3],
+    m[4] * n[0] + m[5] * n[2] + n[4],
+    m[4] * n[1] + m[5] * n[3] + n[5],
+  ]
+}
+
+/** A scanned image on a page, as greyscale, and the matrix that maps its unit square onto the page. */
+interface Scan {
+  readonly image: Ocr.Image
+  readonly matrix: Matrix
+}
+
+/** The least share of a page its images must cover together to be read as a scan of it, not a logo or a rule. */
+const SCAN_SHARE = 0.1
+/** Images smaller than this share of the page are left out: ornaments, initials, a seal. */
+const PIECE_SHARE = 0.01
+/** The most images of one page that are read. A page tiled from more is not half read: it is left unread. */
+const MAX_SCANS = 16
+
+/**
+ * The images a page paints, with where each sits, when together they cover a tenth of it or more: a scan, or a scan
+ * cut into strips. `unreadable` when the page is a scan that cannot be read whole: tiled from more than `MAX_SCANS`
+ * images, or with an image whose pixels pdf.js did not hand over. The current matrix is followed through `save`,
+ * `restore`, `transform` and form XObjects, which is all pdf.js leaves of the content stream's geometry.
+ *
+ * GUESS: strips are read one by one, so a line that a strip's edge cuts through is misread or lost.
+ */
+async function scans(
+  page: {
+    readonly view: readonly number[]
+    getOperatorList(): Promise<{ fnArray: number[]; argsArray: unknown[][] }>
+    readonly objs: Objects
+    readonly commonObjs: Objects
+  },
+  OPS: Record<string, number>,
+): Promise<Scan[] | "unreadable"> {
+  const list = await page.getOperatorList()
+  const [x0 = 0, y0 = 0, x1 = 612, y1 = 792] = page.view
+  const area = Math.abs((x1 - x0) * (y1 - y0)) || 612 * 792
+  const stack: Matrix[] = []
+  let matrix = IDENTITY
+  const placed: { image: unknown; mask: boolean; matrix: Matrix; share: number }[] = []
+  for (let index = 0; index < list.fnArray.length; index++) {
+    const op = list.fnArray[index]
+    const args = list.argsArray[index] ?? []
+    if (op === OPS.save) stack.push(matrix)
+    else if (op === OPS.restore) matrix = stack.pop() ?? IDENTITY
+    else if (op === OPS.transform) matrix = multiply(args as unknown as Matrix, matrix)
+    else if (op === OPS.paintFormXObjectBegin) {
+      stack.push(matrix)
+      // The form's own matrix, which pdf.js may hand over as a typed array.
+      const form = args[0] as ArrayLike<number> | null | undefined
+      if (form?.length === 6) matrix = multiply(Array.from(form) as unknown as Matrix, matrix)
+    } else if (op === OPS.paintFormXObjectEnd) matrix = stack.pop() ?? IDENTITY
+    else if (op === OPS.paintImageXObject || op === OPS.paintInlineImageXObject || op === OPS.paintImageMaskXObject) {
+      // The unit square's area on the page is the determinant of the matrix.
+      const share = Math.abs(matrix[0] * matrix[3] - matrix[1] * matrix[2]) / area
+      if (share >= PIECE_SHARE) placed.push({ image: args[0], mask: op === OPS.paintImageMaskXObject, matrix, share })
+    }
+  }
+  if (placed.reduce((sum, each) => sum + each.share, 0) < SCAN_SHARE) return []
+  if (placed.length > MAX_SCANS) return "unreadable"
+  const found: Scan[] = []
+  for (const each of placed) {
+    // An image XObject, and a mask's data, are held by id in the page's objects; an inline image is in the operator.
+    const held = typeof each.image === "string" ? await objectOf(page, each.image) : each.image
+    const data = isPixels(held) ? held : undefined
+    const masked =
+      data === undefined && held !== null && typeof held === "object" && "data" in held && typeof held.data === "string"
+        ? await objectOf(page, held.data)
+        : undefined
+    const pixels = data ?? (isPixels(masked) ? masked : undefined)
+    if (pixels === undefined) return "unreadable"
+    // Pixels an inch up the image, from the height it is printed at.
+    const [, , c, d] = each.matrix
+    const inches = Math.hypot(c, d) / 72
+    const dpi = inches > 0 ? pixels.height / inches : undefined
+    const image = Ocr.grey(each.mask ? { ...pixels, kind: 1 } : pixels)
+    found.push({ image: Ocr.shrink(dpi === undefined ? image : { ...image, dpi }), matrix: each.matrix })
+  }
+  return found
+}
+
+interface Objects {
+  get(id: string, callback: (value: unknown) => void): void
+}
+
+/** An object pdf.js holds by id: the page's own, or, for an image used on many pages (`g_`), the document's. */
+function objectOf(page: { readonly objs: Objects; readonly commonObjs: Objects }, id: string) {
+  return new Promise<unknown>((resolve) => (id.startsWith("g_") ? page.commonObjs : page.objs).get(id, resolve))
+}
+
+function isPixels(value: unknown): value is Parameters<typeof Ocr.grey>[0] {
+  if (value === null || typeof value !== "object") return false
+  const { width, height, data } = value as { width?: unknown; height?: unknown; data?: unknown }
+  return (
+    typeof width === "number" &&
+    typeof height === "number" &&
+    (data instanceof Uint8Array || data instanceof Uint8ClampedArray) &&
+    width > 0 &&
+    height > 0
+  )
+}
+
+/**
+ * Reads a page's scans and places each line on the page: its box mapped from the image's pixels (origin top left,
+ * y down) through the image's matrix to PDF user space, with its bottom on the line's baseline and its height its
+ * type size, as a text layer's lines are measured.
+ */
+async function recognise(engine: Ocr.Engine, images: readonly Scan[], page: number): Promise<Line[]> {
+  const lines: Line[] = []
+  for (const { image, matrix } of images) {
+    const [a, b, c, d, e, f] = matrix
+    const at = (x: number, y: number) => {
+      const u = x / image.width
+      const v = 1 - y / image.height
+      return [a * u + c * v + e, b * u + d * v + f] as const
+    }
+    // Points per pixel up the image.
+    const scale = Math.hypot(c, d) / image.height
+    for (const line of await engine.read(image)) {
+      const [left, top, right] = line.box
+      const corners = [at(left, top), at(right, top), at(left, line.baseline), at(right, line.baseline)]
+      const xs = corners.map(([x]) => x)
+      const base = Math.min(at(left, line.baseline)[1], at(right, line.baseline)[1])
+      const size = round(line.size * scale)
+      lines.push({
+        text: requote(line.text),
+        page,
+        size,
+        box: [round(Math.min(...xs)), round(base), round(Math.max(...xs)), round(base + size)],
+        ocr: true,
+      })
+    }
+  }
+  return lines
+}
+
+/**
+ * Tesseract reads a printed opening double quote as cent signs (`¢¢ the organic`, `1¢¢ Darwin's`, `¢ the`). A lone
+ * cent sign after a figure is a price (`10¢ per bushel`) and is kept.
+ */
+export function requote(text: string) {
+  return text.replace(/(?:¢[¢‘’']|(?<!\d)¢)(?=\s?["“‘]?\p{L})/gu, "“")
 }
 
 /**
@@ -545,6 +841,14 @@ const FOOTNOTE_START = /^(?:\d{1,3}|[*†‡§¹²³⁴⁵⁶⁷⁸⁹⁰]+)(?=[
  */
 const OCR_FOOTNOTE_START =
   /^(?:\d{1,3}|[*†‡§¹²³⁴⁵⁶⁷⁸⁹⁰]+|[Il'’°]\s?(?=["“‘\s]*\p{Lu})|[a-e]\s(?=\p{Lu}))(?=[\s\p{L}("“‘'])/u
+/**
+ * Our own OCR reads a superscript note number as a stray mark as well: `! New York`, `® Bul. 195`, `YE. A. Ross` (a
+ * superscript 1 before an initial). Only a line Tesseract read is tested for these.
+ */
+const READ_FOOTNOTE_START = /^(?:[!®©¢°*]\s?(?=["“‘]?[\p{Lu}\d])|Y(?=\p{Lu}\.))/u
+
+const startsNote = (line: Line) =>
+  OCR_FOOTNOTE_START.test(line.text) || (line.ocr === true && READ_FOOTNOTE_START.test(line.text))
 
 /**
  * The lines that are footnotes. On each page, the candidates are the lines set smaller than the body that sit below
@@ -610,14 +914,14 @@ function footnotes(lines: readonly Line[], body: number, leading: number) {
         leading > 0 &&
         above.box[1] - top.box[1] <= pitch * 1.25 &&
         above.box[1] - top.box[1] < leading * 0.8 &&
-        OCR_FOOTNOTE_START.test(above.text)
+        startsNote(above)
       )
         column.unshift(above)
       // The first note is the first line that starts like one. Further down than the top, that needs a second sign,
       // or a quoted list's `705 in good standing` would pass: the line before ends a sentence, or a gap wider than
       // the spacing of the lines after it sets it apart.
       const first = column.findIndex((line, at) => {
-        if (!OCR_FOOTNOTE_START.test(line.text)) return false
+        if (!startsNote(line)) return false
         const before = column[at - 1]
         const after = column[at + 1]
         if (before === undefined || SENTENCE_END.test(before.text)) return true

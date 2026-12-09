@@ -1318,6 +1318,67 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
+  it.effect("round-trips an advisor consultation, whose advice is encrypted", () =>
+    Effect.gen(function* () {
+      const compatible = LanguageModel.make({
+        id: "custom-model",
+        provider: "custom-anthropic",
+        api: Api.http({
+          name: "messages",
+          kind: "language",
+          protocol: AnthropicMessages.protocol,
+          path: "/messages",
+          framing: AnthropicMessages.framing,
+        }).with({
+          baseURL: "https://compatible.test/v1",
+          auth: Auth.header("x-api-key", "test"),
+          metadataKey: "custom-anthropic",
+        }),
+      })
+      const advice = { type: "advisor_redacted_result", encrypted_content: "opaque_advice", stop_reason: "end_turn" }
+      const response = yield* generateResponse(ai.request({ model: compatible, prompt: "Plan." })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              { type: "message_start", message: { usage: { input_tokens: 5 } } },
+              {
+                type: "content_block_start",
+                index: 0,
+                content_block: { type: "server_tool_use", id: "srvtoolu_1", name: "advisor", input: {} },
+              },
+              { type: "content_block_stop", index: 0 },
+              {
+                type: "content_block_start",
+                index: 1,
+                content_block: { type: "advisor_tool_result", tool_use_id: "srvtoolu_1", content: advice },
+              },
+              { type: "content_block_stop", index: 1 },
+              { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+              { type: "message_stop" },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.message.content).toMatchObject([
+        { type: "tool-call", id: "srvtoolu_1", name: "advisor", providerExecuted: true },
+        { type: "tool-result", name: "advisor", providerExecuted: true },
+      ])
+      const prepared = yield* compileRequest(
+        ai.request({ model: compatible, messages: [response.message], cache: "none" }),
+      )
+      expect(prepared.body.messages).toEqual([
+        {
+          role: "assistant",
+          content: [
+            { type: "server_tool_use", id: "srvtoolu_1", name: "advisor", input: {} },
+            { type: "advisor_tool_result", tool_use_id: "srvtoolu_1", content: advice },
+          ],
+        },
+      ])
+    }),
+  )
+
   it.effect("preserves a reasoning signature when message_stop closes the block", () =>
     Effect.gen(function* () {
       const compatible = LanguageModel.make({

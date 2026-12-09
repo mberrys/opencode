@@ -619,11 +619,21 @@ function migrateProviders(value: unknown, diagnostics: Diagnostic[]) {
     const provider = decodeValue(ConfigProviderV1.Info, raw, path, diagnostics)
     if (provider === undefined) return []
     const destination = ConfigMigrateV1.providerID(name)
+    const migrated = ConfigMigrateV1.migrateProvider(name, provider)
+    // `settings` is the native name for what the legacy key calls `options`. The legacy schema does not know it, so it
+    // used to be dropped without a word (`provider.anthropic.settings.baseURL` had no effect). Honour it over `options`.
+    const settings =
+      isRecord(raw) && own(raw, "settings")
+        ? decodeValue(ConfigProvider.Settings, raw.settings, [...path, "settings"], diagnostics)
+        : undefined
     return [
       {
         name,
         destination,
-        provider: canonical(ConfigProvider.Info, ConfigMigrateV1.migrateProvider(name, provider)),
+        provider: canonical(
+          ConfigProvider.Info,
+          settings === undefined ? migrated : { ...migrated, settings: { ...migrated.settings, ...settings } },
+        ),
       },
     ]
   })

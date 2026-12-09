@@ -148,7 +148,11 @@ type AnthropicServerToolUseBlock = Omit<AnthropicToolUseBlock, "type"> & { reado
 // structured result into the assistant turn — there is no client tool_result
 // round-trip. We round-trip the structured `content` payload as opaque JSON so
 // the next request can echo it back when continuing the conversation.
-type AnthropicServerToolResultType = "web_search_tool_result" | "code_execution_tool_result" | "web_fetch_tool_result"
+type AnthropicServerToolResultType =
+  | "web_search_tool_result"
+  | "code_execution_tool_result"
+  | "web_fetch_tool_result"
+  | "advisor_tool_result"
 
 type AnthropicServerToolResultBlock = {
   readonly type: AnthropicServerToolResultType
@@ -538,6 +542,7 @@ const serverToolResultType = (name: string): AnthropicServerToolResultType | und
   if (name === "web_search") return "web_search_tool_result"
   if (name === "code_execution") return "code_execution_tool_result"
   if (name === "web_fetch") return "web_fetch_tool_result"
+  if (name === "advisor") return "advisor_tool_result"
   return undefined
 }
 
@@ -1094,6 +1099,7 @@ const SERVER_TOOL_RESULT_NAMES: Record<AnthropicServerToolResultType, string> = 
   web_search_tool_result: "web_search",
   code_execution_tool_result: "code_execution",
   web_fetch_tool_result: "web_fetch",
+  advisor_tool_result: "advisor",
 }
 
 const isServerToolResultType = (type: string): type is AnthropicServerToolResultType => type in SERVER_TOOL_RESULT_NAMES

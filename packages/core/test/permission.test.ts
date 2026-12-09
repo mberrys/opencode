@@ -1529,3 +1529,42 @@ describe("shell scanner permission impact", () => {
     }),
   )
 })
+
+describe("unattended sessions", () => {
+  it.effect(
+    "denies an unattended session's asks without queueing a prompt, even with nothing providing Unattended",
+    () =>
+      Effect.gen(function* () {
+        const sessionID = Session.ID.make("ses_unattended")
+        yield* setup([{ action: "read", resource: "*", effect: "ask" }], sessionID)
+        const { db } = yield* Database.Service
+        yield* db
+          .update(SessionTable)
+          .set({ metadata: { unattended: true } })
+          .where(eq(SessionTable.id, sessionID))
+          .run()
+          .pipe(Effect.orDie)
+        const service = yield* Permission.Service
+        const bus = yield* Bus.Service
+        const asked: unknown[] = []
+        const unsubscribe = yield* bus.listen((event) =>
+          Effect.sync(() => {
+            if (event.type === Permission.Event.Asked.type) asked.push(event.data)
+          }),
+        )
+        yield* Effect.addFinalizer(() => unsubscribe)
+        yield* setup([{ action: "read", resource: "*", effect: "ask" }])
+        expect((yield* service.ask(assertion({ sessionID }))).effect).toBe("deny")
+        const error = yield* service.assert(assertion({ sessionID })).pipe(Effect.flip)
+        expect(error).toBeInstanceOf(Permission.BlockedError)
+        expect(error.message).toContain("nobody is present")
+        expect(asked).toEqual([])
+        expect(yield* service.list()).toEqual([])
+        // A configured allow still allows, and a session without the mark still asks.
+        yield* setRules([{ action: "read", resource: "*", effect: "allow" }])
+        yield* service.assert(assertion({ sessionID }))
+        yield* setRules([{ action: "read", resource: "*", effect: "ask" }])
+        expect((yield* service.ask(assertion())).effect).toBe("ask")
+      }),
+  )
+})

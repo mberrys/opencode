@@ -6,6 +6,15 @@ import { Ref } from "./ref.js"
 
 export const CONTRACT = "research-record@1"
 
+/**
+ * The contract's revision. A revision only adds variants to a closed union; every revision written under an earlier
+ * one still parses, with the same id. Changing an existing variant or field needs a new schema, never a revision.
+ * Revision 2 added the `integrity` and `disputed-part` judgments and the `integrity-acceptance` decision.
+ * Revision 3 let a digest name SHA3-256 as well as SHA-256 (`sha3-256:`). A project uses one algorithm throughout, and a
+ * revision whose digests name two is refused. Every revision 2 record is a SHA-256 record and keeps its ids.
+ */
+export const REVISION = 3
+
 const check = <T>(predicate: (value: T) => boolean, message: string) =>
   Schema.makeFilter<T>((value) => predicate(value) || message)
 
@@ -28,7 +37,9 @@ const Time = Schema.String.check(
     "an RFC 3339 UTC time",
   ),
 )
-const Digest = Schema.String.check(check(Canonical.isDigest, "sha256: followed by 64 lowercase hex digits"))
+const Digest = Schema.String.check(
+  check(Canonical.isDigest, "sha256: or sha3-256: followed by 64 lowercase hex digits"),
+)
 const None = Schema.Literal("none")
 const orNone = <S extends Schema.Top>(schema: S) => Schema.Union([schema, None])
 
@@ -161,6 +172,16 @@ export const Judgment = Schema.Union([
   }),
   judged("metadata", { source: Ref.Exact, field: Name, value: Schema.Json }),
   judged("lens-choice", { subject: Schema.NonEmptyArray(Ref.Exact), chosen: orNone(LensPin) }),
+  // Revision 2: a model-judged integrity verdict (#63: the critic's thin-evidence call, later the strawman check). The deterministic checks
+  // are the program's measurements and are recorded as artifacts, never as an agent's judgment.
+  judged("integrity", {
+    mode: Name,
+    verdict: Schema.Literals(["pass", "fail"]),
+    rests: Schema.NonEmptyArray(Ref.Exact),
+  }),
+  // Revision 2: which words of the claim a detractor disputes, copied exactly, hedges included, so a detractor is held
+  // to the claim as it was made. The graph refuses a part the claim's text does not contain.
+  judged("disputed-part", { evidence: Ref.Exact, part: Name }),
 ])
 
 const Attestation = Schema.Struct({ level: Schema.Literals(["tty", "tui-gesture", "unattested"]), surface: Name })
@@ -183,6 +204,15 @@ export const Decision = Schema.Union([
     overrides: orNone(Ref.Exact),
   }),
   ruled("lens-adoption", { manifest: Ref.Exact, ruling: Schema.Literals(["adopt", "reject"]) }),
+  // Revision 2: the researcher accepts one integrity finding in a run, having read the verdict that reported it. It
+  // stands only while the finding still rests on the same revisions (`rests`), so changed evidence reopens it.
+  ruled("integrity-acceptance", {
+    protocol: Ref.Exact,
+    check: Name,
+    finding: Name,
+    rests: Digest,
+    verdict: Ref.Exact,
+  }),
 ])
 
 export const Protocol = Schema.Struct({
@@ -310,6 +340,11 @@ export type PreimageOf<K extends Kind> = Extract<Preimage, { kind: K }>
 export type Revision<K extends Kind = Kind> = PreimageOf<K> & { readonly revisionId: Canonical.Digest }
 export type Body<K extends Kind> = PreimageOf<K>["body"]
 
+const typesOf = (union: { readonly members: readonly Schema.Top[] }) =>
+  union.members.map((member) => (member as unknown as { fields: { type: { literal: string } } }).fields.type.literal)
+const JUDGMENTS: readonly string[] = typesOf(Judgment)
+const DECISIONS: readonly string[] = typesOf(Decision)
+
 const FIELDS = ["projectId", "kind", "schema", "objectId", "parent", "author", "context", "body"] as const
 const decodePreimage = Schema.decodeUnknownExit(Preimage, { onExcessProperty: "error" })
 
@@ -318,6 +353,15 @@ export function parsePreimage(input: unknown): Preimage {
   Canonical.json(input)
   const kind = kindOf(input)
   const result = decodePreimage(input)
+  if (result._tag === "Failure" && (kind === "judgment" || kind === "decision")) {
+    const body = (input as { readonly body?: unknown }).body
+    const type = Canonical.isPlainObject(body) ? body.type : undefined
+    if (typeof type === "string" && !(kind === "judgment" ? JUDGMENTS : DECISIONS).includes(type))
+      throw new ContractError(
+        "unsupported-schema",
+        `${kind} type ${type} is not in revision ${REVISION} of ${CONTRACT}; a reader of a later revision may know it`,
+      )
+  }
   if (result._tag === "Failure")
     throw new ContractError("invalid-record", `not a valid ${kind}@1 revision: ${String(result.cause)}`)
   const preimage = result.value
@@ -337,9 +381,10 @@ export function parse(input: unknown): Revision {
     throw new ContractError("invalid-record", "a revision has a revisionId")
   const { revisionId, ...rest } = input
   const preimage = parsePreimage(rest)
-  if (revisionId !== Canonical.digest(preimage))
+  if (!Canonical.isDigest(revisionId) || !Canonical.digestMatches(preimage, revisionId))
     throw new ContractError("digest-mismatch", "revisionId is not the digest of the revision's preimage")
-  return { ...preimage, revisionId: revisionId as Canonical.Digest }
+  assertAlgorithm(preimage, Canonical.algorithmOf(revisionId))
+  return { ...preimage, revisionId }
 }
 
 const decodeSelector = Schema.decodeUnknownExit(Selector, { onExcessProperty: "error" })
@@ -356,10 +401,56 @@ export function parseSelector(input: unknown): Selector {
   return result.value
 }
 
-/** Builds a revision from a preimage, parsing it first. */
-export function create(input: unknown): Revision {
+/** Builds a revision from a preimage, parsing it first. Its id is hashed with `algorithm`, which is the project's. */
+export function create(input: unknown, algorithm: Canonical.Algorithm = Canonical.DEFAULT_ALGORITHM): Revision {
   const preimage = parsePreimage(input)
-  return { ...preimage, revisionId: Canonical.digest(preimage) }
+  assertAlgorithm(preimage, algorithm)
+  return { ...preimage, revisionId: Canonical.digest(preimage, algorithm) }
+}
+
+/**
+ * The digests a revision names besides its own id: the files it cites, the exact revisions it depends on, a decision's
+ * object id, an integrity acceptance's `rests`, its skill and lens pins, and the works a `lens-works-missing` refusal
+ * names. In one project they all use the project's algorithm.
+ */
+export function digests(revision: Preimage): readonly Canonical.Digest[] {
+  const named = [
+    ...blobs(revision),
+    ...refs(revision).map((dependency) => dependency.ref.revisionId),
+    ...(revision.parent === "none" ? [] : [revision.parent.revisionId]),
+    ...(revision.kind === "decision" ? [revision.objectId] : []),
+    ...(revision.kind === "decision" && revision.body.type === "integrity-acceptance" ? [revision.body.rests] : []),
+    ...pins(revision),
+    ...missing(revision),
+  ]
+  return named.filter(Canonical.isDigest)
+}
+
+/** The works a refused receipt says a lens lacked. They are absent by definition, so `blobs` leaves them out. */
+function missing(revision: Preimage): readonly string[] {
+  if (revision.kind !== "receipt" || revision.body.outcome.status !== "refused") return []
+  const refusal = revision.body.outcome.refusal
+  return refusal.code === "lens-works-missing" ? refusal.missing : []
+}
+
+/** The skill and lens pins a revision carries: a receipt's, a lens choice's and a lens setting's. */
+function pins(revision: Preimage): readonly string[] {
+  const lens = (pin: LensPin | "none") => (pin === "none" ? [] : [pin.digest])
+  if (revision.kind === "receipt")
+    return [...revision.body.skills.map((pin) => pin.digest), ...revision.body.lenses.map((pin) => pin.digest)]
+  if (revision.kind === "judgment" && revision.body.type === "lens-choice") return lens(revision.body.chosen)
+  if (revision.kind === "decision" && revision.body.type === "lens-setting") return lens(revision.body.lens)
+  return []
+}
+
+/** Refuses a revision that names a digest of another algorithm than `algorithm`. */
+export function assertAlgorithm(revision: Preimage, algorithm: Canonical.Algorithm) {
+  const other = digests(revision).find((digest) => Canonical.algorithmOf(digest) !== algorithm)
+  if (other !== undefined)
+    throw new ContractError(
+      "algorithm-mismatch",
+      `the revision is hashed with ${algorithm} but names ${other}; a project uses one hash algorithm`,
+    )
 }
 
 export function refOf(revision: Revision): Ref.Exact {
@@ -370,8 +461,11 @@ export function refOf(revision: Revision): Ref.Exact {
  * A decision's object id is derived from what it rules on, so the object's head is the latest ruling on that subject
  * and two rulings on one subject can never sit side by side as separate objects.
  */
-export function decisionObjectId(decision: Body<"decision">) {
-  return Canonical.digest({ type: decision.type, subject: subjectOf(decision) })
+export function decisionObjectId(
+  decision: Body<"decision">,
+  algorithm: Canonical.Algorithm = Canonical.DEFAULT_ALGORITHM,
+) {
+  return Canonical.digest({ type: decision.type, subject: subjectOf(decision) }, algorithm)
 }
 
 function subjectOf(decision: Body<"decision">) {
@@ -380,6 +474,7 @@ function subjectOf(decision: Body<"decision">) {
   if (decision.type === "challenge-ruling") return [decision.challenge.objectId]
   if (decision.type === "metadata") return [decision.source.objectId, decision.field]
   if (decision.type === "lens-setting") return decision.subject.map((ref) => ref.objectId)
+  if (decision.type === "integrity-acceptance") return [decision.protocol.objectId, decision.check, decision.finding]
   return [decision.manifest.objectId]
 }
 
@@ -415,10 +510,12 @@ export function refs(revision: Preimage): readonly Dependency[] {
   if (revision.kind === "judgment") {
     const judgment = revision.body
     if (judgment.type === "screening") return [to(judgment.source, "source"), to(judgment.protocol, "protocol")]
-    if (judgment.type === "support" || judgment.type === "challenge") return [to(judgment.evidence, "evidence")]
+    if (judgment.type === "support" || judgment.type === "challenge" || judgment.type === "disputed-part")
+      return [to(judgment.evidence, "evidence")]
     if (judgment.type === "gap")
       return [to(judgment.protocol, "protocol"), ...judgment.searched.map((ref) => to(ref, "receipt"))]
     if (judgment.type === "metadata") return [to(judgment.source, "source")]
+    if (judgment.type === "integrity") return judgment.rests.map((ref) => to(ref, ...ANY))
     return judgment.subject.map((ref) => to(ref, ...ANY))
   }
   if (revision.kind === "decision") {
@@ -433,6 +530,8 @@ export function refs(revision: Preimage): readonly Dependency[] {
         ...decision.subject.map((ref) => to(ref, ...ANY)),
         ...(decision.overrides === "none" ? [] : [to(decision.overrides, "judgment")]),
       ]
+    if (decision.type === "integrity-acceptance")
+      return [to(decision.protocol, "protocol"), to(decision.verdict, "artifact")]
     return [to(decision.manifest, "artifact")]
   }
   if (revision.kind === "artifact") return revision.body.inputs.map((ref) => to(ref, ...ANY))
@@ -496,13 +595,15 @@ export function about(revision: Preimage) {
   const targets =
     judgment.type === "screening"
       ? [judgment.source.objectId, judgment.protocol.objectId]
-      : judgment.type === "support" || judgment.type === "challenge"
+      : judgment.type === "support" || judgment.type === "challenge" || judgment.type === "disputed-part"
         ? [judgment.evidence.objectId]
         : judgment.type === "gap"
           ? [judgment.protocol.objectId, judgment.subquestion]
           : judgment.type === "metadata"
             ? [judgment.source.objectId, judgment.field]
-            : judgment.subject.map((ref) => ref.objectId)
+            : judgment.type === "integrity"
+              ? [judgment.mode, ...judgment.rests.map((ref) => ref.objectId)]
+              : judgment.subject.map((ref) => ref.objectId)
   return Canonical.json([judgment.type, ...targets])
 }
 
@@ -549,11 +650,19 @@ function validate(revision: Preimage) {
   if (revision.kind === "artifact") unique(revision.body.inputs.map(Ref.key), "inputs")
   if (revision.kind === "judgment" && revision.body.type === "gap") sortedRefs(revision.body.searched, "searched")
   if (revision.kind === "judgment" && revision.body.type === "lens-choice") sortedRefs(revision.body.subject, "subject")
+  if (revision.kind === "judgment" && revision.body.type === "integrity") sortedRefs(revision.body.rests, "rests")
   if (revision.kind === "decision") {
-    if (revision.objectId !== decisionObjectId(revision.body))
+    // The object id names its own algorithm; `parse` checks that it is the revision's.
+    if (
+      !Canonical.isDigest(revision.objectId) ||
+      revision.objectId !== decisionObjectId(revision.body, Canonical.algorithmOf(revision.objectId))
+    )
       throw new ContractError("invalid-record", "a decision's object id is derived from its type and subject")
     if (revision.body.type === "adoption") sortedRefs(revision.body.evidence, "evidence")
     if (revision.body.type === "lens-setting") sortedRefs(revision.body.subject, "subject")
+    // Accepting a failure is a ruling with consequences, so it says why.
+    if (revision.body.type === "integrity-acceptance" && revision.body.reason.trim() === "")
+      refuse("an integrity acceptance gives its reason")
   }
   if (revision.kind === "receipt") {
     const body = revision.body
@@ -603,9 +712,13 @@ function kindOf(input: unknown) {
   return input.kind as Kind
 }
 
-/** The digest of a skill: the canonical digest of its `{ path: blobDigest }` file map. */
-export function skillDigest(files: Readonly<Record<string, Uint8Array>>) {
+/** The digest of a skill: the canonical digest of its `{ path: blobDigest }` file map, in the project's algorithm. */
+export function skillDigest(
+  files: Readonly<Record<string, Uint8Array>>,
+  algorithm: Canonical.Algorithm = Canonical.DEFAULT_ALGORITHM,
+) {
   return Canonical.digest(
-    Object.fromEntries(Object.entries(files).map(([path, bytes]) => [path, Canonical.blobDigest(bytes)])),
+    Object.fromEntries(Object.entries(files).map(([path, bytes]) => [path, Canonical.blobDigest(bytes, algorithm)])),
+    algorithm,
   )
 }

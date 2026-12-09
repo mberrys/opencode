@@ -835,6 +835,28 @@ describe("ConfigNormalize", () => {
     expect(result.encoded.providers).not.toHaveProperty(["untouched", "compatibility"])
   })
 
+  test("honours native settings written under the legacy provider key, over its options", () => {
+    const result = normalized({
+      provider: {
+        anthropic: { settings: { baseURL: "https://proxy.test/anthropic" } },
+        mixed: {
+          options: { baseURL: "https://options.test/v1", timeout: 5 },
+          settings: { baseURL: "https://settings.test/v1" },
+        },
+      },
+    })
+    expect(result.encoded.providers).toMatchObject({
+      anthropic: { settings: { baseURL: "https://proxy.test/anthropic" } },
+      mixed: { settings: { baseURL: "https://settings.test/v1" } },
+    })
+  })
+
+  test("reports malformed native settings under the legacy provider key and keeps the provider", () => {
+    const result = normalized({ provider: { anthropic: { settings: "https://proxy.test" } } })
+    expect(result.encoded.providers).toHaveProperty("anthropic")
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ path: ["provider", "anthropic", "settings"] }))
+  })
+
   test("invalid legacy provider overlays skip only that provider", () => {
     const result = normalized({
       provider: {
