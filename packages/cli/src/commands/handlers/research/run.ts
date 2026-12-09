@@ -5,9 +5,10 @@ import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { ServerConnection } from "../../../services/server-connection"
 import { waitForPlugins } from "../../../services/plugin-startup"
+import { Arm } from "@opencode/research/arm"
 import { Evidence } from "@opencode/research/evidence"
 import { UNATTENDED } from "@opencode/schema/session-metadata"
-import { open, runsSince } from "./shared"
+import { open, runsSince, short } from "./shared"
 import { Preflight } from "./preflight"
 
 const AGENT_WAIT = Duration.seconds(30)
@@ -66,7 +67,16 @@ export default Runtime.handler(
         runNonInteractive(
           {
             server,
-            message: [["Research this question:", "", input.question.join(" "), "", ...PROMPT].join("\n")],
+            // The lean arm (Freehand A/B) sends the question alone: how to work is the lead's to decide.
+            message: [
+              [
+                "Research this question:",
+                "",
+                input.question.join(" "),
+                "",
+                ...(Arm.current() === "lean" ? Arm.LEAN_RUN : PROMPT),
+              ].join("\n"),
+            ],
             continue: false,
             session: undefined,
             fork: false,
@@ -117,7 +127,7 @@ export default Runtime.handler(
     if (unanswered.length === 0) return
     yield* Effect.sync(() => {
       process.stderr.write(
-        `${unanswered.map((item) => item.run).join(", ")} ended without an answer: answered plus disclosed must equal asked. See research_status, or \`opencode research show\` for the protocol.\n`,
+        `${unanswered.map((item) => `run ${short(item.run)}`).join(", ")} ended without an answer: answered plus disclosed must equal asked. See research_status, or \`opencode research show\` for the protocol.\n`,
       )
       process.exitCode = 2
     })

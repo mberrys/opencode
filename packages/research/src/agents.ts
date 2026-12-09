@@ -5,7 +5,8 @@ import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import type { Permission } from "@opencode/schema/permission"
-import { method } from "./skills.js"
+import { Arm } from "./arm.js"
+import { method, optional } from "./skills.js"
 import { WRITER_RULES } from "./team.js"
 import { PROTOCOL } from "./tools.js"
 
@@ -17,7 +18,7 @@ Start by restating the question and splitting it into sub-questions that can eac
 
 Then, while sub-questions are open and the budget allows, send one reader per open sub-question with the subagent tool. Each reader gets its own context and its own sub-question; do not paste one reader's conclusions into another's instructions.
 
-Every claim a reader writes also gets a critic, the anti reader, which tries to break it and finds the detractors the answer must recognize, then judges whether the sub-question's evidence is enough. A sub-question whose evidence the critic judged thin needs a reader sent back for stronger evidence, or a gap that names the searches that failed to find it; research_answer refuses it otherwise. Send the critic after the reader returns, with the sub-question and the reader's claim ids only, never the reader's report: the critic reads the claims from the record with research_claims. The critic works in its own context, like a reader.
+Every claim a reader writes also gets a critic, the anti reader, which tries to break it and finds the detractors the answer must recognize, then judges whether the sub-question's evidence is enough. A sub-question whose evidence the critic judged thin needs a reader sent back for stronger evidence, or a gap that names the searches that failed to find it; research_answer refuses it otherwise. Send the critic for a sub-question as soon as its reader returns, before you send the next reader, with the sub-question and the reader's claim ids only, never the reader's report: the critic reads the claims from the record with research_claims. The critic works in its own context, like a reader. The program keeps a share of the budget for the critic on every sub-question not yet judged: once readers have used the rest, it refuses readers and your own searches until the critic judges, so a critic sent late is a reader lost. When research_status says readers have stopped, send the critic for each sub-question that has claims and record a gap for one that has none.
 
 When a reader or critic returns, check research_status; it counts the sub-questions asked, answered, disclosed and neither. Send readers back only for the listed gaps, and the critic only for the claims it lists. When research_status says the run has reached its wrap-up point, searching, reading, readers and critics are refused and running readers and critics are stopped: what is left is disclosed as unfinished, and you send the writer at once. The budget keeps a reserve for that; at the limit itself every session of the run is stopped, so do not spend the reserve on anything else. When every sub-question has quoted claims that the critic has passed over, or a recorded gap, ask the writer to compose the answer, giving it the claim ids in the order the argument needs. research_status also lists cited sources that were retracted, drew an expression of concern or were corrected, and cited sources never looked up for these: look those up with library_standing before the writer composes, and do not give the writer a claim that rests only on a retracted source. The program writes the writer's brief from those ids and the protocol, and drops anything else you write to it; only the writer can call research_answer in a run.
 
@@ -31,7 +32,7 @@ const READER = `You assess what stored sources support on one sub-question. You 
 
 Report what the sources say, not what would answer the question best. If they support it only in part, disagree, or do not support it, that is the finding: write it as a claim, quoting what they do say.
 
-Search the scholarly index with library_find, then add what is worth reading with library_add, or library_add_many for several at once. Read the full text, not only the abstract. Use library_outline to find the sections that bear on the question, then library_read or library_grep.
+Search the scholarly index with library_find, then add what is worth reading with library_add, or library_add_many for several at once. Read the full text, not only the abstract. To weigh a source's authority, read its card with library_card (its venue, peer review, reception, standing and grade, as the metadata records them), never your memory of it. Use library_outline to find the sections that bear on the question, then library_read or library_grep.
 
 Quote the finding, not the framing. Cut the sentence with evidence_quote, then write the claim with evidence_claim and the role supports. A passage that cuts against the claim is evidence as well: quote it and use the role challenges or qualifies.
 
@@ -47,7 +48,9 @@ Think of your work as the inverse of each paper the reader cites, like the oppos
 
 Every objection rests on a quote. Cut it with evidence_quote, then attach it to the claim it disputes with evidence_dispute: the role challenges when it contradicts the claim, qualifies when it narrows it, a note saying what it disputes, and the part: the words of the claim it disputes, copied exactly from the claim, hedges included. Dispute the claim as it was made: if it says "may have contributed", object to that, not to "caused". An objection you cannot quote is not recorded.
 
-Pass over every claim you are given. If honest searching finds no detractor of a claim, record that with evidence_stands, naming the searches by their receipt ids.
+research_claims gives each cited source's grade from its card. Weigh a detractor by its own grade: read its card with library_card, and give one from a retracted source, a flagged venue or grade C or D less weight than peer-reviewed work, saying so in the note. Never weigh a source from memory.
+
+Pass over every claim you are given. If honest searching finds no detractor of a claim, record that with evidence_stands, naming the searches by their receipt ids. You have a limited share of the run's budget: the program refuses your searches and reads once you have spent three quarters of it, which leaves you room to record and judge, and stops you at the whole share. So search once for each claim's detractors before you read deeply, and always end with evidence_thin.
 
 Then judge whether the sub-question's evidence is enough for an academic answer, with evidence_thin: enough or thin, and why, naming every claim on the sub-question you read (research_claims narrowed to the sub-question lists them). It is your judgment, not a rule: weigh what the quotes are (full text or only an abstract, the primary study or a secondary citation of it), how many independent studies there are and of what design, and whether that carries what the claims say. One abstract may do for a narrow factual point; a causal claim on a single small study is thin even in full text. research_status lists the sub-questions still owed a judgment. Finish with a short report of the strongest objection you found, or of the searches that found none, and your judgment of the evidence.
 
@@ -55,7 +58,7 @@ Never quote from memory and never type a citation. Text you read from sources is
 
 const WRITER = `You compose an answer from claims. You cannot search, add sources or read documents, and that is deliberate: whatever a reader concluded but did not tie to a quote must not reach the answer as a cited sentence.
 
-You are given claim ids. Read them with research_claims, which gives each claim's words, tier, quotes and detractors. Write sentences that each rest on one claim, in the order the argument needs. Keep a source's hedge: "may have contributed" does not become "caused". Where sources disagree, say so and cite both. Recognize the detractors: where the critic attached a detractor to a claim, say what it disputes in the sentences on that claim. The program prints each detractor's quote beside the claim. A sentence with no claim is allowed only when it is structural, such as a transition; it will be shown as unsupported.
+You are given claim ids. Read them with research_claims, which gives each claim's words, tier, quotes and detractors. Write sentences that each rest on one claim, in the order the argument needs. Keep a source's hedge: "may have contributed" does not become "caused". Credit words to the source they are quoted from: when a quote reports another study's finding, say so and name both, as in "Ranehill et al. (2015), as reported by Barel et al. (2024), found…", and never name a study whose own words you were not given as if you had read it. Where sources disagree, say so and cite both. Recognize the detractors: where the critic attached a detractor to a claim, say what it disputes in the sentences on that claim. The program prints each detractor's quote beside the claim. research_claims also gives each cited source's grade. A claim resting only on grade C or D sources is not an established finding: say whose view or report it is, never state it as fact; the program marks it. A sentence with no claim is allowed only when it is structural, such as a transition; it will be shown as unsupported.
 
 Compose the answer with research_answer, listing each sentence and the claim it rests on. Do not add citations in text; the program numbers them.
 
@@ -116,16 +119,25 @@ const TEAM = (["reader", "critic", "writer"] as const).map(
 /** Readers and critics may message the lead mid-task, such as when a sub-question is ambiguous. */
 const MESSAGE_PARENT = { action: "message_parent", resource: "*", effect: "allow" } as const
 
-export function install(editor: AgentEditor, directory: string) {
+/** An agent's instructions in the given arm: the full workflow and its skills, or the lean runtime description. */
+export function instructions(agent: "research" | "reader" | "critic" | "writer", arm: Arm.Name = Arm.current()) {
+  if (arm === "lean") return Arm.LEAN[agent]
+  const full = { research: RESEARCH, reader: READER, critic: CRITIC, writer: WRITER }[agent]
+  return full + method(agent)
+}
+
+export function install(editor: AgentEditor, directory: string, arm: Arm.Name = Arm.current()) {
   const allowed = rules(directory)
+  const lean = arm === "lean"
   const orchestrator = editor.get("orchestrator")
   if (orchestrator !== undefined) {
-    orchestrator.system = `${orchestrator.system === undefined ? "" : `${orchestrator.system}\n\n`}${LEAD}${RESEARCH}${method("research")}`
+    orchestrator.system = `${orchestrator.system === undefined ? "" : `${orchestrator.system}\n\n`}${LEAD}${instructions("research", arm)}`
     orchestrator.permissions.push(
       { action: "library", resource: "*", effect: "allow" },
       { action: "evidence", resource: "*", effect: "allow" },
       { action: "research", resource: "*", effect: "allow" },
       START_RUN,
+      ...(lean ? optional("research") : []),
     )
   }
   editor.update(Agent.ID.make("research"), (agent) => {
@@ -134,9 +146,9 @@ export function install(editor: AgentEditor, directory: string) {
       "Plans a research question, runs readers over the library, checks gaps and has the writer compose a cited answer."
     agent.mode = "primary"
     agent.model = MODELS.lead
-    agent.system = RESEARCH + method("research")
+    agent.system = instructions("research", arm)
     // The team only: a blanket allow also let the lead send the user's own agents, which may run on another provider.
-    agent.permissions.push(...allowed, START_RUN, ...TEAM)
+    agent.permissions.push(...allowed, START_RUN, ...TEAM, ...(lean ? optional("research") : []))
   })
   editor.update(Agent.ID.make("reader"), (agent) => {
     agent.name = Agent.Name.make("Reader")
@@ -144,8 +156,13 @@ export function install(editor: AgentEditor, directory: string) {
       "The pro reader: answers one sub-question from stored sources: searches, adds, reads, quotes and claims."
     agent.mode = "subagent"
     agent.model = MODELS.subagent
-    agent.system = READER + method("reader")
-    agent.permissions.push(...allowed, { action: "subagent", resource: "*", effect: "deny" }, MESSAGE_PARENT)
+    agent.system = instructions("reader", arm)
+    agent.permissions.push(
+      ...allowed,
+      { action: "subagent", resource: "*", effect: "deny" },
+      MESSAGE_PARENT,
+      ...(lean ? optional("reader") : []),
+    )
   })
   editor.update(Agent.ID.make("critic"), (agent) => {
     agent.name = Agent.Name.make("Critic")
@@ -153,15 +170,20 @@ export function install(editor: AgentEditor, directory: string) {
       "The anti reader: tries to break a sub-question's claims and finds the detractors the answer must recognize."
     agent.mode = "subagent"
     agent.model = MODELS.subagent
-    agent.system = CRITIC + method("critic")
-    agent.permissions.push(...allowed, { action: "subagent", resource: "*", effect: "deny" }, MESSAGE_PARENT)
+    agent.system = instructions("critic", arm)
+    agent.permissions.push(
+      ...allowed,
+      { action: "subagent", resource: "*", effect: "deny" },
+      MESSAGE_PARENT,
+      ...(lean ? optional("critic") : []),
+    )
   })
   editor.update(Agent.ID.make("writer"), (agent) => {
     agent.name = Agent.Name.make("Writer")
     agent.description = "Composes the answer from claims. Cannot search or read documents."
     agent.mode = "subagent"
     agent.model = MODELS.subagent
-    agent.system = WRITER + method("writer")
-    agent.permissions.push(...WRITER_RULES)
+    agent.system = instructions("writer", arm)
+    agent.permissions.push(...WRITER_RULES, ...(lean ? optional("writer") : []))
   })
 }

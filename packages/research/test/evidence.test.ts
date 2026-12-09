@@ -168,6 +168,14 @@ describe("quoting and claiming", () => {
         subquestion: "trade",
       }),
     ).toThrow("no sub-question trade")
+    // The refusal names the ids to pass, since a reader briefed with a sub-question's text tends to pass the text.
+    expect(() =>
+      Evidence.claim(lib.store, call("session-reader", started.run), {
+        text: "Unions explain a fifth.",
+        evidence,
+        subquestion: "unions: what share of the rise do unions explain?",
+      }),
+    ).toThrow("it asks unions, education. Pass one of these ids alone")
   })
 })
 
@@ -373,9 +381,9 @@ describe("a run", () => {
       ],
     })
     expect(answered.markdown).toContain(
-      'detractor (challenges) of "Union decline explains about a fifth of the rise": critics point to trade rather than to union decline',
+      "The critic found this. Contradicts the claim (the part “Union decline explains about a fifth of the rise”): Critics point to trade rather than to union decline.",
     )
-    expect(answered.markdown).toContain("_The critic's search found no published detractor._")
+    expect(answered.markdown).toContain("The critic searched for sources that dispute this and found none.")
     expect(lib.store.verify().ok).toBe(true)
   })
 
@@ -423,13 +431,30 @@ describe("a run", () => {
         { text: "More work is needed." },
       ],
     })
-    expect(answered.markdown).toContain("## Gaps: what the sources could not answer")
+    expect(answered.markdown).toContain("## Unanswered questions")
+    // A source is named by what a reader knows it by, never by its record id: this file has no title or author.
+    expect(answered.markdown).toContain("Untitled local file (n.d.).")
+    expect(answered.markdown).not.toContain("source-")
     expect(answered.markdown).toContain(
-      "Union decline explains about a fifth of the rise. [1] _(C1, quoted)_ More work is needed. _(unsupported)_",
+      "Union decline explains about a fifth of the rise. [1, quoted] More work is needed. [**unsupported**]",
     )
-    expect(answered.markdown).toContain("Tier: **quoted**")
+    expect(answered.markdown).toContain("Quoted. The answer cites it once.")
     expect(answered.markdown).toContain("> Union decline explains about a fifth of the rise in wage inequality.")
-    expect(answered.markdown).toContain("## Open")
+    expect(answered.markdown).toContain("## Open items")
+    expect(answered.markdown).toContain(
+      "Note 1: no critic has searched yet for sources that dispute it. **[Run Critic Now]**",
+    )
+    expect(answered.markdown).not.toContain("Next step")
+    const page = Answer.render(lib.store, answered.answer, "fragment")
+    expect(page).toContain(
+      '<button type="button" class="chip chip-action" data-action="critic" data-note="1" data-text="Union decline explains about a fifth of the rise."',
+    )
+    expect(page).toContain('data-action="gap"')
+    expect(page).toContain("Find More Sources")
+    expect(page).toContain(
+      'data-prompt="Run the critic on this claim: “Union decline explains about a fifth of the rise.” It comes from the research on “Why did wage inequality rise?” Search for sources that dispute it."',
+    )
+    expect(answered.markdown).not.toContain(claimed.claim)
     const graph = lib.store.graph()
     const artifact = graph.heads(graph.lastSeq).find((entry) => entry.revision.objectId === answered.answer)!.revision
     expect(artifact).toMatchObject({ kind: "artifact", body: { transformation: "research.answer@1" } })
@@ -513,9 +538,11 @@ describe("a computation", () => {
       subquestion: "unions",
     })
     const answered = answer(run.lib, run.started.run, claimed.claim)
-    expect(answered.markdown).toContain("Union density fell by about two thirds. _(C1, computed)_")
-    expect(answered.markdown).toContain("Tier: **computed**")
-    expect(answered.markdown).toContain(`computation ${computed.computation}, supports`)
+    expect(answered.markdown).toContain("Union density fell by about two thirds. [1, computed]")
+    expect(answered.markdown).toContain("Computed. The answer cites it once.")
+    expect(answered.markdown).toContain(
+      "Calculation: `(before - after) / before * 100`, with after = 11, before = 35, gives 68.57.",
+    )
     expect(answered.markdown).not.toContain("does not replay")
     const checked = await Evidence.check(run.lib.store, run.started.run)
     expect(checked).toMatchObject({ record: { ok: true }, replay: { ok: true, mismatches: 0, unverifiable: 0 } })
@@ -578,8 +605,8 @@ describe("a computation", () => {
       .run(new TextEncoder().encode('{"expression":"1","inputs":{}}'), receipt.body.step.script.digest)
     raw.close()
     const markdown = refused(run.lib, run.started.run, claimed.claim)
-    expect(markdown).toContain("Tier: **unsupported**")
-    expect(markdown).toContain("the computation does not replay to its recorded result")
+    expect(markdown).toContain("Unsupported. The answer cites it once.")
+    expect(markdown).toContain("Rerunning it gives a different result from the recorded one.")
     expect((await Evidence.check(run.lib.store, run.started.run)).replay).toMatchObject({ ok: false, mismatches: 1 })
   })
 
@@ -615,7 +642,7 @@ describe("a computation", () => {
       text: "Union density fell by 99 percent.",
       evidence: [{ computation: artifact.objectId, role: "supports" }],
     })
-    expect(refused(run.lib, run.started.run, claimed.claim)).toContain("Tier: **unsupported**")
+    expect(refused(run.lib, run.started.run, claimed.claim)).toContain("Unsupported. The answer cites it once.")
     expect((await Evidence.check(run.lib.store, run.started.run)).replay.entries).toContainEqual(
       expect.objectContaining({ step: "script research.compute", status: "mismatch" }),
     )
@@ -770,19 +797,24 @@ describe("the answer renderer", () => {
       [undefined, "unsupported"],
     ])
     expect(run.written.markdown.match(/> Union density fell from 35% to 11% between 1979 and 2019\./g)).toHaveLength(1)
-    expect(run.written.markdown).toContain("Cited by sentences 1, 2.")
+    expect(run.written.markdown).toContain("The answer cites it twice.")
     // The stored answer renders the same Markdown later, with no session and no model.
     expect(AnswerRender.markdown(view)).toBe(run.written.markdown)
 
     const html = AnswerRender.html(view)
     expect(html.startsWith("<!DOCTYPE html>")).toBe(true)
-    expect(html.match(/<section class="claim" id="claim-1">/g)).toHaveLength(1)
+    expect(html.match(/<div class="note" id="note-1"/g)).toHaveLength(1)
     expect(
-      html.match(/<a class="claim-link" href="#claim-1">C1<\/a> <span class="tier tier-quoted">quoted<\/span>/g),
+      html.match(
+        /<a class="chip chip-quoted" href="#note-1"[^>]*><span class="chip-slot">1<\/span><span class="chip-label">quoted<\/span><\/a>/g,
+      ),
     ).toHaveLength(2)
-    expect(html).toContain('Unions will recover. <span class="tier tier-unsupported">unsupported</span>')
-    expect(html).toContain('<a href="#s-1">1</a>, <a href="#s-2">2</a>')
-    expect(html).toContain('<li id="ref-1" value="1">')
+    expect(html).toContain(
+      '<span class="sentence sentence-unsupported" id="s-3">Unions will recover.</span> <span class="chip chip-unsupported"',
+    )
+    expect(html).toContain('<a href="#s-1">first use</a> <a href="#s-2">second use</a>')
+    expect(html).toContain('<li id="source-1">')
+    expect(html).not.toContain(`>${run.claimed.claim}<`)
     expect(html).not.toContain("<script")
   })
 
@@ -837,6 +869,50 @@ describe("the answer renderer", () => {
     expect(html).not.toContain("<i>")
     expect(html).toContain("A &lt;script&gt;alert(1)&lt;/script&gt; sentence.")
     expect(html).toContain("<title>Is &lt;b&gt;this&lt;/b&gt; safe?</title>")
+  })
+
+  test("a claim resting only on grade C or D sources is marked, and each source shows its grade (#59)", () => {
+    const view: AnswerRender.View = {
+      answer: "artifact-1",
+      run: "run-1",
+      asOfSeq: 1,
+      sentences: [{ text: "Unions matter.", claim: 1, tier: "quoted", sources: [1], unbacked: [], weak: true }],
+      claims: [
+        {
+          number: 1,
+          id: "claim-1",
+          text: "Unions matter.",
+          tier: "quoted",
+          flags: [],
+          superseded: false,
+          critic: "none",
+          quotes: [{ source: 1, quote: "Unions matter.", role: "supports", detractor: false, note: "", verified: true }],
+          computations: [],
+          citedBy: [1],
+          weak: true,
+        },
+      ],
+      references: [
+        {
+          number: 1,
+          citation: "Doe (2020). A report.",
+          grade: "C",
+          use: "evidence",
+          rating: "grade C (a report from a body the metadata does not show as governmental or academic)",
+        },
+      ],
+      gaps: [],
+      open: [],
+      unfinished: [],
+    }
+    const markdown = AnswerRender.markdown(view)
+    expect(markdown).toContain("Unions matter. [1, quoted; **grey sources only**]")
+    expect(markdown).toContain("**Every source it quotes is grade C or D, so it is not an established finding.**")
+    expect(markdown).toContain("- Doe (2020). A report. *Grade C (a report from a body")
+    const html = AnswerRender.html(view)
+    expect(html).toContain("grey sources only")
+    expect(html).toContain('<span class="grade" title="grade C (a report')
+    expect(html).toContain(">Grade C.</span>")
   })
 
   test("lists the record's answers by run and renders one by id", async () => {

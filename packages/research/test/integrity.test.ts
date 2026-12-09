@@ -9,7 +9,9 @@ import path from "node:path"
 import { Answer } from "../src/answer.js"
 import { AnswerRender } from "../src/answer-render.js"
 import { Evidence } from "../src/evidence.js"
+import { Attribution } from "../src/attribution.js"
 import { Integrity } from "../src/integrity.js"
+import { Ratings } from "../src/ratings.js"
 import { Tools } from "../src/tools.js"
 import { sources } from "../src/skills.js"
 
@@ -32,13 +34,38 @@ const WORK = {
   type: "journal-article",
   abstract: "<jats:p>Union decline explains about a fifth of the rise.</jats:p>",
 }
+// Two works C8 quoted second-hand: a 2024 replication reporting Ranehill et al. (2015), and an umbrella review
+// reporting Hviid et al. and Taylor et al. Their abstracts carry the words C8's claims quoted.
+const BAREL = {
+  title: ["Power posing revisited"],
+  author: [{ family: "Barel", given: "Efrat" }, { family: "Cohen", given: "Dana" }],
+  issued: { "date-parts": [[2024, 3]] },
+  DOI: "10.1000/barel2024",
+  type: "journal-article",
+  abstract:
+    "<jats:p>Ranehill et al. (2015), using a substantially larger sample, could not replicate the effects of power posing on testosterone and risk-taking. The original was a random-assignment experiment with high- versus low-power poses.</jats:p>",
+}
+const UMBRELLA = {
+  title: ["Vaccines and autism: an umbrella review"],
+  author: [{ family: "Modabbernia", given: "Amirhossein" }, { family: "Velthorst", given: "Eva" }, { family: "Reichenberg", given: "Abraham" }],
+  issued: { "date-parts": [[2017, 1]] },
+  DOI: "10.1000/umbrella2017",
+  type: "journal-article",
+  abstract:
+    "<jats:p>A Danish nationwide cohort of 657,461 children (Hviid et al.) found no increased autism risk after MMR vaccination. A meta-analysis by Taylor et al. found no higher autism risk in vaccinated children. Taylor et al. also pooled three MMR-specific studies and found a non-significant decrease in autism risk.</jats:p>",
+}
+const WORKS: Record<string, unknown> = {
+  "/works/10.1093%2Fsf%2Fsoaa001": WORK,
+  "/works/10.1000%2Fbarel2024": BAREL,
+  "/works/10.1000%2Fumbrella2017": UMBRELLA,
+}
 const server = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
-  fetch: (request) =>
-    new URL(request.url).pathname === "/works/10.1093%2Fsf%2Fsoaa001"
-      ? Response.json({ message: WORK })
-      : new Response("not found", { status: 404 }),
+  fetch: (request) => {
+    const work = WORKS[new URL(request.url).pathname]
+    return work === undefined ? new Response("not found", { status: 404 }) : Response.json({ message: work })
+  },
 })
 const origin = `http://127.0.0.1:${server.port}`
 afterAll(() => server.stop(true))
@@ -212,11 +239,10 @@ describe("the integrity check before an answer", () => {
       ["thin-evidence", "pass"],
       ["source-standing", "pass"],
       ["unsupported-claim", "pass"],
+      ["attribution", "pass"],
     ])
     expect(written.markdown).toContain("## Integrity checks")
-    expect(written.markdown).toContain(
-      "- Judged: the critic judged the evidence on sub-question unions enough: The full text states the figures directly.",
-    )
+    expect(written.markdown).toContain("- **Sufficient evidence:** Unions. The full text states the figures directly.")
     expect(view.integrity?.judged).toHaveLength(1)
     expect(AnswerRender.markdown(view)).toBe(written.markdown)
     expect(AnswerRender.html(view)).toContain('<section class="integrity">')
@@ -249,7 +275,9 @@ describe("the integrity check before an answer", () => {
         { sentence: 2, accepted: "The figure comes from the 2020 release, which the record does not hold yet." },
       ],
     })
-    expect(written.markdown).toContain("accepted by the researcher")
+    expect(written.markdown).toContain(
+      "- **! Numbers:** You accepted the finding: every number appears in a quoted passage or a calculation result.",
+    )
   })
 
   test("reopens an accepted finding once the evidence it rests on changes", async () => {
@@ -401,7 +429,7 @@ describe("the integrity check before an answer", () => {
     expect(owed().filter((detail) => detail.includes("thin"))).toEqual([])
     const written = lib.compose(draft)
     expect(written.markdown).toContain(
-      "- Disclosed: the critic judged the evidence on sub-question unions thin: The causal share rests on one abstract; the full decomposition is not read.",
+      "- **Disclosed:** The critic judged the evidence on sub-question unions thin: The causal share rests on one abstract; the full decomposition is not read.",
     )
   })
 
@@ -420,6 +448,10 @@ describe("the integrity check before an answer", () => {
     const checked = await Evidence.check(lib.store, lib.started.run)
     const integrity = checked.replay.entries.filter((entry) => entry.step === `tool ${Integrity.TOOL}`)
     expect(integrity.map((entry) => entry.status)).toEqual(["match", "match"])
+    // The ratings the answer was composed under rerun too, by the rubric they name (#59).
+    expect(checked.replay.entries.filter((entry) => entry.step === `tool ${Ratings.TOOL}`)).toEqual([
+      expect.objectContaining({ status: "match" }),
+    ])
     expect(checked.record.ok).toBe(true)
   })
 
@@ -429,7 +461,7 @@ describe("the integrity check before an answer", () => {
     const latest = Integrity.latest(lib.store, lib.store.graph(), lib.started.run)!
     const finding = latest.checks.find((item) => item.check === "invented-number")!.findings[0]
     expect(finding.rests.map((ref) => ref.objectId)).toContain(lib.claimed.claim)
-    expect(latest.checks.map((item) => item.status)).toEqual(["fail", "pass", "pass", "pass", "pass"])
+    expect(latest.checks.map((item) => item.status)).toEqual(["fail", "pass", "pass", "pass", "pass", "pass"])
     expect(Canonical.isDigest(finding.restsDigest)).toBe(true)
   })
 })
@@ -615,9 +647,11 @@ describe("sources with a notice (#59)", () => {
     expect(view.claims[0]?.tier).toBe("quoted")
     expect(view.references[0]?.standing).toBe("retracted")
     const markdown = AnswerRender.markdown(view)
-    expect(markdown).toContain("**Retracted.** Source [1] is retracted")
-    expect(markdown).toContain("**[Retracted]**")
-    expect(AnswerRender.html(view)).toContain('<strong class="standing standing-retracted">[Retracted]</strong>')
+    expect(markdown).toMatch(/^\*\*Retracted\.\*\* .* is retracted \(notice 10\.1093\/sf\/retraction1/m)
+    expect(markdown).toMatch(/^- .* \*\*Retracted\.\*\* \*Grade .*; object of study only \(.*not scholarly: retracted \(notice/m)
+    // The answer was composed under the cited source's rating, which the rubric's failed gate makes an object of study.
+    expect(view.references[0]).toMatchObject({ use: "object-of-study" })
+    expect(AnswerRender.html(view)).toContain('<strong class="notice notice-serious">Retracted.</strong>')
     // The verdict names the stored answers it read.
     const verdict = lib.store.graph().latest(written.answer)!.revision as ResearchRecord.Revision<"artifact">
     const checked = verdict.body.inputs
@@ -671,7 +705,9 @@ describe("sources with a notice (#59)", () => {
     const written = lib.compose([{ text: DRAFT, claim: lib.claimed.claim }])
     const view = Answer.read(lib.store, written.answer)
     expect(view.integrity?.unchecked).toBe(1)
-    expect(written.markdown).toContain("1 cited source was never looked up for retractions or corrections")
+    expect(written.markdown).toContain(
+      "- **Lookup skipped:** The check did not look up 1 cited source for retractions or corrections.",
+    )
     expect(Integrity.standing(lib.store, lib.store.graph(), lib.started.run).unchecked).toHaveLength(1)
   })
 
@@ -681,7 +717,7 @@ describe("sources with a notice (#59)", () => {
     answered(lib, [RETRACTION])
     const view = Answer.read(lib.store, written.answer)
     expect(view.claims[0]?.notices?.[0]).toMatchObject({ status: "retracted", since: true })
-    expect(AnswerRender.markdown(view)).toContain("The record learned of this after the answer was checked.")
+    expect(AnswerRender.markdown(view)).toContain("The record learned this after the integrity check ran.")
   })
 
   test("recorded verdicts replay to the same digest after later answers land past their fence", async () => {
@@ -713,8 +749,12 @@ describe("sources with a notice (#59)", () => {
     const v2 = JSON.parse(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "2", bytes)!))
     expect(v2.checks.at(-1)).toMatchObject({ check: "source-standing", status: "fail" })
     const v3 = JSON.parse(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "3", bytes)!))
-    expect(v3.checks.map((item: { check: string }) => item.check)).toEqual([...Integrity.CHECKS])
-    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "5", bytes)).toBeUndefined()
+    expect(v3.checks.map((item: { check: string }) => item.check)).toEqual(
+      Integrity.CHECKS.filter((check) => check !== "attribution"),
+    )
+    const v5 = JSON.parse(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "5", bytes)!))
+    expect(v5.checks.map((item: { check: string }) => item.check)).toEqual([...Integrity.CHECKS])
+    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "7", bytes)).toBeUndefined()
   })
 })
 
@@ -741,7 +781,7 @@ describe("unsupported claims (version 3)", () => {
     expect(finding.rests.map((ref) => ref.objectId)).toContain(weak.claim)
     // Left without a claim, the sentence is marked unsupported in the answer, and the check passes.
     const answered = lib.compose(draft())
-    expect(answered.markdown).toContain("Unions explain most of the rise in inequality. _(unsupported)_")
+    expect(answered.markdown).toContain("Unions explain most of the rise in inequality. [**unsupported**]")
   })
 
   test("the researcher can accept the finding, and version 2 never raised it", async () => {
@@ -765,5 +805,354 @@ describe("unsupported claims (version 3)", () => {
     expect(Integrity.check(lib.store, graph, input, "2").checks.every((item) => item.status === "pass")).toBe(true)
     accept(lib.store, refusal.verdict, `unsupported:${weak.claim}`, "tty", "The sentence reports the detractor itself.")
     expect(lib.compose(sentences).answer).toMatch(/^artifact-/)
+  })
+})
+
+describe("attribution (version 5)", () => {
+  /** The run, plus a claim quoting Western (2011), which Crossref holds with its authors and year. */
+  async function western() {
+    const lib = await run()
+    const added = await Add.add(
+      lib.store,
+      { doi: "10.1093/sf/soaa001" },
+      {
+        ...lib.reader(),
+        crossref: `${origin}/works/`,
+        openalex: `${origin}/openalex/`,
+        polite: Polite.none,
+        render: false,
+        allow: (url) => url.origin === origin,
+      },
+    )
+    const short = Find.outline(lib.store, added.source).short
+    const session = call("session-western", lib.started.run)
+    const quoted = Evidence.quote(lib.store, session, {
+      address: Find.read(lib.store, { address: short }).sentences[0].address,
+    })
+    const claimed = Evidence.claim(
+      lib.store,
+      { ...session, key: `call-${(calls += 1)}` },
+      {
+        text: "Union decline explains about a fifth of the rise.",
+        evidence: [{ fragment: quoted.fragment, role: "supports" }],
+        subquestion: "unions",
+      },
+    )
+    lib.judge({ subquestion: "unions" }, "enough")
+    return { ...lib, western: claimed.claim }
+  }
+
+  test("a sentence crediting the quote to an author who wrote none of its sources is refused (C8 run C1-Q2-r1)", async () => {
+    const lib = await western()
+    const refusal = refused(() =>
+      lib.compose([{ text: "Ranehill et al. find that union decline explains about a fifth of the rise.", claim: lib.western }]),
+    )
+    expect(refusal.message).toContain(
+      'attribution, sentence 1: the sentence names Ranehill et al., but Ranehill wrote none of the sources its claim quotes: Western (2011), "Union decline and wage inequality"',
+    )
+    // The operator's text names the source by author, year and title, never by its id.
+    expect(refusal.message).not.toMatch(/attribution[^\n]*source-/)
+    const finding = Integrity.latest(lib.store, lib.store.graph(), lib.started.run)!.checks.find(
+      (item) => item.check === "attribution",
+    )!.findings[0]
+    expect(finding.key).toBe(`attribution:${lib.western}:ranehill et al`)
+    expect(finding.rests.map((ref) => ref.objectId)).toContain(lib.western)
+    // Named right, the same sentence passes, and the verdict is version 5 with six checks.
+    const answered = lib.compose([
+      { text: "Western (2011) finds that union decline explains about a fifth of the rise.", claim: lib.western },
+    ])
+    expect(answered.answer).toMatch(/^artifact-/)
+    const verdict = Integrity.latest(lib.store, lib.store.graph(), lib.started.run)!
+    expect(verdict.checks.map((item) => [item.check, item.status])).toContainEqual(["attribution", "pass"])
+  })
+
+  test("a year more than three years from the source's is refused; a nearby edition passes", async () => {
+    const lib = await western()
+    const refusal = refused(() =>
+      lib.compose([
+        { text: "Union decline explains about a fifth of the rise (Western, 2024).", claim: lib.western },
+      ]),
+    )
+    expect(refusal.message).toContain("the sentence dates Western's work to 2024, but the source its claim quotes is from 2011")
+    expect(
+      lib.compose([{ text: "Union decline explains about a fifth of the rise (Western, 2013).", claim: lib.western }])
+        .answer,
+    ).toMatch(/^artifact-/)
+  })
+
+  test("a source with no stored authors cannot be checked, so naming anyone passes; version 4 never checked", async () => {
+    const lib = await run()
+    const sentences = [{ text: "Ranehill et al. report that union density fell by about two thirds.", claim: lib.claimed.claim }]
+    expect(lib.compose(sentences).answer).toMatch(/^artifact-/)
+    const lib2 = await western()
+    const graph = lib2.store.graph()
+    const input: Integrity.Input = {
+      run: lib2.started.run,
+      asOfSeq: graph.lastSeq,
+      sentences: [
+        {
+          text: "Ranehill et al. find that union decline explains about a fifth of the rise.",
+          claim: ResearchRecord.refOf(graph.latest(lib2.western)!.revision),
+        },
+      ],
+      budgetOver: false,
+    }
+    expect(Integrity.check(lib2.store, graph, input, "4").checks.map((item) => item.check)).not.toContain("attribution")
+    expect(Integrity.check(lib2.store, graph, input).checks.at(-1)).toMatchObject({ check: "attribution", status: "fail" })
+  })
+})
+
+describe("author citations", () => {
+  const western = { authors: [{ family: "Western", given: "Bruce" }], year: 2011, title: "Union decline and wage inequality" }
+  const context = (sentence: string, quoted = "", library = [western]) => ({
+    sentence,
+    quoted,
+    elsewhere: [],
+    library: () => library,
+  })
+  const check = (sentence: string, sources = [western], quoted = "", library = [western]) =>
+    Attribution.mentions(sentence).map((mention) => Attribution.problem(mention, sources, context(sentence, quoted, library)))
+
+  test("reads et al., narrative and bracketed citations, and leaves out words and acronyms", () => {
+    expect(Attribution.mentions("In Ranehill et al.'s replication, the effect vanished.")).toEqual([
+      { written: "Ranehill et al.'s", names: ["Ranehill"], strong: true, listed: [], afterArticle: false },
+    ])
+    expect(
+      Attribution.mentions("The rise is large (Western and Rosenfeld, 2011; see also Card et al., 2004).").map(
+        (item) => [item.names, item.year],
+      ),
+    ).toEqual([
+      [["Western", "Rosenfeld"], 2011],
+      [["Card"], 2004],
+    ])
+    expect(Attribution.mentions("García Márquez (1967) and van der Berg et al., 2001 differ.").map((item) => item.names)).toEqual([
+      ["García Márquez"],
+      ["van der Berg"],
+    ])
+    for (const text of [
+      "The OECD (2019) agrees.",
+      "Cohen's d was 0.4 and Cronbach's alpha 0.8.",
+      "Wage inequality rose after 1980.",
+    ])
+      expect(Attribution.mentions(text)).toEqual([])
+  })
+
+  test("a single name before a year is an author's only when the library holds one by that name, or the quote names it", () => {
+    // Brexit is no author in the library: a thing, not a citation; so is a place after "the".
+    expect(check("Union decline sped up after Brexit (2016).")).toEqual([undefined])
+    expect(check("Density in the United States (2019) fell.", [western], "the United States")).toEqual([undefined])
+    // The one-author form of the C8 case: the quote reports Ranehill, and the sentence credits Ranehill alone.
+    const quoted = "Ranehill et al. (2015) found no effect on testosterone."
+    expect(check("Ranehill (2015) found no effect.", [western], quoted)).toMatchObject([{ kind: "author", name: "Ranehill" }])
+    expect(check("(Ranehill, 2015) found no effect.", [western], quoted)).toMatchObject([{ kind: "author", name: "Ranehill" }])
+    expect(check("Smith (2016) finds the same.", [western], "", [western, { authors: [{ family: "Smith" }] }])).toMatchObject([
+      { kind: "author", name: "Smith" },
+    ])
+    // "et al." is a citation whatever the name.
+    expect(check("Smith et al. find the same.")).toMatchObject([{ kind: "author", name: "Smith" }])
+  })
+
+  test("a word before a comma is not read as a co-author; a given name never matches", () => {
+    for (const text of [
+      "Similarly, Western (2011) finds a fifth.",
+      "Moreover, Western et al. (2011) find a fifth.",
+      "In Sweden, Western et al. (2011) find a fifth.",
+      "In the United States, Western et al. find a fifth.",
+      "Western's (2011) estimate is a fifth.",
+    ])
+      expect(check(text)).toEqual([undefined])
+    expect(check("Bruce et al. (2011) find a fifth.")).toMatchObject([{ kind: "author", name: "Bruce" }])
+  })
+
+  test("a finding reported second-hand passes when the sentence says who reports it", () => {
+    const quoted = "Ranehill et al. (2015) found no effect on testosterone."
+    expect(check("Western (2011), citing Ranehill et al. (2015), reports no effect.", [western], quoted)).toEqual([
+      undefined,
+      undefined,
+    ])
+    expect(check("Ranehill et al. (2015) found no effect.", [western], quoted)).toMatchObject([
+      { kind: "author", name: "Ranehill" },
+    ])
+  })
+
+  test("a name from the title, a contrast with a source cited elsewhere, or a source without authors passes", () => {
+    expect(check("Union (2011) data agree.", [western], "", [{ authors: [{ family: "Union" }] }])).toEqual([undefined])
+    const sentence = "Unlike Card et al., this study finds a large effect."
+    expect(
+      Attribution.mentions(sentence).map((mention) =>
+        Attribution.problem(mention, [western], { ...context(sentence), elsewhere: [{ authors: [{ family: "Card" }] }] }),
+      ),
+    ).toEqual([undefined])
+    expect(check("Ranehill et al. find it.", [western, { authors: [] }])).toEqual([undefined])
+  })
+})
+
+describe("second-hand reports (version 6)", () => {
+  // Fixtures from #141's classification of the 37 version 5 findings on C8's answers: 1 true misattribution, 2
+  // unhedged second-hand, 34 hedged second-hand. The cited source is Barel et al. (2024), which reports Ranehill 2015.
+  const barel = { authors: [{ family: "Barel" }, { family: "Cohen" }], year: 2024, title: "Power posing revisited" }
+  const REPORTS = "Ranehill et al. (2015) found no effect of power posing on testosterone or cortisol."
+  const SILENT = "Hormonal effects of the original study did not replicate."
+  const flagged = (sentence: string, quoted: string, reported: boolean) =>
+    Attribution.mentions(sentence).flatMap((mention) => {
+      const problem = Attribution.problem(mention, [barel], {
+        sentence,
+        quoted,
+        elsewhere: [],
+        library: () => [barel],
+        reported: reported && Attribution.reports(sentence),
+      })
+      return problem === undefined ? [] : [problem]
+    })
+
+  test("a hedged report whose quote names the author passes at version 6, and failed at version 5", () => {
+    for (const sentence of [
+      "As summarised in an umbrella review, Ranehill et al. (2015) found no hormonal effect.",
+      "A later commentary reports that Ranehill et al. found no effect on testosterone.",
+      "According to a secondary paper, Ranehill et al. (2015) found no effect.",
+      "Ranehill et al. (2015), as reported in a 2024 review, found no effect on cortisol.",
+      "The null hormonal result of Ranehill et al. is cited by a later replication.",
+      "The 2024 study describes Ranehill et al. as having failed to replicate the hormone effects.",
+      "Ranehill et al. (2015) is described as the largest replication.",
+      "Ranehill et al. is described only second-hand.",
+    ]) {
+      expect(flagged(sentence, REPORTS, true)).toEqual([])
+      expect(flagged(sentence, REPORTS, false)).toMatchObject([{ kind: "author", name: "Ranehill" }])
+    }
+  })
+
+  test("the C8 misattribution and unhedged second-hand reports are still refused", () => {
+    // C1-Q2-r1: the quote is Barel's and does not name Ranehill, and the sentence does not say it is reported.
+    expect(flagged("Ranehill et al. describe the original study's hormone results.", SILENT, true)).toMatchObject([
+      { kind: "author", name: "Ranehill" },
+    ])
+    // A hedge does not help when the quote never names the author.
+    expect(flagged("As reported in a review, Ranehill et al. found no effect.", SILENT, true)).toMatchObject([
+      { kind: "author", name: "Ranehill" },
+    ])
+    // The quote names Ranehill, but the sentence credits the finding as if Ranehill were cited directly.
+    expect(flagged("Ranehill et al. (2015) found no effect on testosterone.", REPORTS, true)).toMatchObject([
+      { kind: "author", name: "Ranehill" },
+    ])
+  })
+
+  test("the verdict is version 6 by default; \"describe\" alone does not say a finding is reported", () => {
+    expect(Integrity.VERSION).toBe("6")
+    expect(Attribution.reports("Ranehill et al. describe the original results.")).toBe(false)
+    expect(Attribution.reports("as described by Barel et al.")).toBe(true)
+  })
+})
+
+describe("the four findings left on C8's answers (version 6)", () => {
+  /** A claim quoting one sentence of a work's abstract, on the run's one sub-question. */
+  async function quoting(lib: Awaited<ReturnType<typeof run>>, doi: string, sentence: number) {
+    const added = await Add.add(
+      lib.store,
+      { doi },
+      {
+        ...lib.reader(),
+        crossref: `${origin}/works/`,
+        openalex: `${origin}/openalex/`,
+        polite: Polite.none,
+        render: false,
+        allow: (url) => url.origin === origin,
+      },
+    )
+    const short = Find.outline(lib.store, added.source).short
+    const session = call(`session-${doi}-${sentence}`, lib.started.run)
+    const fragment = Evidence.quote(lib.store, session, {
+      address: Find.read(lib.store, { address: short }).sentences[sentence]!.address,
+    }).fragment
+    return Evidence.claim(
+      lib.store,
+      { ...session, key: `call-${(calls += 1)}` },
+      { text: `Claim from ${doi}, sentence ${sentence + 1}.`, evidence: [{ fragment, role: "supports" }], subquestion: "unions" },
+    ).claim
+  }
+
+  const attribution = (lib: Awaited<ReturnType<typeof run>>, sentences: { text: string; claim: string }[]) => {
+    const graph = lib.store.graph()
+    return Integrity.check(lib.store, graph, {
+      run: lib.started.run,
+      asOfSeq: graph.lastSeq,
+      sentences: sentences.map((item) => ({
+        text: item.text,
+        claim: ResearchRecord.refOf(graph.latest(item.claim)!.revision),
+      })),
+      budgetOver: false,
+    }).checks.find((item) => item.check === "attribution")!
+  }
+
+  test("each is refused as C8 wrote it, with a repair that names the source quoted, and passes once repaired", async () => {
+    const lib = await run()
+    const reports = await quoting(lib, "10.1000/barel2024", 0)
+    const original = await quoting(lib, "10.1000/barel2024", 1)
+    const cohort = await quoting(lib, "10.1000/umbrella2017", 0)
+    const metaAnalysis = await quoting(lib, "10.1000/umbrella2017", 1)
+    const pooling = await quoting(lib, "10.1000/umbrella2017", 2)
+    lib.judge({ subquestion: "unions" }, "enough")
+
+    // T, C1-Q2-r1 s3: Barel's words credited to Ranehill.
+    const t = attribution(lib, [
+      {
+        text: "Ranehill et al. describe the original as a random-assignment high- versus low-power posing experiment.",
+        claim: original,
+      },
+    ])
+    expect(t.status).toBe("fail")
+    expect(t.findings[0]!.detail).toContain("the quoted words are Barel and Cohen (2024)'s, and they do not name Ranehill")
+    expect(t.findings[0]!.close).toContain('credit the words to Barel and Cohen (2024) ("Barel and Cohen (2024) describe…")')
+    expect(
+      attribution(lib, [
+        {
+          text: "Barel and Cohen (2024) describe the original as a random-assignment high- versus low-power posing experiment.",
+          claim: original,
+        },
+      ]).status,
+    ).toBe("pass")
+
+    // U, C1-Q2-r1 s17 and C1-Q3-r1 s2: the named study's finding, reported second-hand without saying so.
+    const u = attribution(lib, [
+      {
+        text: "Ranehill et al. (2015), using a substantially larger sample, could not replicate the effects on testosterone.",
+        claim: reports,
+      },
+      {
+        text: "A Danish nationwide cohort of 657,461 children (Hviid et al.) found no increased autism risk after MMR vaccination.",
+        claim: cohort,
+      },
+    ])
+    expect(u.findings.map((item) => item.sentence)).toEqual([1, 2])
+    expect(u.findings[0]!.detail).toContain("Ranehill's finding reaches the record only through Barel and Cohen (2024)")
+    expect(u.findings[0]!.close).toContain('say that it is reported: "Ranehill et al. (2015), as reported by Barel and Cohen (2024), …"')
+    expect(u.findings[1]!.close).toContain("as reported by Modabbernia et al. (2017)")
+    expect(
+      attribution(lib, [
+        {
+          text: "Ranehill et al. (2015), as reported by Barel and Cohen (2024), could not replicate the effects on testosterone.",
+          claim: reports,
+        },
+        {
+          text: "A Danish nationwide cohort of 657,461 children (Hviid et al.), as reported in an umbrella review, found no increased autism risk.",
+          claim: cohort,
+        },
+      ]).status,
+    ).toBe("pass")
+
+    // H, C1-Q3-r1 s11 to s13: the follow-on sentence takes the hedge of the one before it on the same source.
+    const follow = [
+      {
+        text: "A meta-analysis by Taylor et al., as reported in an umbrella review, found no higher autism risk in vaccinated children.",
+        claim: metaAnalysis,
+      },
+      {
+        text: "Taylor et al.'s separate pooling of three MMR-specific studies found a non-significant decrease in autism risk.",
+        claim: pooling,
+      },
+    ]
+    expect(attribution(lib, follow).status).toBe("pass")
+    // Alone, or after a sentence on another source, it has no hedge to take.
+    expect(attribution(lib, [follow[1]!]).status).toBe("fail")
+    expect(attribution(lib, [{ text: "Union density fell by about two thirds.", claim: lib.claimed.claim }, follow[1]!]).status).toBe("fail")
   })
 })

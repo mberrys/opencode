@@ -239,6 +239,17 @@ describe("adding an own file", () => {
     ])
   })
 
+  test("mentions finds a DOI only where the text prints it whole", async () => {
+    const lib = library()
+    const text = `${PAPER}\n\nSee https://doi.org/10.1000/Unions-2011. Also (doi:10.2000/abc).\n`
+    await Add.add(lib.store, { file: file(lib.directory, "doi.md", text) }, agent())
+    for (const doi of ["10.1000/unions-2011", "10.1000/UNIONS-2011", "10.2000/abc"])
+      expect([doi, Find.mentions(lib.store, doi)]).toEqual([doi, true])
+    // A prefix or a part of one is not the DOI, so it cannot be picked out of stored text a character at a time.
+    for (const doi of ["10.1000/unions", "10.1000/u", "0.1000/unions-2011", "10.2000/ab", "10.9999/none"])
+      expect([doi, Find.mentions(lib.store, doi)]).toEqual([doi, false])
+  })
+
   test("identical bytes resolve to the source that already holds them", async () => {
     const lib = library()
     const first = await Add.add(lib.store, { file: file(lib.directory, "paper.md", PAPER) }, agent())

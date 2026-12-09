@@ -5,7 +5,7 @@ import { AnswerRender } from "@opencode/research/answer-render"
 import { Effect } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
-import { open, print, scopedReported } from "./shared"
+import { open, print, scopedReported, short } from "./shared"
 
 export default Runtime.handler(
   Commands.commands.research.commands.export,
@@ -55,9 +55,9 @@ function renderAnswers(reader: Parameters<typeof Answer.read>[0], out: string) {
       const tiers = Object.entries(Object.groupBy(view.sentences, (sentence) => sentence.tier))
         .map(([tier, sentences]) => `${sentences!.length} ${tier}`)
         .join(", ")
-      return `answer ${item.artifact.objectId} (run ${item.run}): ${path.join(directory, name)}.html and .md, sentences ${tiers}`
+      return `answer ${short(item.artifact.objectId)} (run ${short(item.run)}): ${path.join(directory, name)}.html and .md, sentences ${tiers}`
     } catch (error) {
-      return `answer ${item.artifact.objectId} (run ${item.run}) could not be rendered: ${error instanceof Error ? error.message : String(error)}`
+      return `answer ${short(item.artifact.objectId)} (run ${short(item.run)}) could not be rendered: ${error instanceof Error ? error.message : String(error)}`
     }
   })
 }

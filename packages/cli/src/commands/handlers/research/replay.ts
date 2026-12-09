@@ -1,4 +1,5 @@
 import { Integrity } from "@opencode/research/integrity"
+import { Ratings } from "@opencode/research/ratings"
 import { Compute, Script } from "@opencode/research-library"
 import { Replay } from "@opencode/research-store"
 import { Effect, Option } from "effect"
@@ -18,7 +19,9 @@ export default Runtime.handler(
         Replay.runAsync(reader, {
           script: Replay.engines(Compute.replay, Script.replay),
           // An integrity verdict runs its check again over the record at the fence it recorded.
-          rerun: Integrity.rerun(reader),
+          // So do the authority ratings an answer was composed under, by the rubric they name.
+          rerun: (tool, version, bytes) =>
+            Integrity.rerun(reader)(tool, version, bytes) ?? Ratings.rerun(reader)(tool, version, bytes),
           ...(run === undefined ? {} : { run }),
         }),
       catch: (error) => (error instanceof Error ? error : new Error(String(error))),

@@ -1,5 +1,6 @@
 export * as Fetch from "./fetch.js"
 
+import { Pinned } from "./pinned.js"
 import type { Polite } from "./polite.js"
 
 export interface Options {
@@ -56,11 +57,15 @@ export async function get(url: string | URL, options: Options): Promise<Fetched>
     if (admitted !== undefined && !admitted.ok) throw new FetchError("robots", admitted.reason)
     // The time limit runs from when the request is sent, not from while it waited its turn at the host.
     const signal = AbortSignal.timeout(options.timeoutMs ?? 20_000)
-    const response = await (options.fetch ?? fetch)(keyed(current, options.openalexKey ?? process.env.OPENALEX_API_KEY), {
-      redirect: "manual",
-      signal,
-      headers: { "user-agent": "opencode-research/1" },
-    })
+    // Inside `Pinned.run`, the request goes only to the address checked for it.
+    const response = await (Pinned.current() ?? options.fetch ?? fetch)(
+      keyed(current, options.openalexKey ?? process.env.OPENALEX_API_KEY),
+      {
+        redirect: "manual",
+        signal,
+        headers: { "user-agent": "opencode-research/1" },
+      },
+    )
     // A server that is busy or rate-limiting is asked once more, after the wait it names.
     if ((response.status === 429 || response.status === 503) && !retried) {
       const wait = retryAfter(response.headers.get("retry-after"))

@@ -2,22 +2,23 @@ export * as Unattended from "./unattended.js"
 
 import { Plugin } from "@opencode/plugin/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Receipt } from "@opencode/research-library"
+import { Find, Receipt, Resolve } from "@opencode/research-library"
+import type { Canonical } from "@opencode/research-record"
 import type { Store } from "@opencode/research-store"
 import type { Session } from "@opencode/schema/session"
 import { unattended } from "@opencode/schema/session-metadata"
 import { Tool } from "@opencode/schema/tool"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import { randomBytes } from "node:crypto"
 import dns from "node:dns/promises"
 import { isIP } from "node:net"
 import { Evidence } from "./evidence.js"
 import { Record as ResearchRecordHandle } from "./record.js"
-import { GATE } from "./gate.js"
+import { GATE, hostnameOf, local } from "./gate.js"
 import { sources } from "./skills.js"
 import { PROGRAM, resolveRun, stored } from "./tools.js"
 
-export { GATE }
+export { GATE, local }
 
 /**
  * A deep run never waits on a person. `opencode research run` marks its session unattended in the session's metadata
@@ -25,7 +26,7 @@ export { GATE }
  *
  * - a permission request that would ask is denied, and the denial is kept in the record as a `research.denied`
  *   receipt, which research_status lists and the answer discloses. The one exception is the library's own gate: the
- *   requests library_find, library_add, library_add_many and library_standing make for a URL the program worked out (an
+ *   requests library_find, library_add, library_add_many, library_standing and library_card make for a URL the program worked out (an
  *   index's API, a DOI's resolution, the PDF a landing page links to, a redirect), never one a model typed, and never to
  *   a private or local address. Those obey robots.txt and keep a receipt of what they fetched, so they are allowed;
  * - the agents are offered the research team's tools only (`OFFERED`): no shell, no raw web fetch or search, no edits,
@@ -47,7 +48,7 @@ export const denials = Evidence.denials
  * by one, so an MCP server called `library` cannot slip its tools in by prefix.
  */
 export const OFFERED: ReadonlySet<string> = new Set([
-  ...["find", "add", "add_many", "standing", "outline", "read", "grep", "search", "cites"].map(
+  ...["find", "add", "add_many", "standing", "card", "outline", "read", "grep", "search", "cites"].map(
     (name) => `library_${name}`,
   ),
   ...["quote", "compute", "claim", "gap", "dispute", "stands", "thin", "check"].map((name) => `evidence_${name}`),
@@ -76,54 +77,6 @@ const refusal = (tool: string) =>
     : `${tool} is not offered in an unattended research run: its agents search, add and read sources through the library tools, and nobody is present to approve anything else. The record keeps the refusal; if it leaves a sub-question unanswered, record a gap that says so.`
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
-
-/**
- * A host that names this machine or a private network: loopback, link-local (cloud metadata), private ranges, unique
- * local IPv6, and names that resolve only locally. Names are not resolved, so a public name that resolves to a private
- * address is not caught here.
- */
-export function local(href: string): boolean {
-  const host = hostnameOf(href)
-  if (host === undefined) return true
-  if (host === "" || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true
-  if (host.endsWith(".internal") || (!host.includes(".") && isIP(host) === 0)) return true
-  if (isIP(host) === 4) {
-    const [a, b] = host.split(".").map(Number) as [number, number]
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b < 128) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b < 32) ||
-      (a === 192 && b === 168) ||
-      (a === 198 && (b === 18 || b === 19)) ||
-      a >= 224
-    )
-  }
-  if (isIP(host) === 6) {
-    // An IPv4-mapped or -compatible address, or NAT64's, which URL writes in hex: ::ffff:7f00:1 is 127.0.0.1.
-    const embedded = host.match(/^(?:::ffff:|::|64:ff9b::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
-    if (embedded) {
-      const [high, low] = [parseInt(embedded[1]!, 16), parseInt(embedded[2]!, 16)]
-      return local(`http://${high >> 8}.${high & 255}.${low >> 8}.${low & 255}/`)
-    }
-    return host === "::" || host === "::1" || /^f[cd]/.test(host) || /^fe[89ab]/.test(host)
-  }
-  return false
-}
-
-/** A URL's host name, lower case, without brackets or a trailing dot; undefined when it is no URL. */
-function hostnameOf(href: string) {
-  try {
-    return new URL(href).hostname
-      .toLowerCase()
-      .replace(/^\[|\]$/g, "")
-      .replace(/\.$/, "")
-  } catch {
-    return undefined
-  }
-}
 
 /** Every address a host name resolves to. */
 export type Lookup = (hostname: string) => Promise<readonly string[]>
@@ -235,6 +188,84 @@ export const install = Effect.fn("ResearchUnattended.install")(function* (
         })
   yield* ctx.session.hook("context", prune)
   yield* ctx.session.hook("generate", prune)
+  // The DOIs in the question a person put to an unattended run: its root session's prompts, never a subagent's, which
+  // a model writes. Kept per root session, so one run's question does not open DOIs to another.
+  const asked = new Map<string, Set<string>>()
+  yield* ctx.session.hook("prompt", (event) =>
+    Effect.gen(function* () {
+      const session = yield* get(event.sessionID)
+      if (session.parentID !== undefined || !unattended(session.metadata)) return
+      const dois = asked.get(event.sessionID) ?? asked.set(event.sessionID, new Set()).get(event.sessionID)!
+      for (const doi of doisIn(JSON.stringify(event.prompt))) dois.add(doi)
+    }).pipe(Effect.orElseSucceed(() => undefined)),
+  )
+  /** The question's DOIs for the run `sessionID` belongs to: its root session's. */
+  const askedOf = (sessionID: Session.ID) =>
+    Effect.gen(function* () {
+      let current = sessionID
+      for (let depth = 0; depth < 64; depth++) {
+        const parent = (yield* get(current)).parentID
+        if (parent === undefined) break
+        current = parent
+      }
+      return asked.get(current) ?? new Set<string>()
+    }).pipe(Effect.orElseSucceed(() => new Set<string>()))
+  /** Marked, or not readable: a DOI check fails closed. */
+  const markedOrUnknown = (sessionID: Session.ID) =>
+    get(sessionID).pipe(
+      Effect.map((session) => unattended(session.metadata)),
+      Effect.orElseSucceed(() => true),
+    )
+
+  // A DOI a model makes up is a way out: whoever holds its prefix sees the request. An unattended run adds only DOIs the
+  // program has seen (`seen`), whether given as a DOI or as a URL that names one (doi.org, arXiv, bioRxiv), and sends
+  // each in its normal form, so its spelling carries nothing either.
+  yield* ctx.tool.hook("execute.before", (event) =>
+    (event.tool !== "library_add" && event.tool !== "library_add_many") || !record(event.input)
+      ? Effect.void
+      : Effect.gen(function* () {
+          const input = event.input as { doi?: unknown; url?: unknown; works?: unknown }
+          const works = (
+            event.tool === "library_add" ? [input] : Array.isArray(input.works) ? input.works.filter(record) : []
+          ) as { doi?: unknown; url?: unknown }[]
+          const dois = works.flatMap((work) => {
+            const named = typeof work.doi === "string" && work.doi.trim() !== "" ? [work.doi] : []
+            const url =
+              typeof work.url === "string"
+                ? Option.getOrUndefined(Option.liftThrowable(() => new URL(work.url as string))())
+                : undefined
+            const derived = url === undefined ? undefined : Resolve.doiOf(url)
+            return derived === undefined ? named : [...named, derived]
+          })
+          if (dois.length === 0 || !(yield* markedOrUnknown(event.sessionID))) return
+          const question = yield* askedOf(event.sessionID)
+          const unseen = yield* Effect.sync(() => dois.filter((doi) => !seen(store(), doi, question)))
+          if (unseen.length === 0) {
+            // A new input, never an edit of the old one: a direct call's input is the session's stored, frozen tool call.
+            const normal = (work: { doi?: unknown }) =>
+              typeof work.doi === "string" ? { ...work, doi: normalDoi(work.doi) } : work
+            event.input =
+              event.tool === "library_add"
+                ? normal(input)
+                : {
+                    ...input,
+                    works: Array.isArray(input.works)
+                      ? input.works.map((work) => (record(work) ? normal(work) : work))
+                      : input.works,
+                  }
+            return
+          }
+          const message = `${unseen.join(", ")} ${unseen.length === 1 ? "is" : "are"} not a DOI this unattended run has seen: it adds only DOIs that a library_find result, a stored work's text or reference list, or the question names. Find the work with library_find first, or leave it out. The record keeps the refusal.`
+          yield* keep(event.sessionID, event.id, {
+            action: event.tool,
+            resources: unseen,
+            agent: event.agent,
+            reason: message,
+          })
+          return yield* Effect.fail(new Tool.Error({ message }))
+        }),
+  )
+
   yield* ctx.tool.hook("execute.before", (event) =>
     offered(event.tool)
       ? Effect.void
@@ -251,6 +282,61 @@ export const install = Effect.fn("ResearchUnattended.install")(function* (
         }),
   )
 })
+
+/** A DOI as compared here: no resolver prefix, lower case. */
+export const normalDoi = (value: string) =>
+  value
+    .trim()
+    .replace(/^(https?:\/\/(dx\.)?doi\.org\/|doi:\s*)/i, "")
+    .toLowerCase()
+
+/** The DOIs printed in `text`, normalized, without trailing punctuation. */
+export function doisIn(text: string) {
+  return [...text.matchAll(/10\.\d{4,9}\/[^\s"'<>\\]+/gi)].map((match) =>
+    normalDoi(match[0].replace(/[.,;:)\]}]+$/, "")),
+  )
+}
+
+// The DOIs each library.find receipt's answer named, by receipt id. A receipt never changes, so this is never stale.
+const found = new Map<string, readonly string[]>()
+
+/**
+ * True when the program has seen `doi`: a library_find answer named it, the library holds a work with it, a stored work
+ * prints it (its text or reference list), or `extra` (the question's DOIs) holds it.
+ */
+export function seen(store: Store.Reader, doi: string, extra: ReadonlySet<string> = new Set()) {
+  const wanted = normalDoi(doi)
+  if (!/^10\.\d{4,9}\/\S+$/.test(wanted)) return false
+  if (extra.has(wanted)) return true
+  const graph = store.graph()
+  for (const entry of graph.ofKind("source")) {
+    const revision = entry.revision
+    if (revision.kind === "source" && revision.body.identifiers.some((each) => normalDoi(each.value) === wanted))
+      return true
+  }
+  for (const entry of graph.ofKind("receipt")) {
+    const revision = entry.revision
+    if (revision.kind !== "receipt" || revision.body.step.kind !== "tool" || revision.body.step.tool !== "library.find")
+      continue
+    const output = revision.body.step.output
+    if (output === "none") continue
+    const named =
+      found.get(revision.objectId) ??
+      found
+        .set(
+          revision.objectId,
+          Option.getOrElse(
+            Option.map(Option.liftThrowable(() => store.readBlob(output.digest as Canonical.Digest))(), (bytes) =>
+              doisIn(new TextDecoder().decode(bytes)),
+            ),
+            () => [],
+          ),
+        )
+        .get(revision.objectId)!
+    if (named.includes(wanted)) return true
+  }
+  return Find.mentions(store, wanted)
+}
 
 /**
  * The plugin core registers last (in `ResearchCapture`), so its permission hook runs after every other plugin's and

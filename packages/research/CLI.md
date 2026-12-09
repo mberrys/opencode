@@ -29,8 +29,11 @@ sentence about the run's own method ("we searched X", "a systematic review", "we
 protocol and the run's receipts; the critic (a model, not a rule) must have judged each sub-question's evidence
 enough as it now stands (`evidence_thin`, an `integrity` judgment of mode `thin-evidence`), unless a gap recorded after
 a "thin" judgment names the OpenAlex search or fetch that failed to find better (once the budget is spent, unjudged or
-thin evidence is disclosed instead); and no sentence may cite a claim of tier `unsupported` (version 3): a sentence
-the sources do not support is written without a claim, and the answer marks it.
+thin evidence is disclosed instead); no sentence may cite a claim of tier `unsupported` (version 3): a sentence
+the sources do not support is written without a claim, and the answer marks it; and an author or year a sentence
+names as a citation ("Ranehill et al.", "(Western, 2011)") must match the stored metadata of the sources its claim
+quotes (version 5), unless the quotes contain the name and the sentence says the finding is reported, such as
+"according to" or "as reported in" (version 6).
 A refused draft names its verdict (an artifact). `accept <verdict>` lists its open findings, and `accept <verdict> <n>
 --reason "..."` records the researcher's acceptance of one, confirmed at a terminal. An acceptance stands only while
 the finding rests on the same claim and evidence revisions. `replay` reruns each verdict at its recorded fence.
@@ -60,6 +63,14 @@ subagents it sends inherit. In such a session:
   private address (not even when a config allows `webfetch`). A URL a model types asks, so it is denied and kept;
   add the work by DOI instead. A page that needs JavaScript is not rendered, since a browser follows redirects without
   asking the gate.
+- `library_add` and `library_add_many` take only DOIs the run has seen: one a `library_find` result named, one a stored
+  work holds as its identifier or prints whole in its text or reference list, or one in the question put to `run`. A
+  DOI a model made up could carry what it read to whoever holds the DOI's prefix, so it is refused before any fetch and
+  kept as a denial. A URL that names a DOI (doi.org, arXiv, bioRxiv) is held to the same rule, and a seen DOI is sent
+  in its normal form (lower case, no resolver prefix). The record itself (`.research/`) is never added as a work, in
+  any session, since its text is what agents wrote.
+- What is left: a model can still choose which seen DOIs to add and in what order, and a paper written to steer it can
+  name many real DOIs whose open-access copies sit on one host. Each add tells that host a little; nothing caps it yet.
 - Agents are offered the research team's tools only (the `library_`, `evidence_` and `research_` tools, by name, `subagent`,
   `message_parent`, `todowrite`, `skill`, `read`, `glob`, `grep`, Code Mode's `execute`). Shell, raw `webfetch` and
   `websearch`, edits, MCP tools and `question` are not offered, and a call to one, from a Code Mode program too, is
@@ -71,8 +82,11 @@ The mark is never cleared: core keeps it through any later metadata update, and 
 its own still carries it.
 
 Before a fetch is allowed, its host name is resolved, and a name that resolves to a loopback, link-local or private
-address, or that does not resolve within 5 seconds, is denied. A server that answers with another address between that
-lookup and the fetch's own (DNS rebinding) is not caught.
+address, or that does not resolve within 5 seconds, is denied. The library then resolves the name once more for the
+request itself, refuses it if any address is local, and connects to the address it checked without resolving again,
+so a name that answers with a public address and then a private one (DNS rebinding) never reaches the private one.
+Where a proxy is set (`HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`), the proxy resolves names and the library uses the
+ordinary `fetch`: the check before the request is then all there is, and the proxy's own rules decide the rest.
 
 `export` also renders every answer in the record into `<out>/answers/<answer-id>.html` and `.md`, with no model: each
 sentence links to the claim it rests on, with the claim's tier, or shows `unsupported`; each cited claim's quotes and
@@ -82,7 +96,11 @@ listed with any finding the researcher accepted. Tiers are derived at the record
 the answer shows as adopted. Deriving the `computed` tier runs each computation's stored script again. The open items
 use the budget the answer recorded. An answer the record cannot render (a missing file or revision) is reported and
 skipped; the bundle and the exit code are unchanged. The renderer is `@opencode/research/answer` (reads the record) and
-`@opencode/research/answer-render` (pure view to Markdown or HTML, for the desktop app's answer view).
+`@opencode/research/answer-render` (pure view to Markdown or HTML, for the desktop app's answer view). Each open item and
+unanswered question ends with an action chip (`Run Critic Now`, `Find Evidence Now`, `Search Again Now`,
+`Find More Sources`): a `<button data-action data-prompt>`. `data-prompt` is the prompt (`AnswerRender.actionPrompt`)
+the desktop answer view puts in a new session's message box; the exported page has no scripts, so there the chip is a
+label.
 
 Detractor and "critic stands" labels count only critic receipts that pin the critic skill as this build ships it, so an
 export by a later build that changed the skill drops those labels from older answers.
