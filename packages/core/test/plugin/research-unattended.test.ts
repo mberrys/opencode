@@ -364,7 +364,7 @@ describe("an unattended research run", () => {
         { tools: { direct: new Set(["library_add_many"]) } },
       )
       expect(batch.error?.message).toBeUndefined()
-      expect(batch.output.works[0].error).toBe("Crossref does not know the DOI 10.1000/unions")
+      expect(batch.output.works[0].error).toBe("neither Crossref nor DataCite knows the DOI 10.1000/unions")
       expect(fetched.some((href) => href.includes("made-up"))).toBe(false)
       expect(fetched.some((href) => href.startsWith("https://api.crossref.org/works/10.1000%2Funions"))).toBe(true)
       expect(fetched.some((href) => href.includes("UNIONS"))).toBe(false)

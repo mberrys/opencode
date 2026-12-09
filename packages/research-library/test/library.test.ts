@@ -506,7 +506,9 @@ describe("adding by DOI", () => {
 
   test("an unknown DOI is refused with the reason", async () => {
     const lib = library()
-    expect(Add.add(lib.store, { doi: "10.9999/nope" }, agent())).rejects.toThrow("does not know the DOI")
+    expect(Add.add(lib.store, { doi: "10.9999/nope" }, agent())).rejects.toThrow(
+      "neither Crossref nor DataCite knows the DOI 10.9999/nope",
+    )
   })
 })
 
@@ -586,6 +588,16 @@ describe("a DOI given with a copy (#55)", () => {
     expect(added.doi?.verdict).toBe("match")
     const source = lib.store.graph().get(added.source, "source")
     expect(source.body.fields.title.origin).toMatchObject({ by: "service", service: "datacite" })
+  })
+
+  test("a DOI-only add of a DOI DataCite registered takes its citation from DataCite (#149)", async () => {
+    const lib = library()
+    const added = await Add.add(lib.store, { doi: "10.5281/zenodo.1" }, agent())
+    expect(added.status).toBe("metadata-only")
+    const source = lib.store.graph().get(added.source, "source")
+    expect(source.body.identifiers).toEqual([{ scheme: "doi", value: "10.5281/zenodo.1" }])
+    expect(source.body.fields.title.origin).toMatchObject({ by: "service", service: "datacite" })
+    expect(added.notes[0]).toContain("DataCite supplied no abstract and no full text")
   })
 
   test("a registry that cannot be asked leaves the DOI unchecked, not unknown", async () => {

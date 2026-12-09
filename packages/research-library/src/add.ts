@@ -773,9 +773,26 @@ async function fromDoi(doi: string, options: Options): Promise<Draft> {
   const notes: string[] = []
   // Crossref gives the citation and OpenAlex the open-access copies; they are different hosts, so both are asked at once.
   const sink: { openalex?: Standing.Answer } = {}
-  const [service, located] = await Promise.all([crossref(doi, options), openAccess(doi, options, notes, sink)])
-  if (service === undefined) throw new Error(`Crossref does not know the DOI ${doi}`)
-  const cited = { name: "crossref", type: service.work.type, fields: service.work.fields, response: service.response }
+  const [fromCrossref, openlyAt] = await Promise.all([crossref(doi, options), openAccess(doi, options, notes, sink)])
+  // arXiv's and Zenodo's DOIs are DataCite's: asked when Crossref does not know the DOI.
+  const fromDatacite = fromCrossref === undefined ? await datacite(doi, options) : undefined
+  if (fromCrossref === undefined && fromDatacite === undefined)
+    throw new Error(`neither Crossref nor DataCite knows the DOI ${doi}`)
+  const service =
+    fromCrossref !== undefined
+      ? { name: "crossref", work: fromCrossref.work, response: fromCrossref.response }
+      : {
+          name: "datacite",
+          work: { type: fromDatacite!.type, fields: fromDatacite!.fields },
+          response: fromDatacite!.response,
+        }
+  const cited = { name: service.name, type: service.work.type, fields: service.work.fields, response: service.response }
+  // An arXiv DOI names its PDF, which is tried first.
+  const arxiv = /^10\.48550\/arxiv\.(.+)$/i.exec(doi.trim())?.[1]
+  const located = [
+    ...(arxiv === undefined ? [] : [{ url: new URL(`https://arxiv.org/pdf/${arxiv}`), how: "arXiv" }]),
+    ...openlyAt.filter((each) => arxiv === undefined || !each.url.href.startsWith(`https://arxiv.org/pdf/${arxiv}`)),
+  ]
   // An open-access copy is the full text; the citation still comes from Crossref. A PDF whose opening does not carry
   // the DOI's title is another work (a landing page's or a shadow source's wrong file), and is turned away.
   for (const candidate of located) {
@@ -797,7 +814,7 @@ async function fromDoi(doi: string, options: Options): Promise<Draft> {
       type: service.work.type,
       identifiers: identifiers({ doi }),
       page: {},
-      service: { fields: service.work.fields, response: service.response },
+      service: { name: service.name, fields: service.work.fields, response: service.response },
       copy: { bytes: pdf.bytes, mediaType: Extract.PDF_MIME, content: "full-text", from: pdf.url.href },
       claimed: { doi, lookup: cited, anchored: true },
       extraction,
@@ -805,12 +822,12 @@ async function fromDoi(doi: string, options: Options): Promise<Draft> {
       notes: [...notes, `the PDF was found through ${candidate.how}: ${pdf.url.href}`],
     }
   }
-  const abstract = service.work.abstract
+  const abstract = fromCrossref?.work.abstract
   return {
     type: service.work.type,
     identifiers: identifiers({ doi }),
     page: {},
-    service: { fields: service.work.fields, response: service.response },
+    service: { name: service.name, fields: service.work.fields, response: service.response },
     ...(sink.openalex === undefined ? {} : { openalex: sink.openalex }),
     ...(abstract === undefined
       ? {}
@@ -824,7 +841,7 @@ async function fromDoi(doi: string, options: Options): Promise<Draft> {
         }),
     notes: [
       abstract === undefined
-        ? "Crossref supplied no abstract and no full text; add a file or a URL to quote from it"
+        ? `${service.name === "crossref" ? "Crossref" : "DataCite"} supplied no abstract and no full text; add a file or a URL to quote from it`
         : "only the abstract is stored, so every quote from it is flagged abstract-only",
       ...notes,
     ],
@@ -1170,7 +1187,15 @@ function noteOf(checked: Checked, fields: readonly string[], kept: string | unde
     return `neither Crossref nor DataCite knows the DOI ${doi}, so it is kept as ${UNVERIFIED}; the source needs review`
   if (checked.verdict === "mismatch")
     return `the DOI ${doi} does not match the copy (${failed}): one of them is another work. Its citation was not used, the DOI is kept as ${UNVERIFIED}, and the source needs review`
-  const why = lookup !== "unknown" && "error" in lookup ? lookup.error : "the copy has no title or text to compare"
+  const short = checked.compared?.fields.find((item) => item.field === "title")?.short
+  const why =
+    lookup !== "unknown" && "error" in lookup
+      ? lookup.error
+      : short === "found"
+        ? `its title has fewer than ${Match.RULES.mainTitleWords} content words, so the copy's opening must also name its authors and year, and it does not name both`
+        : short === "missing"
+          ? `its title has fewer than ${Match.RULES.mainTitleWords} content words and is not in the copy's opening`
+          : "the copy has no title or text to compare"
   if (checked.claimed.anchored)
     return `the copy could not be checked against the DOI ${doi} (${why}); the source needs review`
   return `the DOI ${doi} could not be checked against the copy (${why}), so it is kept as ${UNVERIFIED}; the source needs review`

@@ -13,7 +13,10 @@ export const TRANSFORMATION = "library.doi-match@1"
 export const RULES = {
   /** Share of the DOI title's content words a stored title must hold, and of the stored title's the DOI title must. */
   title: { claimed: 0.75, stored: 0.5 },
-  /** A main title (before a colon) decides alone only with at least this many content words. */
+  /**
+   * A main title (before a colon) decides alone only with at least this many content words. A shorter whole title,
+   * found as a phrase in the copy's opening, decides with the authors and the year.
+   */
   mainTitleWords: 3,
   /** Share of the shorter author list that must match. */
   authors: 0.5,
@@ -36,10 +39,16 @@ export interface Checked {
   readonly against: "field" | "text"
   readonly claimed: Metadata.Fields[string]
   readonly stored?: Metadata.Fields[string]
+  /**
+   * On a title left unchecked: it has fewer content words than `RULES.mainTitleWords`, so finding it proves little
+   * alone. `found` when the whole title is still in the copy's opening as a phrase.
+   */
+  readonly short?: "found" | "missing"
 }
 
 /**
- * `match`: the title (or the DOI itself) was found and nothing disagrees. `differs`: only the year or the venue
+ * `match`: the title (or the DOI itself) was found and nothing disagrees. A short title found as a phrase counts as
+ * found only when the authors and the year are found too. `differs`: only the year or the venue
  * disagrees, as a preprint copy of a journal DOI does. `mismatch`: the title or the authors name another work, or the
  * copy names another DOI. `unchecked`: nothing could be compared, so the DOI is not confirmed either way.
  */
@@ -74,7 +83,9 @@ export function compare(doi: string, claimed: Metadata.Fields, stored: Stored): 
 function verdictOf(fields: readonly Checked[]): Verdict {
   const failed = new Set(fields.filter((item) => item.result === "mismatch").map((item) => item.field))
   if (failed.has("title") || failed.has("author") || failed.has("DOI")) return "mismatch"
-  const matched = fields.some((item) => (item.field === "title" || item.field === "DOI") && item.result === "match")
+  const found = (field: Field) => fields.some((item) => item.field === field && item.result === "match")
+  const short = fields.some((item) => item.field === "title" && item.short === "found")
+  const matched = found("title") || found("DOI") || (short && found("author") && found("year"))
   if (!matched) return "unchecked"
   return failed.size > 0 ? "differs" : "match"
 }
@@ -89,7 +100,11 @@ function title(claimed: Metadata.Fields[string] | undefined, stored: Stored, tex
       return checked("title", result, "field", claimed, value)
   }
   if (text === undefined) return checked("title", "unchecked", "field", claimed)
-  return checked("title", titleInText(claimed, text), "text", claimed)
+  const result = titleInText(claimed, text)
+  if (result !== "unchecked" || content(words(claimed)).length >= RULES.mainTitleWords)
+    return checked("title", result, "text", claimed)
+  const short: Checked["short"] = phrase(words(claimed), text) ? "found" : "missing"
+  return { ...checked("title", result, "text", claimed), short }
 }
 
 function sameTitle(claimed: string, stored: string, citation: boolean): Result {
