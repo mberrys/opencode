@@ -42,6 +42,11 @@ export type Settings = {
   auto: boolean
   /** Room kept free below the model's limits before compacting: a share such as "20%", or tokens. Unset keeps 15%, and at least 16k, free. */
   buffer?: number | string
+  /**
+   * Per agent, by agent id: `buffer` in place of the global one, and `at`, a token count the context never grows past
+   * before it compacts, whatever the window (the lower of the two ceilings wins).
+   */
+  agents?: Readonly<Record<string, Threshold>>
   /** Tokens of recent conversation kept verbatim beside the summary. */
   keep: number
   /** Summarize in the background as the context nears the threshold, so automatic compaction can swap it in. */
@@ -274,7 +279,7 @@ export const layer = Layer.effect(
     /** The model that writes the summary, and the request size it aims for. */
     const selectModel = Effect.fnUntraced(function* (
       context: SessionContext.Loaded,
-      buffer: Settings["buffer"],
+      threshold: Threshold,
       native: boolean,
     ) {
       const agent = native ? undefined : yield* agents.get(Agent.ID.make("compaction"))
@@ -287,11 +292,11 @@ export const layer = Layer.effect(
             })
             .pipe(Effect.orElseSucceed(() => undefined)))) ??
         context.model
-      const ceiling = calculateCeiling(model.limit, buffer)
+      const ceiling = calculateCeiling(model.limit, threshold)
       // An unknown window never triggers auto compaction, but the compaction request still needs a size to aim for.
       const cap = Number.isFinite(ceiling)
         ? ceiling
-        : calculateCeiling({ ...model.limit, context: UNKNOWN_WINDOW }, buffer)
+        : calculateCeiling({ ...model.limit, context: UNKNOWN_WINDOW }, threshold)
       return { context: model === context.model ? context : { ...context, model }, cap }
     })
 
@@ -303,13 +308,13 @@ export const layer = Layer.effect(
       if (trigger.reason !== "manual" && !settings.auto) return { status: "skipped" }
       if (
         trigger.reason === "auto" &&
-        !due(context, calculateCeiling(context.model.limit, settings.buffer), trigger.estimate)
+        !due(context, calculateCeiling(context.model.limit, bufferOf(settings, context)), trigger.estimate)
       )
         return { status: "skipped" }
       const held = precomputed.get(context.session.id)
       precomputed.delete(context.session.id)
       const native = context.model.compaction?.type === "native"
-      const model = yield* selectModel(context, settings.buffer, native)
+      const model = yield* selectModel(context, bufferOf(settings, context), native)
       // The provider just rejected this context, so the estimate ran low; the first attempt already aims below it.
       const budget =
         trigger.reason === "overflow"
@@ -353,9 +358,9 @@ export const layer = Layer.effect(
       if (!settings.background || !settings.auto) return
       const context = yield* load
       if (context.model.compaction?.type === "native") return
-      // An unknown window has an infinite ceiling, which this never reaches. Past the ceiling it still starts: at the
+      // An unknown window has an infinite ceiling (unless the agent sets `at`), which this never reaches. Past the ceiling it still starts: at the
       // end of a turn, the next prompt then swaps it in instead of waiting for a summary.
-      const ceiling = calculateCeiling(context.model.limit, settings.buffer)
+      const ceiling = calculateCeiling(context.model.limit, bufferOf(settings, context))
       const estimate = given ?? estimatePrompt(context)
       const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
       const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
@@ -385,7 +390,7 @@ export const layer = Layer.effect(
       const age = (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(anchor.time.created)
       if (age > cacheLifetime(context.model.cache?.ttl) - CACHE_MARGIN) return
 
-      const model = yield* selectModel(context, settings.buffer, false)
+      const model = yield* selectModel(context, bufferOf(settings, context), false)
       const usage: SessionUsage.Recorded[] = []
       const fiber = yield* summarize({ reason: "auto", context: model.context }, model.cap, settings.keep, {
         messages: context.messages.slice(0, anchorIndex),
@@ -1148,10 +1153,24 @@ export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
  * `RESERVE_MIN` when that is more. A summary request that must be shrunk is aimed at the same size. A window too small
  * to give up `RESERVE_MIN` keeps `RESERVE_SHARE`.
  */
-const calculateCeiling = (limit: SessionContext.Loaded["model"]["limit"], buffer: Settings["buffer"]) => {
-  // With no window at all, only a provider rejection can limit the request.
+/** When a session compacts: room kept free below the window, and optionally a fixed token count it never passes. */
+export type Threshold = { readonly buffer?: number | string; readonly at?: number }
+
+/** The threshold for a session: its agent's own buffer when one is set, else the global one, and the agent's `at`. */
+const bufferOf = (settings: Settings, context: SessionContext.Loaded): Threshold => {
+  const own = settings.agents?.[context.agent.id]
+  return { buffer: own?.buffer ?? settings.buffer, at: own?.at }
+}
+
+const calculateCeiling = (limit: SessionContext.Loaded["model"]["limit"], threshold: Threshold) => {
+  // With no window at all, only the agent's own ceiling or a provider rejection can limit the request.
   const window = inputWindow(limit)
-  if (window <= 0) return Number.POSITIVE_INFINITY
+  if (window <= 0) return threshold.at !== undefined && threshold.at > 0 ? threshold.at : Number.POSITIVE_INFINITY
+  const ceiling = windowCeiling(window, threshold.buffer)
+  return threshold.at === undefined || threshold.at <= 0 ? ceiling : Math.min(ceiling, threshold.at)
+}
+
+const windowCeiling = (window: number, buffer: Settings["buffer"]) => {
   const tokens = typeof buffer === "string" ? Math.round((window * Number.parseFloat(buffer)) / 100) : buffer
   // A buffer that leaves no room, such as one set for a larger model, is ignored.
   if (tokens !== undefined && tokens < window) return window - tokens

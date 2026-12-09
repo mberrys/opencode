@@ -29,9 +29,20 @@ export function claim(
   input: { readonly selected: readonly Ref.Exact[]; readonly asOfSeq: number },
 ): Membership {
   if (input.selected.length === 0) throw new ContractError("invalid-record", "a snapshot selects at least one claim")
-  const heads = graph.heads(input.asOfSeq).map((entry) => entry.revision)
   const rulings = Tier.attested(graph, input.asOfSeq)
-  const opinions = [...heads.filter((revision) => revision.kind === "judgment"), ...rulings]
+  // The heads at the fence that refer to any of these objects, read from the graph's index: every opinion below is
+  // about an object it refers to, so no other head could match.
+  const referring = (objectIds: Iterable<string>) => [
+    ...new Map(
+      [...new Set(objectIds)]
+        .flatMap((objectId) => Tier.referring(graph, objectId, input.asOfSeq))
+        .map((revision) => [revision.revisionId, revision]),
+    ).values(),
+  ]
+  const opinions = (objectIds: Iterable<string>) => [
+    ...referring(objectIds).filter((revision) => revision.kind === "judgment"),
+    ...rulings,
+  ]
   const selected = input.selected.map((ref) => {
     graph.get(ref, "claim")
     if (graph.entry(ref).seq > input.asOfSeq)
@@ -39,7 +50,7 @@ export function claim(
     return ref
   })
   const claimObjects = new Set(selected.map((ref) => ref.objectId))
-  const evidence = heads
+  const evidence = referring(claimObjects)
     .filter((revision) => revision.kind === "evidence" && has(selected, revision.body.claim))
     .map(ResearchRecord.refOf)
   const adoptions = rulings.filter(
@@ -49,7 +60,7 @@ export function claim(
     ...evidence,
     ...adoptions.flatMap((revision) => (revision.body.type === "adoption" ? revision.body.evidence : [])),
   ]
-  const about = opinions
+  const about = opinions(read.map((ref) => ref.objectId))
     .filter(
       (revision) =>
         (revision.kind === "judgment" || revision.kind === "decision") &&
@@ -71,7 +82,7 @@ export function claim(
     .filter((revision) => revision.body.type === "challenge-ruling" && has(challenged, revision.body.challenge))
     .map(ResearchRecord.refOf)
   const named = [...selected, ...evidence]
-  const lenses = opinions
+  const lenses = opinions(named.map((ref) => ref.objectId))
     .filter(
       (revision) =>
         (revision.kind === "judgment" || revision.kind === "decision") &&
@@ -86,7 +97,7 @@ export function claim(
       return revision.kind === "source" ? [revision.objectId] : []
     }),
   )
-  const amendments = opinions
+  const amendments = opinions(sources)
     .filter(
       (revision) =>
         (revision.kind === "judgment" || revision.kind === "decision") &&
@@ -95,13 +106,9 @@ export function claim(
     )
     .map(ResearchRecord.refOf)
   const written = [...core, ...amendments]
-  const receipts = graph.entries
-    .filter(
-      (entry) =>
-        entry.seq <= input.asOfSeq &&
-        entry.revision.kind === "receipt" &&
-        entry.revision.body.written.some((ref) => has(written, ref)),
-    )
+  const receipts = written
+    .flatMap((ref) => graph.writers(ref))
+    .filter((entry) => entry.seq <= input.asOfSeq)
     .map((entry) => ResearchRecord.refOf(entry.revision))
   const basis = sorted([...written, ...receipts])
   const members = closure(graph, basis)

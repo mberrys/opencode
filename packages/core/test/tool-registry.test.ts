@@ -1264,6 +1264,79 @@ describe("Tool", () => {
     )
   })
 
+  it.effect("the execute call's after-hook gets the program's run: each call numbered, with what it gave back", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      const failing: Info = {
+        name: "failing",
+        description: "Fails",
+        input: Schema.Struct({ text: Schema.String }),
+        execute: () => Effect.fail(new Tool.Error({ message: "no such text" })),
+      }
+      yield* transform(service, { echo: make(), failing })
+      const scripts: unknown[] = []
+      const results: unknown[] = []
+      yield* hooks.register("tool", "execute.after", (event) =>
+        Effect.sync(() => {
+          if (event.tool !== "execute") return
+          scripts.push(event.script)
+          if (event.status === "completed") results.push(event.result)
+        }),
+      )
+      const snapshot = yield* service.snapshot()
+      const code = [
+        'const [a, b] = await Promise.all([tools.echo({ text: "a" }), tools.echo({ text: "b" })])',
+        'let error = ""',
+        'try { await tools.failing({ text: "c" }) } catch (e) { error = e.message }',
+        "return { a: a.text, b: b.text, error }",
+      ].join("\n")
+      const result = yield* snapshot.execute({
+        sessionID,
+        ...identity,
+        call: { type: "tool-call", id: "call-script", name: "execute", input: { code } },
+      })
+      expect(scripts).toEqual([
+        {
+          code,
+          started: expect.any(String),
+          calls: [
+            {
+              index: 0,
+              kind: "tool",
+              tool: "echo",
+              input: { text: "a" },
+              result: { status: "success", output: { text: "a" }, settled: expect.any(Number) },
+            },
+            {
+              index: 1,
+              kind: "tool",
+              tool: "echo",
+              input: { text: "b" },
+              result: { status: "success", output: { text: "b" }, settled: expect.any(Number) },
+            },
+            {
+              index: 2,
+              kind: "tool",
+              tool: "failing",
+              input: { text: "c" },
+              result: { status: "failure", error: "no such text", settled: 2 },
+            },
+          ],
+          result: { ok: true, value: { a: "a", b: "b", error: "no such text" } },
+        },
+      ])
+      // The run reaches the hook only: the call's own result carries no trace of it.
+      expect(JSON.stringify(result)).not.toContain("started")
+      expect(JSON.stringify(results)).not.toContain("started")
+      // A call that is not a program has no run.
+      yield* transform(service, { direct: constant("direct") }, { codemode: false })
+      const direct = yield* service.snapshot()
+      yield* direct.execute(call("direct"))
+      expect(scripts).toHaveLength(1)
+    }),
+  )
+
   it.effect("a hook can rename a call inside a Code Mode program to another of its tools", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service
