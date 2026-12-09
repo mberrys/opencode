@@ -64,7 +64,14 @@ Only you raise a limit; the agent cannot.
 ## Budgets
 
 The loop checks rounds, minutes and dollars every 30 seconds and whenever the lead would go idle, and pauses when one
-runs out (`/loop budget` then `/loop resume` to go on). Dollars are the session's spend since the loop started.
+runs out (`/loop budget` then `/loop resume` to go on). Dollars are the loop's spend since it started, summed over
+the lead session and every session under it (subagents, the critic, workers and their own subagents), as core records
+each session's cost.
+
+`/loop status` and `report.md` spell that out on a `Spend:` line, with the all-time figures beside it: the lead alone,
+and the sessions under it with their count. Compare an API bill with the figure that covers the same calls. The lead's
+own cost reads lower than the bill for the whole loop, and the loop's figure leaves out what the session spent before
+the loop started.
 
 Every Anthropic request in a running loop also carries the budget in the API's own terms: a task budget
 (`output_config.task_budget`, beta `task-budgets-2026-03-13`) sized from the dollars left, and an effort level. The lead
