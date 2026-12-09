@@ -1,7 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { Pinned } from "../src/pinned.js"
 
-const PROXIES = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"]
+const PROXIES = [
+  "HTTPS_PROXY",
+  "https_proxy",
+  "HTTP_PROXY",
+  "http_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "NO_PROXY",
+  "no_proxy",
+]
 const saved = Object.fromEntries(PROXIES.map((name) => [name, process.env[name]]))
 const network = { ...Pinned.network }
 const LOCAL = (address: string) => address.startsWith("127.") || address === "::1" || address.startsWith("10.")

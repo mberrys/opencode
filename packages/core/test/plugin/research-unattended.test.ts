@@ -627,7 +627,9 @@ describe("an unattended research run", () => {
             messageID: SessionMessage.ID.make("msg_add_many"),
             id: `call_many_${from}` as never,
             input: {
-              works: Array.from({ length: count }, (_, index) => ({ url: `https://papers.example/${from + index}.pdf` })),
+              works: Array.from({ length: count }, (_, index) => ({
+                url: `https://papers.example/${from + index}.pdf`,
+              })),
             },
           })
           .pipe(
@@ -650,9 +652,7 @@ describe("an unattended research run", () => {
         .filter((revision) => (revision as { body: { step: { tool: string } } }).body.step.tool === Unattended.DENIED)
       record.release()
       expect(receipts.length).toBeGreaterThanOrEqual(3)
-      expect(
-        receipts.some((revision) => JSON.stringify(revision).includes("call_many_" + limit)),
-      ).toBe(true)
+      expect(receipts.some((revision) => JSON.stringify(revision).includes("call_many_" + limit))).toBe(true)
     }),
   )
 

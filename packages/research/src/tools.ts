@@ -1140,9 +1140,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       output: StatusOutput,
       execute: (_input, tool) =>
         Effect.flatMap(runOf(tool.sessionID), usageFor).pipe(
-          Effect.flatMap((usage) =>
-            Effect.map(unattendedSession(tool.sessionID), (quiet) => ({ usage, quiet })),
-          ),
+          Effect.flatMap((usage) => Effect.map(unattendedSession(tool.sessionID), (quiet) => ({ usage, quiet }))),
           Effect.flatMap(({ usage, quiet }) =>
             run(tool, (call) => {
               const graph = store().graph()

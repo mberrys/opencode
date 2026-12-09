@@ -72,11 +72,11 @@ export const network = {
 
 const guarded = new AsyncLocalStorage<Guard>()
 
-const env = (...names: string[]) =>
-  names.map((name) => process.env[name] ?? "").find((value) => value.trim() !== "")
+const env = (...names: string[]) => names.map((name) => process.env[name] ?? "").find((value) => value.trim() !== "")
 
 /** True when a proxy variable is set, so hosts `NO_PROXY` does not name go through the proxy. */
-export const proxied = () => env("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy") !== undefined
+export const proxied = () =>
+  env("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy") !== undefined
 
 /**
  * True when `NO_PROXY` (or `no_proxy`) sends `url` direct: `*`, the host itself, or a domain it is in (`example.org`,
@@ -86,7 +86,10 @@ export const proxied = () => env("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "ht
 export function bypassed(url: URL) {
   const list = env("NO_PROXY", "no_proxy")
   if (list === undefined) return false
-  const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase()
+  const host = url.hostname
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "")
+    .toLowerCase()
   const port = url.port || (url.protocol === "https:" ? "443" : "80")
   return entries(list).some((entry) => {
     if (entry === "*") return true
@@ -109,7 +112,9 @@ function split(entry: string): { readonly name: string; readonly port?: string }
   if (bracketed) return { name: bracketed[1]!, port: bracketed[2] }
   if (isIP(entry) === 6) return { name: entry }
   const at = entry.lastIndexOf(":")
-  return at > 0 && /^\d+$/.test(entry.slice(at + 1)) ? { name: entry.slice(0, at), port: entry.slice(at + 1) } : { name: entry }
+  return at > 0 && /^\d+$/.test(entry.slice(at + 1))
+    ? { name: entry.slice(0, at), port: entry.slice(at + 1) }
+    : { name: entry }
 }
 
 /** True when a fetch to `url` goes through a proxy, which resolves its name: pinning cannot protect it. */
