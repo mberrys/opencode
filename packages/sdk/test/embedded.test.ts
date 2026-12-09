@@ -41,11 +41,12 @@ const location = (fixture: Fixture) =>
   fixture.sdk.Location.Ref.make({ directory: fixture.sdk.AbsolutePath.make(fixture.directory) })
 
 // The server doesn't wait for plugins, so an SDK caller waits until the plugin-provided entry it needs is loaded.
-// Activation takes milliseconds here; the cap stays well inside the 5s test timeout so a miss fails with its name.
+// Activation takes milliseconds locally but seconds on the fork's GitHub-hosted runners; the cap stays inside the
+// 15s test timeout so a miss fails with its name.
 const loaded = <A, E, R>(name: string, read: Effect.Effect<A, E, R>, ready: (value: A) => boolean) =>
   read.pipe(
     Effect.repeat({ until: ready, schedule: Schedule.spaced("10 millis") }),
-    Effect.timeoutOrElse({ duration: "3 seconds", orElse: () => Effect.die(new Error(`${name} never loaded`)) }),
+    Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die(new Error(`${name} never loaded`)) }),
     Effect.andThen(read),
   )
 

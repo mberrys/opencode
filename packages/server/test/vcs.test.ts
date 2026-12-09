@@ -54,7 +54,7 @@ it.live(
           return body
         },
         catch: (cause) => cause,
-      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("2 seconds"))
+      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("10 seconds"))
       expect(vcs).toMatchObject({ data: { provider: "git" } })
       url.pathname = "/api/vcs/diff"
       url.searchParams.set("mode", "working")
@@ -196,40 +196,16 @@ describeHg("Mercurial initialization", () => {
         expect(initialized.status).toBe(204)
         expect(yield* Effect.promise(() => Bun.file(path.join(tmp.path, ".hg", "requires")).exists())).toBe(true)
         url.pathname = "/api/vcs"
-        // TEMPORARY DEBUG (PR 40): remove before merge.
-        const debug = { attempts: 0, last: undefined as unknown, started: Date.now() }
-        console.error("[hg-debug] hg:", Bun.which("hg"), Bun.spawnSync(["hg", "--version", "-q"]).stdout.toString().trim())
         const info = yield* Effect.tryPromise({
           try: async () => {
-            debug.attempts++
             const response = await server.fetch(url)
             const body: unknown = await response.json()
-            debug.last = { status: response.status, body }
             if (!isRecord(body) || !isRecord(body.data) || body.data.provider !== "hg")
               throw new Error("Mercurial provider not ready")
             return body
           },
           catch: (cause) => cause,
-        }).pipe(
-          Effect.retry(Schedule.spaced("10 millis")),
-          Effect.timeout("12 seconds"),
-          Effect.tap(() =>
-            Effect.sync(() =>
-              console.error(
-                "[hg-debug] ready",
-                JSON.stringify({ attempts: debug.attempts, elapsed: Date.now() - debug.started }),
-              ),
-            ),
-          ),
-          Effect.tapError(() =>
-            Effect.sync(() =>
-              console.error(
-                "[hg-debug] timed out",
-                JSON.stringify({ ...debug, elapsed: Date.now() - debug.started, dir: tmp.path }, null, 2),
-              ),
-            ),
-          ),
-        )
+        }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("10 seconds"))
         expect(info).toMatchObject({ data: { provider: "hg" } })
         url.pathname = "/api/vcs/diff"
         url.searchParams.set("mode", "working")
@@ -274,7 +250,7 @@ it.live(
           return body
         },
         catch: (cause) => cause,
-      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("2 seconds"))
+      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("10 seconds"))
       expect(base).toMatchObject({
         data: { name: "main", ref: "refs/heads/main", source: "reflog" },
       })
