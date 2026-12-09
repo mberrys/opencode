@@ -210,6 +210,19 @@ export const install = Effect.fn("ResearchUnattended.install")(function* (
       }
       return asked.get(current) ?? new Set<string>()
     }).pipe(Effect.orElseSucceed(() => new Set<string>()))
+  /** The run `sessionID` works in, and the key its adds count under: the run, or its root session before a protocol. */
+  const runOrRoot = (sessionID: Session.ID) =>
+    Effect.gen(function* () {
+      const run = yield* resolveRun(store, sessionID, (id) => Effect.map(get(id), (session) => session.parentID))
+      if (run !== "none") return { run, key: `run:${run}` }
+      let current = sessionID
+      for (let depth = 0; depth < 64; depth++) {
+        const parent = (yield* get(current)).parentID
+        if (parent === undefined) break
+        current = parent
+      }
+      return { run, key: `session:${current}` }
+    }).pipe(Effect.orElseSucceed(() => ({ run: "none", key: `session:${sessionID}` })))
   /** Marked, or not readable: a DOI check fails closed. */
   const markedOrUnknown = (sessionID: Session.ID) =>
     get(sessionID).pipe(
@@ -219,7 +232,9 @@ export const install = Effect.fn("ResearchUnattended.install")(function* (
 
   // A DOI a model makes up is a way out: whoever holds its prefix sees the request. An unattended run adds only DOIs the
   // program has seen (`seen`), whether given as a DOI or as a URL that names one (doi.org, arXiv, bioRxiv), and sends
-  // each in its normal form, so its spelling carries nothing either.
+  // each in its normal form, so its spelling carries nothing either. Which seen works it adds is still the model's
+  // choice, and each add tells the host that serves the work which one: so a run may add only so many (`ADDS`).
+  const added = new Map<string, number>()
   yield* ctx.tool.hook("execute.before", (event) =>
     (event.tool !== "library_add" && event.tool !== "library_add_many") || !record(event.input)
       ? Effect.void
@@ -228,6 +243,17 @@ export const install = Effect.fn("ResearchUnattended.install")(function* (
           const works = (
             event.tool === "library_add" ? [input] : Array.isArray(input.works) ? input.works.filter(record) : []
           ) as { doi?: unknown; url?: unknown }[]
+          if (!(yield* markedOrUnknown(event.sessionID))) return
+          const refuse = (resources: readonly string[], message: string) =>
+            Effect.gen(function* () {
+              yield* keep(event.sessionID, event.id, {
+                action: event.tool,
+                resources: [...resources],
+                agent: event.agent,
+                reason: message,
+              })
+              return yield* Effect.fail(new Tool.Error({ message }))
+            })
           const dois = works.flatMap((work) => {
             const named = typeof work.doi === "string" && work.doi.trim() !== "" ? [work.doi] : []
             const url =
@@ -237,32 +263,38 @@ export const install = Effect.fn("ResearchUnattended.install")(function* (
             const derived = url === undefined ? undefined : Resolve.doiOf(url)
             return derived === undefined ? named : [...named, derived]
           })
-          if (dois.length === 0 || !(yield* markedOrUnknown(event.sessionID))) return
-          const question = yield* askedOf(event.sessionID)
-          const unseen = yield* Effect.sync(() => dois.filter((doi) => !seen(store(), doi, question)))
-          if (unseen.length === 0) {
-            // A new input, never an edit of the old one: a direct call's input is the session's stored, frozen tool call.
-            const normal = (work: { doi?: unknown }) =>
-              typeof work.doi === "string" ? { ...work, doi: normalDoi(work.doi) } : work
-            event.input =
-              event.tool === "library_add"
-                ? normal(input)
-                : {
-                    ...input,
-                    works: Array.isArray(input.works)
-                      ? input.works.map((work) => (record(work) ? normal(work) : work))
-                      : input.works,
-                  }
-            return
+          if (dois.length > 0) {
+            const question = yield* askedOf(event.sessionID)
+            const unseen = yield* Effect.sync(() => dois.filter((doi) => !seen(store(), doi, question)))
+            if (unseen.length > 0)
+              return yield* refuse(
+                unseen,
+                `${unseen.join(", ")} ${unseen.length === 1 ? "is" : "are"} not a DOI this unattended run has seen: it adds only DOIs that a library_find result, a stored work's text or reference list, or the question names. Find the work with library_find first, or leave it out. The record keeps the refusal.`,
+              )
           }
-          const message = `${unseen.join(", ")} ${unseen.length === 1 ? "is" : "are"} not a DOI this unattended run has seen: it adds only DOIs that a library_find result, a stored work's text or reference list, or the question names. Find the work with library_find first, or leave it out. The record keeps the refusal.`
-          yield* keep(event.sessionID, event.id, {
-            action: event.tool,
-            resources: unseen,
-            agent: event.agent,
-            reason: message,
-          })
-          return yield* Effect.fail(new Tool.Error({ message }))
+          // The cap counts works asked for, added or not: the request is what a host sees.
+          const run = yield* runOrRoot(event.sessionID)
+          const limit = yield* Effect.sync(() => adds(store(), run.run))
+          const used = added.get(run.key) ?? 0
+          if (used + works.length > limit)
+            return yield* refuse(
+              [`${used + works.length} of ${limit}`],
+              `This unattended run may add at most ${limit} works, and it has asked for ${used}${works.length > 1 ? `, so ${works.length} more would pass the cap: add at most ${Math.max(0, limit - used)}` : ""}. Each add tells the site that serves the work which one the run chose, so the program caps them. Work with the sources the run holds, and record a gap for what they leave open. The record keeps the refusal.`,
+            )
+          added.set(run.key, used + works.length)
+          if (dois.length === 0) return
+          // A new input, never an edit of the old one: a direct call's input is the session's stored, frozen tool call.
+          const normal = (work: { doi?: unknown }) =>
+            typeof work.doi === "string" ? { ...work, doi: normalDoi(work.doi) } : work
+          event.input =
+            event.tool === "library_add"
+              ? normal(input)
+              : {
+                  ...input,
+                  works: Array.isArray(input.works)
+                    ? input.works.map((work) => (record(work) ? normal(work) : work))
+                    : input.works,
+                }
         }),
   )
 
@@ -336,6 +368,18 @@ export function seen(store: Store.Reader, doi: string, extra: ReadonlySet<string
     if (named.includes(wanted)) return true
   }
   return Find.mentions(store, wanted)
+}
+
+/**
+ * How many works an unattended run may ask the library to add: twice the sources its protocol's budget plans for (sub-
+ * questions times sources for each), which leaves room for the critic's detractors and for adds that fail. Before a
+ * protocol, or for one without a budget, the deep run's: 192.
+ */
+export function adds(store: Store.Reader, run: string) {
+  const planned = run === "none" ? undefined : Evidence.protocolOf(store.graph(), run)?.body.budgets
+  const count = (value: unknown, otherwise: number) =>
+    typeof value === "number" && Number.isInteger(value) && value > 0 ? value : otherwise
+  return 2 * count(planned?.subquestions, 8) * count(planned?.sourcesPerSubquestion, 12)
 }
 
 /**

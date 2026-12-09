@@ -14,8 +14,9 @@ import { Readable } from "node:stream"
  * and a private one for the connection (DNS rebinding) never reaches the private one.
  *
  * The connection is made with node:http(s), which ignores proxy settings. Where a proxy is set (`HTTPS_PROXY`,
- * `HTTP_PROXY`, `ALL_PROXY`), the proxy resolves names, so `run` leaves fetches to the ordinary `fetch` and the
- * caller's own check before the request is all there is.
+ * `HTTP_PROXY`, `ALL_PROXY`), the proxy resolves names, so a fetch to a host the proxy serves is left to the ordinary
+ * `fetch` and the caller's own check before the request is all there is (`rebindingOff`). A host `NO_PROXY` names goes
+ * direct, so it is pinned as without a proxy.
  */
 
 export interface Guard {
@@ -71,20 +72,68 @@ export const network = {
 
 const guarded = new AsyncLocalStorage<Guard>()
 
-const proxied = () =>
-  ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"].some(
-    (name) => (process.env[name] ?? "") !== "",
-  )
+const env = (...names: string[]) =>
+  names.map((name) => process.env[name] ?? "").find((value) => value.trim() !== "")
+
+/** True when a proxy variable is set, so hosts `NO_PROXY` does not name go through the proxy. */
+export const proxied = () => env("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy") !== undefined
+
+/**
+ * True when `NO_PROXY` (or `no_proxy`) sends `url` direct: `*`, the host itself, or a domain it is in (`example.org`,
+ * `.example.org` and `*.example.org` all name `papers.example.org`), optionally with the URL's port. A CIDR range is not
+ * read, so an address in one is treated as proxied: it goes unpinned, as every host did before.
+ */
+export function bypassed(url: URL) {
+  const list = env("NO_PROXY", "no_proxy")
+  if (list === undefined) return false
+  const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase()
+  const port = url.port || (url.protocol === "https:" ? "443" : "80")
+  return entries(list).some((entry) => {
+    if (entry === "*") return true
+    const { name, port: wanted } = split(entry)
+    if (wanted !== undefined && wanted !== port) return false
+    const domain = name.replace(/^\*?\./, "").replace(/\.$/, "")
+    return host === domain || (isIP(host) === 0 && host.endsWith(`.${domain}`))
+  })
+}
+
+const entries = (list: string) =>
+  list
+    .split(/[\s,]+/)
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry !== "")
+
+/** A `NO_PROXY` entry's host and port: `host`, `host:443`, `[::1]:443` or a bare IPv6 address. */
+function split(entry: string): { readonly name: string; readonly port?: string } {
+  const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(entry)
+  if (bracketed) return { name: bracketed[1]!, port: bracketed[2] }
+  if (isIP(entry) === 6) return { name: entry }
+  const at = entry.lastIndexOf(":")
+  return at > 0 && /^\d+$/.test(entry.slice(at + 1)) ? { name: entry.slice(0, at), port: entry.slice(at + 1) } : { name: entry }
+}
+
+/** True when a fetch to `url` goes through a proxy, which resolves its name: pinning cannot protect it. */
+export const viaProxy = (url: URL) => proxied() && !bypassed(url)
+
+/**
+ * True when some fetches skip pinning in this process: a proxy is set and `NO_PROXY` does not send every host direct.
+ * An unattended run says so, since DNS rebinding protection is then the proxy's to give.
+ */
+export const rebindingOff = () => proxied() && !entries(env("NO_PROXY", "no_proxy") ?? "").includes("*")
 
 /** Runs `work` with its fetches pinned to the addresses they checked. */
 export function run<T>(guard: Guard, work: () => Promise<T>): Promise<T> {
-  return proxied() ? work() : guarded.run(guard, work)
+  return guarded.run(guard, work)
 }
 
-/** The fetch `Fetch.get` uses inside `run`; undefined outside it. */
-export function current(): typeof fetch | undefined {
+/**
+ * The fetch `Fetch.get` uses inside `run` for `url`; undefined outside it, and for a URL that goes through a proxy. Called
+ * without a URL behind a proxy, it is undefined too, since it cannot tell which hosts go direct.
+ */
+export function current(url?: URL): typeof fetch | undefined {
   const guard = guarded.getStore()
   if (guard === undefined) return undefined
+  if (url === undefined ? proxied() : viaProxy(url)) return undefined
   return (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
     const hostname = url.hostname.replace(/^\[|\]$/g, "")

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { Pinned } from "../src/pinned.js"
 
-const PROXIES = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+const PROXIES = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"]
 const saved = Object.fromEntries(PROXIES.map((name) => [name, process.env[name]]))
 const network = { ...Pinned.network }
 const LOCAL = (address: string) => address.startsWith("127.") || address === "::1" || address.startsWith("10.")
@@ -110,5 +110,53 @@ describe("Pinned", () => {
     noProxy()
     process.env.HTTPS_PROXY = "http://proxy.example:3128"
     expect(await Pinned.run(guard, async () => Pinned.current())).toBeUndefined()
+    expect(await Pinned.run(guard, async () => Pinned.current(new URL("https://papers.example/x")))).toBeUndefined()
+    expect(Pinned.rebindingOff()).toBe(true)
+  })
+
+  test("still pins a host NO_PROXY sends direct, and refuses one that rebinds to a local address", async () => {
+    noProxy()
+    process.env.HTTPS_PROXY = "http://proxy.example:3128"
+    process.env.NO_PROXY = "localhost, .papers.example,repo.example:8443"
+    const answers = [["93.184.216.34"], ["127.0.0.1"]]
+    let lookups = 0
+    Pinned.network.lookup = async () => answers[Math.min(lookups++, 1)]!
+    const connected: string[] = []
+    Pinned.network.connect = async (_url, _init, address) => (connected.push(address), new Response("ok"))
+    const response = await Pinned.run(guard, async () =>
+      Pinned.current(new URL("https://www.papers.example/x"))!("https://www.papers.example/x"),
+    )
+    expect(await response.text()).toBe("ok")
+    expect(connected).toEqual(["93.184.216.34"])
+    const error = await Pinned.run(guard, async () =>
+      Pinned.current(new URL("https://papers.example/y"))!("https://papers.example/y"),
+    ).catch((e) => e)
+    expect(error).toBeInstanceOf(Pinned.PinnedError)
+    expect(connected).toEqual(["93.184.216.34"])
+    // Some hosts still go through the proxy, so the run says rebinding protection is off for them.
+    expect(Pinned.rebindingOff()).toBe(true)
+    process.env.NO_PROXY = "*"
+    expect(Pinned.rebindingOff()).toBe(false)
+  })
+
+  test("reads NO_PROXY as curl does: hosts, domains, ports and IPv6", () => {
+    noProxy()
+    process.env.HTTPS_PROXY = "http://proxy.example:3128"
+    process.env.no_proxy = "example.org, *.arxiv.org ,repo.example:8443,[::1]:80, 10.0.0.5"
+    const direct = (href: string) => Pinned.bypassed(new URL(href))
+    expect(direct("https://example.org/a")).toBe(true)
+    expect(direct("https://papers.example.org/a")).toBe(true)
+    expect(direct("https://notexample.org/a")).toBe(false)
+    expect(direct("https://export.arxiv.org/a")).toBe(true)
+    expect(direct("https://arxiv.org/a")).toBe(true)
+    expect(direct("https://repo.example:8443/a")).toBe(true)
+    expect(direct("https://repo.example/a")).toBe(false)
+    expect(direct("http://[::1]/a")).toBe(true)
+    expect(direct("http://10.0.0.5/a")).toBe(true)
+    expect(direct("http://110.0.0.5/a")).toBe(false)
+    expect(Pinned.viaProxy(new URL("https://api.crossref.org/works"))).toBe(true)
+    delete process.env.HTTPS_PROXY
+    expect(Pinned.viaProxy(new URL("https://api.crossref.org/works"))).toBe(false)
+    expect(Pinned.rebindingOff()).toBe(false)
   })
 })

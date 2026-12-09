@@ -57,8 +57,8 @@ export async function get(url: string | URL, options: Options): Promise<Fetched>
     if (admitted !== undefined && !admitted.ok) throw new FetchError("robots", admitted.reason)
     // The time limit runs from when the request is sent, not from while it waited its turn at the host.
     const signal = AbortSignal.timeout(options.timeoutMs ?? 20_000)
-    // Inside `Pinned.run`, the request goes only to the address checked for it.
-    const response = await (Pinned.current() ?? options.fetch ?? fetch)(
+    // Inside `Pinned.run`, the request goes only to the address checked for it, unless a proxy serves its host.
+    const response = await (Pinned.current(current) ?? options.fetch ?? fetch)(
       keyed(current, options.openalexKey ?? process.env.OPENALEX_API_KEY),
       {
         redirect: "manual",

@@ -69,8 +69,11 @@ subagents it sends inherit. In such a session:
   kept as a denial. A URL that names a DOI (doi.org, arXiv, bioRxiv) is held to the same rule, and a seen DOI is sent
   in its normal form (lower case, no resolver prefix). The record itself (`.research/`) is never added as a work, in
   any session, since its text is what agents wrote.
-- What is left: a model can still choose which seen DOIs to add and in what order, and a paper written to steer it can
-  name many real DOIs whose open-access copies sit on one host. Each add tells that host a little; nothing caps it yet.
+- A model still chooses which seen works to add and in what order, and a paper written to steer it can name many real
+  DOIs whose open-access copies sit on one host. Each add tells that host a little, so a run may ask for at most twice
+  the sources its protocol plans (sub-questions times sources for each; 192 for a deep run, and before a protocol).
+  Works asked for count, added or not, and a call past the cap is refused and kept as a denial. What is left: within
+  the cap, the choice still carries a few bits per add to whoever hosts the works.
 - Agents are offered the research team's tools only (the `library_`, `evidence_` and `research_` tools, by name, `subagent`,
   `message_parent`, `todowrite`, `skill`, `read`, `glob`, `grep`, Code Mode's `execute`). Shell, raw `webfetch` and
   `websearch`, edits, MCP tools and `question` are not offered, and a call to one, from a Code Mode program too, is
@@ -85,8 +88,11 @@ Before a fetch is allowed, its host name is resolved, and a name that resolves t
 address, or that does not resolve within 5 seconds, is denied. The library then resolves the name once more for the
 request itself, refuses it if any address is local, and connects to the address it checked without resolving again,
 so a name that answers with a public address and then a private one (DNS rebinding) never reaches the private one.
-Where a proxy is set (`HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`), the proxy resolves names and the library uses the
-ordinary `fetch`: the check before the request is then all there is, and the proxy's own rules decide the rest.
+Where a proxy is set (`HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`), the proxy resolves names, so for a host it serves
+the library uses the ordinary `fetch`: the check before the request is then all there is, and the proxy's own rules
+decide the rest. A host `NO_PROXY` names (the host, a domain it is in, optionally with a port, or `*`; CIDR ranges are not
+read) goes direct and is pinned as without a proxy. When some hosts go through the proxy, `run` says at its start that
+DNS rebinding protection is off for them, and `research_status` says so in the run.
 
 `export` also renders every answer in the record into `<out>/answers/<answer-id>.html` and `.md`, with no model: each
 sentence links to the claim it rests on, with the claim's tier, or shows `unsupported`; each cited claim's quotes and

@@ -20,6 +20,7 @@ import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { Tool } from "@opencode/core/tool"
 import ResearchPlugin, { Pinned, Team, Unattended } from "@opencode/research"
+import { Record as ResearchRecord } from "@opencode/research/record"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Effect, Layer } from "effect"
 import { location as locationOf } from "../fixture/location"
@@ -611,6 +612,47 @@ describe("an unattended research run", () => {
       expect(yield* add("10.5555/asked")).toBe("allowed")
       expect(yield* add("10.5555/from-a-model")).toContain("not a DOI this unattended run has seen")
       expect(yield* add("10.5555/never-named")).toContain("not a DOI this unattended run has seen")
+
+      // Which seen works a run adds is the model's choice, and each add tells the work's host which one: a run may ask
+      // for only so many, and the refusal past the cap is kept as a denial. Before a protocol, the cap is the deep run's.
+      const limit = Unattended.adds({ graph: () => ({ inRun: () => [] }) } as never, "none")
+      expect(limit).toBe(192)
+      const many = (session: string, count: number, from: number) =>
+        hooks
+          .trigger("tool", "execute.before", {
+            tool: "library_add_many",
+            codemode: true,
+            sessionID: Session.ID.make(session),
+            agent: Agent.ID.make("reader"),
+            messageID: SessionMessage.ID.make("msg_add_many"),
+            id: `call_many_${from}` as never,
+            input: {
+              works: Array.from({ length: count }, (_, index) => ({ url: `https://papers.example/${from + index}.pdf` })),
+            },
+          })
+          .pipe(
+            Effect.as("allowed"),
+            Effect.catch((error) => Effect.succeed(error.message)),
+          )
+      // One seen DOI was asked for above, so 191 more reach the cap; one past it is refused.
+      expect(yield* many("ses_run_child", limit - 1, 0)).toBe("allowed")
+      const capped = yield* many("ses_run_child", 1, limit)
+      expect(capped).toContain(`may add at most ${limit} works`)
+      // The cap is per run: a chat session is not unattended, and is not counted.
+      expect(yield* many("ses_chat", 3, 1000)).toBe("allowed")
+      const record = ResearchRecord.handle(directory.path, Project.ID.global)
+      const receipts = record
+        .get({ create: false })!
+        .graph()
+        .ofKind("receipt")
+        .map((entry) => entry.revision)
+        .filter((revision) => revision.kind === "receipt" && revision.body.step.kind === "tool")
+        .filter((revision) => (revision as { body: { step: { tool: string } } }).body.step.tool === Unattended.DENIED)
+      record.release()
+      expect(receipts.length).toBeGreaterThanOrEqual(3)
+      expect(
+        receipts.some((revision) => JSON.stringify(revision).includes("call_many_" + limit)),
+      ).toBe(true)
     }),
   )
 
