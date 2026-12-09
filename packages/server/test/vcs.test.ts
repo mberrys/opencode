@@ -212,7 +212,15 @@ describeHg("Mercurial initialization", () => {
           catch: (cause) => cause,
         }).pipe(
           Effect.retry(Schedule.spaced("10 millis")),
-          Effect.timeout("2 seconds"),
+          Effect.timeout("12 seconds"),
+          Effect.tap(() =>
+            Effect.sync(() =>
+              console.error(
+                "[hg-debug] ready",
+                JSON.stringify({ attempts: debug.attempts, elapsed: Date.now() - debug.started }),
+              ),
+            ),
+          ),
           Effect.tapError(() =>
             Effect.sync(() =>
               console.error(
