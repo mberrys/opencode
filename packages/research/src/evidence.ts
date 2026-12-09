@@ -1063,7 +1063,7 @@ export function answer(
       claim: claims[index] === undefined ? ("none" as const) : ResearchRecord.refOf(claims[index]),
     })),
     budgetOver: spentThen.over,
-    critic: Critic.PIN.digest,
+    critic: Critic.pin(store.algorithm).digest,
   }
   const verdict = Integrity.check(store, graph, checked)
   const verdictArtifact = recordVerdict(store, call, checked, verdict)
@@ -1139,7 +1139,7 @@ function recordVerdict(store: Store.Store, call: Call, input: Integrity.Input, v
   const inputs = Integrity.inputs(verdict)
   // The draft is part of the id: two drafts with the same verdict are two checks, each replayed against its own draft.
   const draft = { run: input.run, sentences: input.sentences, budgetOver: input.budgetOver }
-  const objectId = `artifact-${Canonical.digest({ verdict: output, inputs, draft }).slice("sha256:".length, "sha256:".length + 16)}`
+  const objectId = `artifact-${Canonical.hexOf(Canonical.digest({ verdict: output, inputs, draft }, store.algorithm)).slice(0, 16)}`
   const existing = store.graph().latest(objectId)
   if (existing?.revision.kind === "artifact") return existing.revision as ResearchRecord.Revision<"artifact">
   const started = Receipt.now(call)
@@ -1489,16 +1489,19 @@ function authored<K extends ResearchRecord.Kind>(
   objectId: string,
   body: unknown,
 ) {
-  return ResearchRecord.create({
-    projectId: store.projectId,
-    kind,
-    schema: `${kind}@1`,
-    objectId,
-    parent: "none",
-    author: call.context.initiator,
-    context: call.context,
-    body,
-  }) as ResearchRecord.Revision<K>
+  return ResearchRecord.create(
+    {
+      projectId: store.projectId,
+      kind,
+      schema: `${kind}@1`,
+      objectId,
+      parent: "none",
+      author: call.context.initiator,
+      context: call.context,
+      body,
+    },
+    store.algorithm,
+  ) as ResearchRecord.Revision<K>
 }
 
 /** The newest revision of an object the caller named by id, refused unless it is of the expected kind. */

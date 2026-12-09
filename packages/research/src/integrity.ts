@@ -1,6 +1,6 @@
 export * as Integrity from "./integrity.js"
 
-import { Canonical, type Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
+import { Canonical, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
 import { Standing } from "@opencode/research-library"
 import type { Store } from "@opencode/research-store"
 import { Attribution } from "./attribution.js"
@@ -133,7 +133,7 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input, ver
   const decide = (name: Check, findings: readonly Draft[]): Result => {
     const settled = findings.map((finding) => {
       const rests = [...new Map(finding.rests.map((ref) => [Ref.key(ref), ref])).values()].toSorted(Ref.compare)
-      const restsDigest = Canonical.digest(rests)
+      const restsDigest = Canonical.digest(rests, store.algorithm)
       const decision = accepted.find(
         (item) => item.body.check === name && item.body.finding === finding.key && item.body.rests === restsDigest,
       )
@@ -158,12 +158,12 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input, ver
     }
   }
   const method = methodFindings(graph, input, protocol, claims)
-  const critic = input.critic ?? Critic.PIN.digest
+  const critic = input.critic ?? Critic.pin(store.algorithm).digest
   // Version 4 on: the critic, a model, judges whether evidence is thin. Earlier versions replay with the rule they ran.
   const judging = Number(version) >= 4
   const thin = judging
-      ? thinFindings(graph, input, protocol, claims, critic)
-      : { ...ruleThinFindings(graph, input, protocol, claims), judged: [] }
+    ? thinFindings(graph, input, protocol, claims, critic)
+    : { ...ruleThinFindings(graph, input, protocol, claims), judged: [] }
   const checks = [
     decide("invented-number", numberFindings(store, graph, input, claims, method.counted)),
     decide("method", method.findings),
@@ -186,7 +186,9 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input, ver
       ...checks,
       decide("source-standing", standing.findings),
       ...(version === "2" ? [] : [decide("unsupported-claim", unsupportedFindings(store, graph, input, claims))]),
-      ...(Number(version) >= 5 ? [decide("attribution", attributionFindings(graph, input, claims, Number(version) >= 6))] : []),
+      ...(Number(version) >= 5
+        ? [decide("attribution", attributionFindings(graph, input, claims, Number(version) >= 6))]
+        : []),
     ],
     disclosed: [...thin.disclosed, ...standing.disclosed],
     standing: standing.read,
@@ -438,7 +440,7 @@ function numberFindings(
     const links = ref === undefined ? [] : evidenceOf(graph, ref, input.asOfSeq)
     return missing.map((figure) => ({
       // The figure's value, so 67% and 0.67 are one finding; a claim-less sentence keys on its own words.
-      key: `${claim?.objectId ?? `sentence-${Canonical.digest(sentence.text).slice(7, 19)}`}:${figure.percent ? figure.value / 100 : figure.value}`,
+      key: `${claim?.objectId ?? `sentence-${Canonical.hexOf(Canonical.digest(sentence.text, graph.algorithm)).slice(0, 12)}`}:${figure.percent ? figure.value / 100 : figure.value}`,
       sentence: index + 1,
       detail:
         claim === undefined
@@ -636,7 +638,7 @@ export function thinGroup(
   run: string,
   target: { readonly subquestion: string } | { readonly claim: ResearchRecord.Revision<"claim"> },
   asOfSeq: number,
-  critic: string = Critic.PIN.digest,
+  critic: string = Critic.pin(graph.algorithm).digest,
 ) {
   const protocol = protocolOf(graph, run, asOfSeq)
   if (protocol === undefined) return undefined
@@ -668,7 +670,7 @@ export function thinGroup(
     claims,
     supports,
     rests,
-    digest: Canonical.digest(rests),
+    digest: Canonical.digest(rests, graph.algorithm),
     hint: hint(graph, supports),
   }
 }
@@ -680,7 +682,7 @@ export function thinTarget(
   graph: Graph.Graph,
   claim: ResearchRecord.Revision<"claim">,
   protocol: ResearchRecord.Revision<"protocol">,
-  critic: string = Critic.PIN.digest,
+  critic: string = Critic.pin(graph.algorithm).digest,
 ): Parameters<typeof thinGroup>[2] {
   const subquestion = subquestionOf(claim, protocol)
   return subquestion === undefined || Critic.wrote(graph, claim, critic) ? { claim } : { subquestion }
@@ -714,7 +716,7 @@ export function thinJudgment(
   run: string,
   group: ThinGroup,
   asOfSeq: number,
-  critic: string = Critic.PIN.digest,
+  critic: string = Critic.pin(graph.algorithm).digest,
 ) {
   return judgmentsOn(graph, run, group, asOfSeq, critic).at(-1)
 }
@@ -729,7 +731,7 @@ function judgmentsOn(graph: Graph.Graph, run: string, group: ThinGroup, asOfSeq:
       revision.kind === "judgment" &&
       revision.body.type === "integrity" &&
       revision.body.mode === THIN &&
-      Canonical.digest(revision.body.rests) === group.digest &&
+      Canonical.digest(revision.body.rests, graph.algorithm) === group.digest &&
       Critic.wrote(graph, revision, critic),
   )
 }
@@ -743,7 +745,7 @@ export function disclosingGap(
   run: string,
   group: ThinGroup,
   asOfSeq: number,
-  critic: string = Critic.PIN.digest,
+  critic: string = Critic.pin(graph.algorithm).digest,
 ) {
   const subquestion = group.subquestion
   if (subquestion === undefined) return undefined
@@ -1084,7 +1086,7 @@ function attributionFindings(graph: Graph.Graph, input: Input, claims: Claims, r
               : `the sentence dates ${problem.name}'s work to ${mention.year}, but the source its claim quotes is from ${problem.years.join(" or ")}: ${sources}`,
           close:
             repair === undefined || problem.kind !== "author"
-              ? "name the authors and year of the source the quote comes from, or drop the name; if that source reports another study, say so (\"Smith (2024), citing Ranehill et al. (2015)\"), or rest the sentence on a claim that quotes the named work itself"
+              ? 'name the authors and year of the source the quote comes from, or drop the name; if that source reports another study, say so ("Smith (2024), citing Ranehill et al. (2015)"), or rest the sentence on a claim that quotes the named work itself'
               : problem.quoted
                 ? `say that it is reported: "${mention.written}, as reported by ${reporter}, …", or rest the sentence on a claim that quotes ${problem.name}'s own work`
                 : `credit the words to ${reporter} ("${reporter} describe…"); name ${problem.name} only in a sentence whose quote names them, or one resting on a claim that quotes ${problem.name}'s own work`,

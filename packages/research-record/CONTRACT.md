@@ -8,19 +8,33 @@ Sources: the foundation's Provenance section (record kinds, three voices, tiers)
 
 A revision of `research-record@1` only adds a variant to a closed union (a judgment or decision type, a step, a refusal). Every revision written under an earlier revision still parses, with the same id, so no schema string changes. Changing an existing variant or field still needs a new schema. A reader that meets a variant it does not know refuses it as `unsupported-schema`, naming the revision it reads, and an export's `manifest.json` names the revision that wrote it (`contractRevision`).
 
-| Revision | Date       | Adds                                                                               |
-| -------- | ---------- | ---------------------------------------------------------------------------------- |
-| 1        | 2026-11    | The contract as first frozen                                                       |
+| Revision | Date       | Adds                                                                                                    |
+| -------- | ---------- | ------------------------------------------------------------------------------------------------------- |
+| 1        | 2026-11    | The contract as first frozen                                                                            |
 | 2        | 2026-12-06 | The `integrity` and `disputed-part` judgments and the `integrity-acceptance` decision (board issue #63) |
+| 3        | 2026-12-06 | A second hash algorithm, SHA3-256, beside SHA-256 (board issue #110; see Hash algorithm)                |
+
+Revision 3 is the one revision that widens a field rather than adding a variant: `Digest` also admits `sha3-256:`. It was made before the contract froze so that moving new projects off SHA-256 later needs no new schema. Every earlier revision is a SHA-256 revision and keeps its id.
 
 ## Identity
 
 Kept from Ivory unchanged.
 
 - `canonicalJson`: RFC 8785. Refuses non-I-JSON input (lone surrogates, non-finite numbers, class instances, cycles, holes).
-- `digest(value)`: `sha256:` + 64 lowercase hex over the UTF-8 bytes of the canonical JSON.
+- `digest(value)`: `<algorithm>:` + 64 lowercase hex: the project's hash (see below) over the UTF-8 bytes of the canonical JSON.
 - `blobDigest(bytes)`: the same spelling over raw bytes. Byte identity and JSON identity are never mixed.
 - `ExactRef`: exactly `{ projectId, objectId, revisionId }`, each a non-blank string of at most 256 characters other than `latest`. A bare object id or `latest` is never a ref.
+
+### Hash algorithm
+
+A digest names its algorithm before the colon. The registry is closed: `sha256` (SHA-256, FIPS 180-4) and `sha3-256` (SHA3-256, FIPS 202). Both are in Node's `crypto` and Python's `hashlib`, so outside verifiers need no package.
+
+- A project uses one algorithm, fixed when its record is created. SHA-256 is the default; a project created with `sha3-256` (the store's `algorithm` option) hashes everything with it.
+- `LEGACY_ALGORITHM` (always `sha256`) is what anything made before a record could name its algorithm is read as: a record without `hash_algorithm`, a manifest without `algorithm`. Only `DEFAULT_ALGORITHM`, the algorithm of new projects, may change (board issue #144).
+- Every digest in a project names that algorithm: revision ids, blob digests, the exact refs and parent a revision names, a decision's derived object id, an integrity acceptance's `rests`, skill and lens pins, the works a `lens-works-missing` refusal names, and the commit chain from its genesis. A revision that names two algorithms is refused (`algorithm-mismatch`), and so is a graph whose revisions use two. A graph carries its algorithm (`graph.algorithm`): the store builds every graph with its record's, so it is known before the first commit and a first revision of the other algorithm is refused too. Like body shapes, this rule is the TypeScript parser's: the Python verifier and `verify.mjs` check each id, and `verify.mjs` each cited file, in the bundle's algorithm, not the other digests a body names.
+- A digest is checked with the algorithm it names: `parse` recomputes a revision id with its own prefix, and a fragment's text is hashed with its representation digest's.
+- Not done: hashing everything twice (it would double every id), BLAKE3 (outside readers would need a third-party package), and signatures (the record has none; if added, use ML-DSA or SLH-DSA).
+- When to create new projects with `sha3-256`: when a published attack on SHA-256 crosses the thresholds board issue #110 lists, or NIST or NCSC guidance deprecates SHA-256. Existing projects keep their algorithm; their records stay verifiable.
 
 A revision is these eight fields, and its id is their canonical digest:
 
@@ -56,7 +70,7 @@ Parsing refuses unknown fields, unsupported schemas, a voice the kind does not a
 
 ## Shared shapes
 
-- `Digest`: `sha256:<64 hex>`. `Ref<K>`: an exact ref that must resolve to kind `K`.
+- `Digest`: `sha256:<64 hex>` or `sha3-256:<64 hex>`, the project's algorithm. `Ref<K>`: an exact ref that must resolve to kind `K`.
 - `Blob`: `{ digest: Digest, schema: string | "none" }`, a stored file and the schema its bytes follow (`"none"` for opaque bytes such as a PDF). Blob schemas (search results, context manifests, structure trees, lens manifests) are frozen by the layer that owns them, not here, so they never force a new record schema.
 - `LensPin`: `{ id, version, digest }`. `SkillPin`: `{ name, digest }`, where `digest` is `digest` of the skill's `{ path: blobDigest }` file map; the files are kept as blobs.
 - Non-empty lists refuse `[]`. Pin lists and ref lists are sorted and unique.
@@ -91,16 +105,16 @@ Parsing refuses unknown fields, unsupported schemas, a voice the kind does not a
 
 ### Judgment variants
 
-| `type`        | Fields                                                                                                                                                                                                                                                                              |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `screening`   | `source: Ref<source>`, `protocol: Ref<protocol>`, `call: "include" \| "exclude" \| "unsure"`                                                                                                                                                                                        |
-| `support`     | `evidence: Ref<evidence>`, `opinion: "supports" \| "partly"`. A negative opinion is a `challenge`                                                                                                                                                                                   |
-| `challenge`   | `evidence: Ref<evidence>`, `grounds: "clipped" \| "out-of-context" \| "does-not-support" \| "secondary" \| "other"`                                                                                                                                                                 |
-| `gap`         | `protocol: Ref<protocol>`, `subquestion`, `missing`, `searched: non-empty Ref<receipt>[]`, `close`. A gap without its searches is refused (principle 6). The `evidence.gap` call's receipt names the gap in `written`                                                               |
-| `metadata`    | `source: Ref<source>`, `field`, `value: Json` (an agent's proposed citation field)                                                                                                                                                                                                  |
-| `lens-choice` | `subject: non-empty ExactRef[]`, `chosen: LensPin \| "none"`                                                                                                                                                                                                                        |
-| `integrity`   | `mode` (an open name: `thin-evidence`, the critic's call on whether a sub-question's evidence is enough, resting on its claims and their counting evidence; later `strawman`), `verdict: "pass" \| "fail"`, `rests: non-empty ExactRef[]` (sorted, any kind). A model-judged integrity verdict (revision 2). The deterministic checks are the program's measurements and are recorded as artifacts, never as a judgment |
-| `disputed-part` | `evidence: Ref<evidence>`, `part` (words of the evidence's claim, copied exactly, hedges included). Which part of the claim a detractor disputes (revision 2). The graph refuses it unless the evidence challenges or qualifies its claim and the claim's text contains `part` |
+| `type`          | Fields                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `screening`     | `source: Ref<source>`, `protocol: Ref<protocol>`, `call: "include" \| "exclude" \| "unsure"`                                                                                                                                                                                                                                                                                                                            |
+| `support`       | `evidence: Ref<evidence>`, `opinion: "supports" \| "partly"`. A negative opinion is a `challenge`                                                                                                                                                                                                                                                                                                                       |
+| `challenge`     | `evidence: Ref<evidence>`, `grounds: "clipped" \| "out-of-context" \| "does-not-support" \| "secondary" \| "other"`                                                                                                                                                                                                                                                                                                     |
+| `gap`           | `protocol: Ref<protocol>`, `subquestion`, `missing`, `searched: non-empty Ref<receipt>[]`, `close`. A gap without its searches is refused (principle 6). The `evidence.gap` call's receipt names the gap in `written`                                                                                                                                                                                                   |
+| `metadata`      | `source: Ref<source>`, `field`, `value: Json` (an agent's proposed citation field)                                                                                                                                                                                                                                                                                                                                      |
+| `lens-choice`   | `subject: non-empty ExactRef[]`, `chosen: LensPin \| "none"`                                                                                                                                                                                                                                                                                                                                                            |
+| `integrity`     | `mode` (an open name: `thin-evidence`, the critic's call on whether a sub-question's evidence is enough, resting on its claims and their counting evidence; later `strawman`), `verdict: "pass" \| "fail"`, `rests: non-empty ExactRef[]` (sorted, any kind). A model-judged integrity verdict (revision 2). The deterministic checks are the program's measurements and are recorded as artifacts, never as a judgment |
+| `disputed-part` | `evidence: Ref<evidence>`, `part` (words of the evidence's claim, copied exactly, hedges included). Which part of the claim a detractor disputes (revision 2). The graph refuses it unless the evidence challenges or qualifies its claim and the claim's text contains `part`                                                                                                                                          |
 
 ### Decision variants
 
@@ -195,4 +209,4 @@ The members are the basis plus everything reached by following refs and parents 
 
 ## Vectors
 
-`test/vectors/canonical-json.json` is Ivory's file, unchanged. `test/vectors/revisions.json` freezes new identities: one revision per kind, each variant of `judgment`, `decision`, `step` and `refusal`, the lens fields, quote checks including malformed selectors, and envelope refusals (edited body, extra field, unknown kind, later schema, wrong voice). TypeScript and the Python verifier in `python/` must agree on every entry. The Python verifier checks identity, envelope, voices, quotes and skill digests; body shapes are the TypeScript parser's alone.
+`test/vectors/canonical-json.json` is Ivory's file, unchanged. `test/vectors/revisions.json` freezes new identities: one revision per kind, each variant of `judgment`, `decision`, `step` and `refusal`, the lens fields, quote checks including malformed selectors, and envelope refusals (edited body, extra field, unknown kind, later schema, wrong voice). `test/vectors/revisions-sha3-256.json` is the same project built with `sha3-256` (`bun test/vectors/build.ts sha3-256`), so each algorithm has its own frozen identities. TypeScript and the Python verifier in `python/` must agree on every entry. The Python verifier checks identity, envelope, voices, quotes and skill digests; body shapes are the TypeScript parser's alone.

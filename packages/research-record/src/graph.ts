@@ -21,6 +21,11 @@ export interface Entry {
  */
 export interface Graph {
   readonly projectId: string
+  /**
+   * The project's hash algorithm. Every revision in the graph uses it. A graph built by the store has its record's,
+   * even with no revisions yet; one built without naming it takes its first revision's, or SHA-256 while empty.
+   */
+  readonly algorithm: Canonical.Algorithm
   readonly entries: readonly Entry[]
   readonly lastSeq: number
   /** Resolves an exact ref, refusing an unknown revision or, when kinds are given, any other kind. */
@@ -45,10 +50,21 @@ export interface Graph {
   writers(ref: Ref.Exact): readonly Entry[]
 }
 
-export function make(projectId: string, input: readonly Entry[]): Graph {
+/** The project's hash algorithm: `graph.algorithm`. */
+export function algorithmOf(graph: Graph): Canonical.Algorithm {
+  return graph.algorithm
+}
+
+/**
+ * Builds the graph of a project's revisions. `algorithm` is the project's hash algorithm, which the store always names;
+ * left out, the first revision's id fixes it.
+ */
+export function make(projectId: string, input: readonly Entry[], algorithm?: Canonical.Algorithm): Graph {
   Ref.parse({ projectId, objectId: "project", revisionId: "project" })
+  if (algorithm !== undefined && !Canonical.isAlgorithm(algorithm))
+    throw new ContractError("algorithm-mismatch", `${String(algorithm)} is not a hash algorithm the record knows`)
   return build(
-    lineage(projectId),
+    lineage(projectId, algorithm),
     [...input].sort((a, b) => a.seq - b.seq),
   )
 }
@@ -70,7 +86,7 @@ export function extend(graph: Graph, added: readonly Entry[]): Graph {
     view.shared.entries.length !== view.count ||
     !added.every((entry) => entry.seq > graph.lastSeq)
   )
-    return make(graph.projectId, [...graph.entries, ...added])
+    return make(graph.projectId, [...graph.entries, ...added], view?.shared.algorithm ?? fixedOf(graph))
   return build(
     view.shared,
     [...added].sort((a, b) => a.seq - b.seq),
@@ -83,6 +99,8 @@ export function extend(graph: Graph, added: readonly Entry[]): Graph {
  */
 interface Lineage {
   readonly projectId: string
+  /** The algorithm named when the graph was made, if one was. */
+  readonly algorithm: Canonical.Algorithm | undefined
   readonly entries: Entry[]
   readonly byRef: Map<string, Entry>
   readonly byObject: Map<string, Entry[]>
@@ -95,9 +113,10 @@ interface Lineage {
 
 const views = new WeakMap<Graph, { readonly shared: Lineage; readonly count: number }>()
 
-function lineage(projectId: string): Lineage {
+function lineage(projectId: string, algorithm: Canonical.Algorithm | undefined): Lineage {
   return {
     projectId,
+    algorithm,
     entries: [],
     byRef: new Map(),
     byObject: new Map(),
@@ -166,6 +185,17 @@ function build(shared: Lineage, added: readonly Entry[]): Graph {
       const ref = Ref.parse(ResearchRecord.refOf(entry.revision), projectId)
       const key = Ref.key(ref)
       if (shared.byRef.has(key)) history("a revision is accepted only once")
+      // One project, one hash algorithm: the one the graph was made with, else the first revision's.
+      const expected = fixedAlgorithm(shared)
+      if (
+        expected !== undefined &&
+        Canonical.isDigest(entry.revision.revisionId) &&
+        Canonical.algorithmOf(entry.revision.revisionId) !== expected
+      )
+        throw new ContractError(
+          "algorithm-mismatch",
+          `the project hashes with ${expected}; ${entry.revision.revisionId} uses another algorithm`,
+        )
       const head = shared.byObject.get(ref.objectId)?.at(-1)
       if (head === undefined && entry.revision.parent !== "none") history("an object's first revision has no parent")
       if (head !== undefined) {
@@ -208,6 +238,18 @@ function resolve(graph: Graph, ref: Ref.Exact, kinds: readonly ResearchRecord.Ki
  * The graph of the first `count` entries of a lineage. While it is the newest graph of its line every lookup reads the
  * shared lists as they are; once the line has grown past it, each lookup keeps only the entries up to its own commit.
  */
+/** A graph's algorithm when it is fixed: named when made, or set by a first revision; undefined for an empty default. */
+function fixedOf(graph: Graph): Canonical.Algorithm | undefined {
+  return graph.entries.length > 0 ? graph.algorithm : undefined
+}
+
+/** The lineage's algorithm: the one it was made with, else its first revision's; undefined while neither exists. */
+function fixedAlgorithm(shared: Lineage, count = shared.entries.length): Canonical.Algorithm | undefined {
+  if (shared.algorithm !== undefined) return shared.algorithm
+  const first = count > 0 ? shared.entries[0]?.revision.revisionId : undefined
+  return first !== undefined && Canonical.isDigest(first) ? Canonical.algorithmOf(first) : undefined
+}
+
 function view(shared: Lineage, count: number): Graph {
   const lastSeq = shared.entries[count - 1]?.seq ?? 0
   const current = () => shared.entries.length === count
@@ -220,6 +262,7 @@ function view(shared: Lineage, count: number): Graph {
   let tip: readonly Entry[] | undefined
   const graph: Graph = {
     projectId: shared.projectId,
+    algorithm: fixedAlgorithm(shared, count) ?? Canonical.DEFAULT_ALGORITHM,
     // A copy, worked out once: the shared list grows when the line does, and a caller may hold this one.
     get entries() {
       return (own ??= shared.entries.slice(0, count))

@@ -5,9 +5,14 @@ import { ResearchRecord } from "../../src/record"
 import type { Ref } from "../../src/ref"
 
 const PROJECT = "project-1"
+/**
+ * The hash algorithm of the vector project: `bun test/vectors/build.ts` builds `revisions.json` (SHA-256), and
+ * `bun test/vectors/build.ts sha3-256` builds `revisions-sha3-256.json` from the same revisions.
+ */
+const ALGORITHM: Canonical.Algorithm = Canonical.isAlgorithm(process.argv[2]) ? process.argv[2] : "sha256"
 const encoder = new TextEncoder()
 const blob = (text: string, schema: string | "none" = "none") => ({
-  digest: Canonical.blobDigest(encoder.encode(text)),
+  digest: Canonical.blobDigest(encoder.encode(text), ALGORITHM),
   schema,
 })
 const at = (minute: number) => ({
@@ -34,7 +39,7 @@ export const TEXT_2 = "Union density fell from 35% to 11% between 1979 and 2019.
 
 const entries: { name: string; seq: number; revision: ResearchRecord.Revision }[] = []
 const add = (name: string, seq: number, preimage: unknown) => {
-  const revision = ResearchRecord.create(preimage)
+  const revision = ResearchRecord.create(preimage, ALGORITHM)
   entries.push({ name, seq, revision })
   return ResearchRecord.refOf(revision)
 }
@@ -57,7 +62,7 @@ const base = (
   body,
 })
 const decision = (seq: number, name: string, body: ResearchRecord.Body<"decision">) =>
-  add(name, seq, base("decision", ResearchRecord.decisionObjectId(body), researcher, "none", body))
+  add(name, seq, base("decision", ResearchRecord.decisionObjectId(body, ALGORITHM), researcher, "none", body))
 
 // 1: the protocol, written by the research agent before any search.
 const protocol = add(
@@ -101,7 +106,7 @@ const search = add(
     skills: [
       {
         name: "search-strategy",
-        digest: ResearchRecord.skillDigest({ "SKILL.md": encoder.encode("# search-strategy\n") }),
+        digest: ResearchRecord.skillDigest({ "SKILL.md": encoder.encode("# search-strategy\n") }, ALGORITHM),
       },
     ],
     lenses: [],
@@ -147,7 +152,7 @@ const representation = add(
   2,
   base("representation", "representation-1", program, inSession("call-add"), {
     copy,
-    blob: Canonical.blobDigest(encoder.encode(TEXT)),
+    blob: Canonical.blobDigest(encoder.encode(TEXT), ALGORITHM),
     extractor: { id: "pdf-text", version: "0.4.1" },
     tree: blob("tree", "structure-tree@1"),
     ocr: false,
@@ -180,7 +185,7 @@ const fragment = add(
   3,
   base("fragment", "fragment-1", program, inSession("call-quote"), {
     representation,
-    representationDigest: Canonical.blobDigest(encoder.encode(TEXT)),
+    representationDigest: Canonical.blobDigest(encoder.encode(TEXT), ALGORITHM),
     selector: { profile: "utf8-bytes@1", start: 0, end: encoder.encode(quote).length, quote },
     before: "",
     after: " between 1979 and 2019.",
@@ -312,10 +317,13 @@ add(
       skills: [
         {
           name: "read-and-quote",
-          digest: ResearchRecord.skillDigest({
-            "SKILL.md": encoder.encode("# read-and-quote\n"),
-            "examples.md": encoder.encode("example\n"),
-          }),
+          digest: ResearchRecord.skillDigest(
+            {
+              "SKILL.md": encoder.encode("# read-and-quote\n"),
+              "examples.md": encoder.encode("example\n"),
+            },
+            ALGORITHM,
+          ),
         },
       ],
       lenses: [],
@@ -545,7 +553,7 @@ decision(8, "decision integrity acceptance", {
   protocol,
   check: "thin-evidence",
   finding: "subquestion:sq-1",
-  rests: Canonical.digest([claim, evidence]),
+  rests: Canonical.digest([claim, evidence], ALGORITHM),
   verdict,
 })
 decision(8, "decision unattested", {
@@ -563,7 +571,7 @@ const representation2 = add(
   9,
   base("representation", "representation-2", program, inSession("call-add-2"), {
     copy,
-    blob: Canonical.blobDigest(encoder.encode(TEXT_2)),
+    blob: Canonical.blobDigest(encoder.encode(TEXT_2), ALGORITHM),
     extractor: { id: "pdf-text", version: "0.5.0" },
     tree: blob("tree 2", "structure-tree@1"),
     ocr: true,
@@ -627,7 +635,7 @@ add(
     inSession("call-refind"),
     {
       representation: representation2,
-      representationDigest: Canonical.blobDigest(encoder.encode(TEXT_2)),
+      representationDigest: Canonical.blobDigest(encoder.encode(TEXT_2), ALGORITHM),
       selector: { profile: "utf8-bytes@1", start: 0, end: encoder.encode(quote).length, quote },
       before: "",
       after: " between 1979 and 2019.",
@@ -645,7 +653,7 @@ function refusals() {
   const decisionRevision = entries.find((entry) => entry.name === "decision adoption")!.revision
   const { revisionId: _claimId, ...claimPreimage } = claimRevision
   const { revisionId: _decisionId, ...decisionPreimage } = decisionRevision
-  const sealed = (value: Record<string, unknown>) => ({ ...value, revisionId: Canonical.digest(value) })
+  const sealed = (value: Record<string, unknown>) => ({ ...value, revisionId: Canonical.digest(value, ALGORITHM) })
   return [
     {
       name: "an edited body under the old id",
@@ -699,7 +707,7 @@ if (import.meta.main) {
   const start = encoder.encode(TEXT.slice(0, TEXT.indexOf(multibyte))).length
   const end = start + encoder.encode(multibyte).length
   if (Buffer.from(bytes.subarray(start, end)).toString("utf8") !== multibyte) throw new Error("bad multibyte offsets")
-  const textDigest = Canonical.blobDigest(bytes)
+  const textDigest = Canonical.blobDigest(bytes, ALGORITHM)
   const fragmentCase = (name: string, selector: unknown, result: string, text = TEXT) => ({
     name,
     text,
@@ -746,19 +754,23 @@ if (import.meta.main) {
       {
         name: "one file",
         files: { "SKILL.md": "# search-strategy\n" },
-        digest: ResearchRecord.skillDigest({ "SKILL.md": encoder.encode("# search-strategy\n") }),
+        digest: ResearchRecord.skillDigest({ "SKILL.md": encoder.encode("# search-strategy\n") }, ALGORITHM),
       },
       {
         name: "two files",
         files: { "SKILL.md": "# read-and-quote\n", "examples.md": "example\n" },
-        digest: ResearchRecord.skillDigest({
-          "SKILL.md": encoder.encode("# read-and-quote\n"),
-          "examples.md": encoder.encode("example\n"),
-        }),
+        digest: ResearchRecord.skillDigest(
+          {
+            "SKILL.md": encoder.encode("# read-and-quote\n"),
+            "examples.md": encoder.encode("example\n"),
+          },
+          ALGORITHM,
+        ),
       },
     ],
   }
-  await Bun.write(new URL("./revisions.json", import.meta.url), JSON.stringify(file, null, 2) + "\n")
+  const name = ALGORITHM === "sha256" ? "revisions.json" : `revisions-${ALGORITHM}.json`
+  await Bun.write(new URL(`./${name}`, import.meta.url), JSON.stringify(file, null, 2) + "\n")
   console.log(
     `${file.revisions.length} revisions, ${file.fragments.length} fragment cases, ${file.refusals.length} refusals, ${file.skills.length} skills`,
   )
