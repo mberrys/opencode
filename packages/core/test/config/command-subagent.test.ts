@@ -137,6 +137,8 @@ function project(
         path.join(tmp.path, "opencode.json"),
         JSON.stringify({
           agents: { reviewer: { mode: "subagent", model: "test/child" } },
+          // Fork-only: Build runs on the lead model tier, so the lead is the parent's model here.
+          experimental: { model_tiers: ["test/parent"] },
           ...(format === "markdown" ? {} : { commands: { review: definition } }),
         }),
       ),

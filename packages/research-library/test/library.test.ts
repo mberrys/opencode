@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test"
-import { Canonical, Fragment, Ref, ResearchRecord, Tier } from "@opencode/research-record"
+import { Canonical, Fragment, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
 import { Store } from "@opencode/research-store"
 import fs from "node:fs"
 import os from "node:os"
@@ -7,7 +7,10 @@ import path from "node:path"
 import { Add } from "../src/add.js"
 import { Fetch } from "../src/fetch.js"
 import { Find } from "../src/find.js"
+import type { Match } from "../src/match.js"
 import { Pdf } from "../src/pdf.js"
+import { Polite } from "../src/polite.js"
+import { Receipt } from "../src/receipt.js"
 import { Workspace } from "../src/workspace.js"
 import { PAPER as PDF_PAPER } from "./fixture/pdf.js"
 
@@ -47,6 +50,15 @@ const WORK = {
   abstract: "<jats:p>Union decline explains about a fifth of the rise.</jats:p>",
 }
 
+const OTHER = {
+  title: ["Unions and the welfare state in rich democracies"],
+  author: [{ family: "Western", given: "Bruce" }],
+  issued: { "date-parts": [[1997]] },
+  "container-title": ["Social Forces"],
+  DOI: "10.1093/sf/other",
+  type: "journal-article",
+}
+
 // A real local server stands in for the web and for Crossref, so redirects and body limits go through real HTTP.
 const server = Bun.serve({
   port: 0,
@@ -65,6 +77,17 @@ const server = Bun.serve({
     if (url.pathname === "/works/10.1093%2Fsf%2Fsoaa001") return Response.json({ message: WORK })
     if (url.pathname === "/works/10.1093%2Fsf%2Fbare")
       return Response.json({ message: { ...WORK, abstract: undefined } })
+    // A real DOI for another work by the same author: the hijacked-DOI case of #42.
+    if (url.pathname === "/works/10.1093%2Fsf%2Fother") return Response.json({ message: OTHER })
+    if (url.pathname === "/works/10.1093%2Fsf%2Fdown") return new Response("down", { status: 503 })
+    // A DOI DataCite registered (Zenodo's, arXiv's): Crossref does not know it.
+    if (url.pathname === "/datacite/10.5281/zenodo.1")
+      return Response.json({
+        type: "report",
+        title: "Union decline and wage inequality",
+        author: [{ family: "Western", given: "Bruce" }],
+        issued: { "date-parts": [[2011]] },
+      })
     return new Response("not found", { status: 404 })
   },
 })
@@ -78,10 +101,10 @@ afterEach(() => {
   made.splice(0).forEach((directory) => fs.rmSync(directory, { recursive: true, force: true }))
 })
 
-function library() {
+function library(algorithm?: Canonical.Algorithm) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "research-library-"))
   made.push(directory)
-  const store = Store.open(directory, { projectId: "project-1" })
+  const store = Store.open(directory, { projectId: "project-1", ...(algorithm === undefined ? {} : { algorithm }) })
   opened.push(store)
   return { directory, store }
 }
@@ -100,6 +123,12 @@ const agent = (overrides: Partial<Add.Options> = {}): Add.Options => ({
     initiator: { voice: "agent", id: "reader" },
   },
   crossref: `${origin}/works/`,
+  openalex: `${origin}/openalex/`,
+  datacite: `${origin}/datacite/`,
+  polite: Polite.none,
+  render: false,
+  // Whether Tesseract is installed must not change what a test sees; OCR has its own tests.
+  ocr: false,
   allow: (url) => {
     asked.push(url.href)
     return url.origin === origin
@@ -131,6 +160,55 @@ describe("adding an own file", () => {
     expect(lib.store.verify().ok).toBe(true)
   })
 
+  test("a work read from its start skips heading-only sections, as an arXiv PDF's license line and side stamp", async () => {
+    // The #56 live check: arXiv 1706.03762 extracts with section 1 a heading-only license line and the side stamp
+    // "arXiv:1706.03762v7 [cs.CL] 2 Aug 2023" a heading-only section between the abstract and the introduction. Reading
+    // the work by its short address came back empty, and a reader recorded the PDF as unreadable.
+    const lib = library()
+    const text = [
+      "# Provided proper attribution is provided, the authors grant permission to reproduce the tables.",
+      "",
+      "# Abstract",
+      "",
+      "The dominant models are recurrent. We propose a simpler one.",
+      "",
+      "# arXiv:1706.03762v7 [cs.CL] 2 Aug 2023",
+      "",
+      "# 1 Introduction",
+      "",
+      "Recurrent models have been firmly established.",
+    ].join("\n")
+    const added = await Add.add(lib.store, { file: file(lib.directory, "arxiv.md", text) }, agent())
+    const outline = Find.outline(lib.store, added.source)
+    expect(outline.sections.map((section) => section.sentences)).toEqual([0, 2, 0, 1])
+    const start = Find.read(lib.store, { address: outline.short })
+    expect(start.sentences.map((sentence) => sentence.text)).toEqual([
+      "The dominant models are recurrent.",
+      "We propose a simpler one.",
+    ])
+    // A read that stops at a section's end is not truncated, so the note says where the text goes on.
+    expect(start.note).toBe("section 2 ends here; the next with text is section 4")
+    const stamp = Find.read(lib.store, { address: `${outline.short}:3` })
+    expect(stamp.sentences.map((sentence) => sentence.address)).toEqual([`${outline.short}:4/p1/s1`])
+    expect(stamp.note).toBe(
+      "section 3 holds a heading only, so this reads on from section 4; this is the end of the work's text",
+    )
+    // An address that names a paragraph is read where it points, even when nothing is there.
+    const empty = Find.read(lib.store, { address: `${outline.short}:3/p1` })
+    expect(empty.sentences).toEqual([])
+    expect(empty.note).toBe("section 3 ends here; the next with text is section 4")
+    expect(Find.read(lib.store, { address: `${outline.short}:9` }).note).toBe("the work has no section 9")
+    const tail = await Add.add(
+      lib.store,
+      { file: file(lib.directory, "tail.md", "# One\n\nSome text.\n\n# arXiv:2401.00001v1 [cs.CL]") },
+      agent(),
+    )
+    const last = Find.read(lib.store, { address: `${Find.outline(lib.store, tail.source).short}:2` })
+    expect(last.note).toBe("section 2 holds a heading only, and no later section has text")
+    // A limit below one still reads a sentence.
+    expect(Find.read(lib.store, { address: outline.short, limit: 0 }).sentences).toHaveLength(1)
+  })
+
   test("every sentence's offsets quote the stored text, non-ASCII included", async () => {
     const lib = library()
     const added = await Add.add(lib.store, { file: file(lib.directory, "paper.md", PAPER) }, agent())
@@ -159,6 +237,17 @@ describe("adding an own file", () => {
     expect(Find.cites(lib.store, added.source).entries.map((entry) => entry.text)).toEqual([
       "Western, B. and Rosenfeld, J. (2011). Unions, norms, and the rise in US wage inequality.",
     ])
+  })
+
+  test("mentions finds a DOI only where the text prints it whole", async () => {
+    const lib = library()
+    const text = `${PAPER}\n\nSee https://doi.org/10.1000/Unions-2011. Also (doi:10.2000/abc).\n`
+    await Add.add(lib.store, { file: file(lib.directory, "doi.md", text) }, agent())
+    for (const doi of ["10.1000/unions-2011", "10.1000/UNIONS-2011", "10.2000/abc"])
+      expect([doi, Find.mentions(lib.store, doi)]).toEqual([doi, true])
+    // A prefix or a part of one is not the DOI, so it cannot be picked out of stored text a character at a time.
+    for (const doi of ["10.1000/unions", "10.1000/u", "0.1000/unions-2011", "10.2000/ab", "10.9999/none"])
+      expect([doi, Find.mentions(lib.store, doi)]).toEqual([doi, false])
   })
 
   test("identical bytes resolve to the source that already holds them", async () => {
@@ -290,6 +379,45 @@ describe("a proposed title", () => {
   })
 })
 
+describe("a SHA3-256 project (#110)", () => {
+  test("adds files, PDFs, DOIs and a researcher's title with SHA3-256 throughout, and verifies", async () => {
+    const lib = library("sha3-256")
+    const researcher = agent({
+      context: {
+        run: "none",
+        session: "none",
+        message: "none",
+        call: "none",
+        initiator: { voice: "researcher", id: "me" },
+      },
+      attestation: { level: "tty", surface: "opencode research add" },
+    })
+    const added = await Add.add(lib.store, { file: file(lib.directory, "paper.md", PAPER), title: "Notes" }, researcher)
+    expect(added.status).toBe("added")
+    await Add.add(lib.store, { file: file(lib.directory, "paper.pdf", PDF_PAPER) }, agent())
+    await Add.add(lib.store, { doi: "10.1093/sf/soaa001" }, agent())
+    // The same bytes again resolve to the source that holds them, found by their SHA3-256 digest.
+    const again = await Add.add(lib.store, { file: file(lib.directory, "copy.md", PAPER) }, agent())
+    expect(again.source).toEqual(added.source)
+    const graph = lib.store.graph()
+    expect(Graph.algorithmOf(graph)).toBe("sha3-256")
+    const digests = graph.entries.flatMap((entry) => [
+      entry.revision.revisionId,
+      ...ResearchRecord.digests(entry.revision),
+    ])
+    expect(digests.length).toBeGreaterThan(graph.entries.length)
+    expect(digests.every((digest) => Canonical.algorithmOf(digest) === "sha3-256")).toBe(true)
+    // Skill pins in receipts are SHA3-256 too.
+    const pins = graph.entries.flatMap((entry) => (entry.revision.kind === "receipt" ? entry.revision.body.skills : []))
+    expect(pins.every((pin) => pin.digest.startsWith("sha3-256:"))).toBe(true)
+    const outline = Find.outline(lib.store, added.source)
+    expect(Find.read(lib.store, { address: `${outline.short}:1/p1/s2` }).sentences[0].text).toBe(
+      "The rest comes from changes in the returns to education.",
+    )
+    expect(lib.store.verify()).toMatchObject({ ok: true, problems: [] })
+  })
+})
+
 describe("adding a web page", () => {
   test("cites the page from its own tags, each field measured from the stored copy", async () => {
     const lib = library()
@@ -321,7 +449,7 @@ describe("adding a web page", () => {
     const lib = library()
     asked.splice(0)
     const added = await Add.add(lib.store, { url: `${origin}/moved` }, agent())
-    expect(asked).toEqual([`${origin}/moved`, `${origin}/paper`])
+    expect(asked.slice(0, 2)).toEqual([`${origin}/moved`, `${origin}/paper`])
     expect(lib.store.graph().get(added.copy!, "copy").body.retrieved.from).toBe(`${origin}/paper`)
   })
 
@@ -382,6 +510,169 @@ describe("adding by DOI", () => {
   })
 })
 
+describe("a DOI given with a copy (#55)", () => {
+  const verdictOf = (lib: { store: Store.Store }, added: Add.Added) => {
+    const artifact = lib.store.graph().get(added.doi!.artifact, "artifact")
+    expect(artifact.body.transformation).toBe("library.doi-match@1")
+    expect(artifact.body.inputs).toContainEqual(added.source)
+    return JSON.parse(new TextDecoder().decode(lib.store.readBlob(artifact.body.output.digest as Canonical.Digest)))
+  }
+
+  test("a matching DOI cites from Crossref and is the source's DOI", async () => {
+    const lib = library()
+    const added = await Add.add(
+      lib.store,
+      { file: file(lib.directory, "paper.pdf", PDF_PAPER), doi: "10.1093/sf/soaa001" },
+      agent(),
+    )
+    expect(added.doi).toMatchObject({ verdict: "match", needsReview: false, fields: [] })
+    const source = lib.store.graph().get(added.source, "source")
+    expect(source.body.identifiers).toContainEqual({ scheme: "doi", value: "10.1093/sf/soaa001" })
+    expect(source.body.fields.title.origin).toMatchObject({ by: "service", service: "crossref" })
+    const verdict = verdictOf(lib, added)
+    expect(verdict.fields.find((item: Match.Checked) => item.field === "title")).toMatchObject({
+      result: "match",
+      against: "text",
+    })
+    expect(lib.store.verify().ok).toBe(true)
+  })
+
+  test("a real DOI for another work is flagged, its citation is not used, and the source is still added", async () => {
+    const lib = library()
+    const added = await Add.add(
+      lib.store,
+      { file: file(lib.directory, "paper.pdf", PDF_PAPER), doi: "10.1093/sf/other" },
+      agent(),
+    )
+    expect(added.status).toBe("added")
+    expect(added.doi).toMatchObject({ verdict: "mismatch", needsReview: true, fields: ["title"] })
+    const source = lib.store.graph().get(added.source, "source")
+    expect(source.body.identifiers).toEqual([{ scheme: "doi-unverified", value: "10.1093/sf/other" }])
+    expect(source.body.fields.title).toBeUndefined()
+    expect(added.notes.at(-1)).toContain("does not match the copy (title)")
+    // The DOI's citation is kept in the verdict itself, so it can be checked again from the record alone.
+    expect(verdictOf(lib, added).claimed.title).toBe("Unions and the welfare state in rich democracies")
+    expect(Find.outline(lib.store, added.source).note).toContain("needs review")
+    // A later add by that DOI is not answered from the flagged source.
+    expect(Add.held(lib.store, { doi: "10.1093/sf/other" })).toBeUndefined()
+    expect(lib.store.verify().ok).toBe(true)
+  })
+
+  test("an unknown DOI is kept as unverified, and the file's own metadata is cited", async () => {
+    const lib = library()
+    const added = await Add.add(
+      lib.store,
+      { file: file(lib.directory, "paper.html", HTML), doi: "10.9999/nope" },
+      agent(),
+    )
+    expect(added.doi).toMatchObject({ verdict: "unknown", needsReview: true })
+    const source = lib.store.graph().get(added.source, "source")
+    expect(source.body.identifiers).toContainEqual({ scheme: "doi-unverified", value: "10.9999/nope" })
+    expect(source.body.identifiers).toContainEqual({ scheme: "doi", value: "10.1093/sf/soaa001" })
+    expect(source.body.fields.title).toMatchObject({
+      value: "Union decline and wage inequality",
+      origin: { by: "file" },
+    })
+    expect(added.notes.at(-1)).toContain("neither Crossref nor DataCite knows")
+  })
+
+  test("a DOI DataCite registered is looked up there when Crossref does not know it", async () => {
+    const lib = library()
+    const added = await Add.add(
+      lib.store,
+      { file: file(lib.directory, "paper.pdf", PDF_PAPER), doi: "10.5281/zenodo.1" },
+      agent(),
+    )
+    expect(added.doi?.verdict).toBe("match")
+    const source = lib.store.graph().get(added.source, "source")
+    expect(source.body.fields.title.origin).toMatchObject({ by: "service", service: "datacite" })
+  })
+
+  test("a registry that cannot be asked leaves the DOI unchecked, not unknown", async () => {
+    const lib = library()
+    const added = await Add.add(
+      lib.store,
+      { file: file(lib.directory, "paper.pdf", PDF_PAPER), doi: "10.1093/sf/down" },
+      agent(),
+    )
+    expect(added.doi).toMatchObject({ verdict: "unchecked", needsReview: true })
+    expect(lib.store.graph().get(added.source, "source").body.identifiers).toEqual([
+      { scheme: "doi-unverified", value: "10.1093/sf/down" },
+    ])
+    expect(added.notes.at(-1)).toContain("Crossref could not be asked")
+  })
+
+  test("a DOI given with a URL is looked up, and checked against the page's own tags", async () => {
+    const lib = library()
+    const matching = await Add.add(lib.store, { url: `${origin}/paper`, doi: "10.1093/sf/soaa001" }, agent())
+    expect(matching.doi?.verdict).toBe("match")
+    expect(lib.store.graph().get(matching.source, "source").body.fields.title.origin).toMatchObject({
+      service: "crossref",
+    })
+    const other = await Add.add(library().store, { url: `${origin}/paper`, doi: "10.1093/sf/other" }, agent())
+    expect(other.doi).toMatchObject({ verdict: "mismatch", fields: ["title", "year", "DOI"] })
+  })
+
+  test("adding the same bytes with the right DOI confirms it and clears the flag, and a wrong DOI never demotes it", async () => {
+    const lib = library()
+    const at = file(lib.directory, "paper.pdf", PDF_PAPER)
+    const first = await Add.add(lib.store, { file: at, doi: "10.1093/sf/other" }, agent())
+    expect(Find.outline(lib.store, first.source).note).toContain("needs review")
+    const fixed = await Add.add(lib.store, { file: at, doi: "10.1093/sf/soaa001" }, agent())
+    expect(fixed.status).toBe("existing")
+    expect(fixed.source.objectId).toBe(first.source.objectId)
+    expect(fixed.doi?.verdict).toBe("match")
+    const revised = lib.store.graph().get(fixed.source, "source")
+    expect(revised.parent).toEqual(first.source)
+    expect(revised.body.identifiers).toEqual([{ scheme: "doi", value: "10.1093/sf/soaa001" }])
+    expect(revised.body.fields.title.origin).toMatchObject({ service: "crossref" })
+    expect(Find.outline(lib.store, fixed.source).note).toBe("")
+    const wrong = await Add.add(lib.store, { file: at, doi: "10.1093/sf/other" }, agent())
+    expect(wrong.doi).toMatchObject({ verdict: "mismatch", needsReview: true })
+    expect(wrong.source).toEqual(fixed.source)
+    expect(wrong.notes.at(-1)).toContain("keeps its DOI 10.1093/sf/soaa001 and was not changed")
+    expect(lib.store.verify().ok).toBe(true)
+  })
+
+  test("a title found only in the reference list does not confirm a DOI", async () => {
+    const lib = library()
+    const citing = [
+      "# Bargaining coverage after 1980",
+      "",
+      "Coverage fell in most rich democracies.",
+      "",
+      "# References",
+      "",
+      "Western, B. (2011). Union decline and wage inequality. Social Forces. https://doi.org/10.1093/sf/soaa001",
+    ].join("\n")
+    const added = await Add.add(
+      lib.store,
+      { file: file(lib.directory, "citing.md", citing), doi: "10.1093/sf/soaa001" },
+      agent(),
+    )
+    expect(added.doi).toMatchObject({ verdict: "mismatch", fields: ["title"] })
+  })
+
+  test("a title hyphenated across a line still matches", async () => {
+    const lib = library()
+    const paper = "Union decline and wage in- equality\n\nUnion decline explains about a fifth of the rise."
+    const added = await Add.add(
+      lib.store,
+      { file: file(lib.directory, "paper.txt", paper), doi: "10.1093/sf/soaa001" },
+      agent(),
+    )
+    expect(added.doi?.verdict).toBe("match")
+  })
+
+  test("a URL already held is checked again when it comes with a DOI", async () => {
+    const lib = library()
+    await Add.add(lib.store, { url: `${origin}/paper` }, agent())
+    const again = await Add.add(lib.store, { url: `${origin}/paper`, doi: "10.1093/sf/other" }, agent())
+    expect(again.status).toBe("existing")
+    expect(again.doi?.verdict).toBe("mismatch")
+  })
+})
+
 describe("short addresses", () => {
   test("two works keep separate addresses, and adding one never changes another's", async () => {
     const lib = library()
@@ -398,5 +689,56 @@ describe("short addresses", () => {
       sentence: 2,
     })
     expect(ResearchRecord.refOf(Workspace.find(lib.store.graph(), before)!.source)).toEqual(first.source)
+  })
+})
+
+describe("the library's entries", () => {
+  test("are kept across commits that leave the library alone, and worked out again when a work is added", async () => {
+    const lib = library()
+    await Add.add(lib.store, { file: file(lib.directory, "a.md", PAPER) }, agent())
+    const first = Workspace.entries(lib.store.graph())
+    const tool = {
+      tool: "library.search",
+      version: "1",
+      replay: "stored" as const,
+      input: { query: "union" },
+      output: { hits: [] },
+      schema: { input: "library.search-input@1", output: "library.search-output@1" },
+    }
+    Receipt.commit(lib.store, agent(), Receipt.now(agent()), tool, [])
+    const after = lib.store.graph()
+    expect(Workspace.entries(after)).toBe(first)
+    await Add.add(lib.store, { file: file(lib.directory, "b.txt", "Another work entirely.") }, agent())
+    const grown = lib.store.graph()
+    const entries = Workspace.entries(grown)
+    expect(entries).not.toBe(first)
+    // The same entries a graph built from scratch gives.
+    const fresh = Workspace.entries(Graph.make(grown.projectId, grown.entries))
+    const view = (list: readonly Workspace.Entry[]) =>
+      list.map((entry) => ({ short: entry.short, title: entry.title, source: entry.source.revisionId }))
+    expect(view(entries)).toEqual(view(fresh))
+    expect(entries).toHaveLength(2)
+  })
+})
+
+describe("searching a warmed library", () => {
+  test("finds a work added after the warm-up, ranks as a cold search does, and counts every grep match", async () => {
+    const lib = library()
+    await Add.add(lib.store, { file: file(lib.directory, "a.md", PAPER) }, agent())
+    Workspace.clearCache()
+    const cold = Find.search(lib.store, { query: "union wage inequality" })
+    await Find.warm(lib.store)
+    expect(Find.search(lib.store, { query: "union wage inequality" })).toEqual(cold)
+
+    await Add.add(
+      lib.store,
+      { file: file(lib.directory, "b.md", "# Later\n\nUnion density fell. Union decline followed.\n") },
+      agent(),
+    )
+    const shorts = Find.search(lib.store, { query: "union" }).hits.map((hit) => hit.short)
+    expect(new Set(shorts).size).toBe(2)
+    const grep = Find.grep(lib.store, { pattern: "union", limit: 1 })
+    expect({ hits: grep.hits.length, truncated: grep.truncated }).toEqual({ hits: 1, truncated: true })
+    expect(Find.grep(lib.store, { pattern: "union", limit: 200 }).hits.length).toBe(4)
   })
 })

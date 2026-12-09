@@ -1,0 +1,196 @@
+# Research harness
+
+Fork-only. Behind the `research` flag. The research harness answers a question with an answer whose every sentence
+rests on a quoted, checkable claim, and keeps the whole run on a tamper-evident record in `.research/`.
+
+## Turn it on
+
+`OPENCODE_FLAGS=research`, or `"experimental": { "research": true }` in config. It is on by default in local and dev
+builds and off in releases.
+
+## Ask a question
+
+- In any chat, ask a research question: the orchestrator acts as the lead researcher (see
+  [orchestrator.md](orchestrator.md)).
+- `/research <question>` starts a run explicitly.
+- The `research` agent is a session that does nothing else.
+- From the command line, `opencode research run <question>`.
+
+## How a run works
+
+1. **Scope.** The lead restates the question, splits it into sub-questions, and writes the protocol with
+   `research_protocol` before searching: question, scope, sub-questions, criteria, plan and effort. The record's hash
+   chain then shows the criteria came before the evidence.
+2. **Read.** One `reader` subagent per open sub-question, each in a fresh context. It finds works on OpenAlex, adds
+   them to the library, reads full text, cuts quotes by address, and writes claims. Arithmetic over quoted numbers goes
+   through `evidence_compute`, never mental math.
+3. **Challenge.** A `critic` (the anti reader) takes each reader's claim ids, without the reader's report, and looks
+   for published detractors. Each objection is a quote attached with `evidence_dispute`. When honest searching finds
+   none, it records that with `evidence_stands`.
+4. **Gaps.** A sub-question that cannot be answered gets a gap (`evidence_gap`) naming the searches it rests on and how
+   to close it. Silence is not an answer.
+5. **Answer.** The `writer` cannot search or read. It composes the answer from claim ids with `research_answer`, one
+   claim per sentence, and the program numbers the citations. Gaps and unfinished work are disclosed in the answer.
+
+The goal is to assess what the sources support, not to find support: a sub-question the sources support only in part,
+disagree on, or do not support is answered by a claim that says so. Answered plus disclosed must equal asked:
+`research_answer` refuses until every sub-question has a claim that cites evidence, a gap, or (once the budget is
+spent) a place among the unfinished, and `opencode research run` exits 2 when its run ended without an answer.
+It then runs the integrity check. With no model, a number no quote or computation result states, a method the record
+does not show ("we searched PubMed", "a systematic review"), a claim citing a source that was retracted or drew an
+expression of concern (#59, below), or a sentence citing a claim of tier `unsupported` (no shown, verified quote
+supports it, such as a claim its quotes only qualify or challenge; integrity version 3) refuses the draft. A sentence
+the sources do not support is written without a claim, and the answer marks it unsupported. Whether a sub-question's
+evidence is enough is a model's call: the critic judges it with `evidence_thin`, and a sub-question it judged thin, or
+has not judged as its evidence now stands, refuses the draft too, unless a later gap names the search for better
+evidence (integrity version 4; earlier verdicts replay with the abstract-or-secondary rule they ran). With no model
+again, a sentence that names an author or a year as a citation ("Ranehill et al.", "Western (2011)", "(Western and
+Rosenfeld, 2011)") must match the stored authors and year of the sources its claim quotes (integrity version 5, after
+C8 found quotes from a 2024 paper credited to "Ranehill et al."): a name none of them wrote, or a year more than three
+years from that author's source, refuses the draft. It passes a name from the source's title, an author of a source
+another sentence cites (a contrast), and a second-hand report the sentence owns up to ("Smith (2024), citing Ranehill
+et al. (2015)", with the name in the quote). Integrity version 6 (Michael, 2026-12-07) also passes a name the claim's
+quotes contain when the sentence says the finding is reported ("as reported in", "according to", "cited by", "as
+summarised in a review", "a commentary reports that"): on C8's answers, 34 of version 5's 37 findings were such honest
+second-hand reports. A name the quotes never contain, or one credited as if cited directly, still refuses the draft;
+version 5 verdicts replay as version 5. A single name before a year counts as an author only when the library
+holds a work by that name, or when the claim's quotes name it and the sentence names no author of the cited sources
+(the one-author form of the C8 case), so "Brexit (2016)" and "the United States (2019)" are left alone; words before
+a comma ("Similarly, Western (2011)") are not read as co-authors, and a given name never matches; a source with no stored authors leaves the sentence
+unchecked, and only the program's and the researcher's metadata count, never an agent's. The finding names the
+sources by author, year and title. The writer fixes it, or the researcher accepts the finding with a reason at a terminal
+(`opencode research accept`); an agent cannot. Each verdict is recorded as an artifact that replay reruns, and the
+answer lists the checks it passed. Only
+the lead starts a run: `research_protocol` has its own permission, which the reader, critic and writer are not given,
+and it refuses a session that works in its parent's run.
+
+Whether a source was retracted, corrected, or drew an expression of concern is looked up, without a model, when
+`library_add` confirms its DOI, and again on demand with `library_standing`: Crossref's update metadata (`updated-by`,
+which carries Retraction Watch's data) and OpenAlex's `is_retracted`. Each service's answer is stored as it arrived, as
+a program artifact over the source, and the standing is read from the newest answer of each service at the record
+position asked about, so a lookup that later fails never hides a notice. `research_status` lists the cited sources with
+a notice and those never looked up; the answer shows each notice beside the claims that cite the source and marks it in
+the references. The claim's tier is not changed: a retraction is a finding the researcher accepts or the writer fixes.
+
+Each source also has an authority card and a rating (#59), with no model. The card is what Crossref and OpenAlex record
+about the work's venue, peer review, preprint status, reception, standing, authors and field, each field with the stored
+answer and date it came from, or `unknown` with the reason. Rubric v1, the draft on #59 as adopted, grades it A to D
+(or unknown) with written reasons; what the metadata cannot settle is unknown, and an unknown never fails a gate.
+`library_card` shows a source's card and grade (and looks it up again with `refresh`), `research_claims` gives each
+cited source's grade, and `opencode research show <source>` prints both. Readers and the critic are told to weigh sources
+by their cards, never by memory, and the critic weighs a detractor by its grade. When the writer composes, the cited
+sources' ratings are recorded under the pinned rubric, and the answer marks a claim whose sources are all grade C or D
+("grey sources only") and shows each source's grade in its references.
+
+Every Code Mode program a run's agents execute is kept as a script receipt: its code, each tool call it made in start
+order with its input and what came back, and its result. `opencode research replay` runs it again in Code Mode's
+interpreter with every tool call answered from that log, so no live call is made, and compares the result's digest. A
+program that used `fetch` or another extension, searched the catalog, or read the clock or randomness is unverifiable.
+
+The program enforces the rules: a claim citing a fragment this session never cut is refused, and nobody types a
+citation or byte range.
+
+### Effort and budgets
+
+The protocol's effort sets every budget, and the budget is written into the protocol so runs can be compared:
+
+| Effort     | Sub-questions | Sources each | Full text | Gap rounds | Minutes | Model calls | Input tokens |
+| ---------- | ------------: | -----------: | --------- | ---------: | ------: | ----------: | -----------: |
+| `fast`     |             2 |            3 | no        |          1 |      10 |          60 |           2M |
+| `standard` |             4 |            8 | yes       |          2 |      30 |         260 |          13M |
+| `deep`     |             8 |           12 | yes       |          3 |      60 |         500 |          60M |
+
+Each limit keeps a 10% reserve for the wrap-up (`reserve` in the protocol's budgets). Once a run uses the rest of any
+limit, it reaches its wrap-up point: searching, adding, reading and sending readers or critics are refused, and a
+reader or critic still running is interrupted at its next model call (its lead is told it was cancelled). The lead can
+still read the status, record a claim or a gap, look up a source's standing and send the writer, which composes from
+what the run holds; what is left is listed as unfinished in the answer. At the limit of model calls or input tokens
+itself, every session of the run is interrupted at its next model call, the lead's and the writer's too, so a run cannot
+pass its limit by more than the calls already in flight. Each session is interrupted once per run, so a lead the
+researcher prompts again afterwards carries on. Minutes start the wrap-up but never interrupt: they keep counting after
+a run. None of this binds once the run has an answer. A protocol written before the reserve existed keeps none, and is
+never interrupted at its limit: it stops researching there, as before, and the writer may still compose.
+
+Each budget also keeps the critic's share (`critic` in the protocol's budgets, 0.35): for every sub-question that has
+had neither a critic's `evidence_thin` judgment nor a gap recorded before any claim answered it, 35% of that
+sub-question's even slice of the model calls and input tokens before the wrap-up (21 calls and about 1M tokens at standard effort, 20 calls and 2.4M at deep).
+Readers stop at the wrap-up point less those shares: past it no reader may be sent, the lead and readers may not search
+or read, and the program stops a reader still running an eighth of a share later, after room to write claims for what
+it quoted. Critics may still be sent and search until the wrap-up. A sub-question leaves the count at its first judgment,
+enough or thin, or at a gap recorded while no claim answered it (a reader's gap beside its claims, for a full text
+it could not reach, leaves the sub-question owed), and never comes back, so the stop point only moves later and
+readers get its room back.
+Each critic session may spend one share: at three quarters of it the program refuses its searches and reads, so it
+can still record and judge, and at the whole share it stops the critic. The run keeps exactly one share per
+sub-question owed, so no critic eats into another's (the lead's own calls still come out of it). The lead is told to send the critic for a sub-question as soon as its reader
+returns. A protocol written before the share existed keeps none. C8 (2026-12-07) is why: at standard effort 15 of 16
+runs reached the wrap-up with readers still running, and only 11 of 54 sub-questions got the critic's judgment. The
+35% is an estimate (the deep gate run spent 48% of its calls on critics), to be measured on the next live runs. The deep run's input-token limit is 60M (Michael, 2026-12-06; it was 25M, which left a deep run with 4 of
+its 8 sub-questions because cache reads count in full). The standard run's limits are 260 model calls and 13M input tokens (Michael, 2026-12-07; they were 200 and 10M,
+which could not fit four readers and their critics before the wrap-up).
+
+`research run` checks the agents' permissions before it starts. If the user's config denies the subagent tool
+(`permission.task`) or `webfetch`, which config rules do for every agent after the research plugin's, it says so and
+stops with exit code 1 rather than override the config.
+
+Minutes run from the protocol or the first call made while scoping it. Model calls are the `model` receipts on the
+record. Input tokens come from OpenCode's own per-session usage (`Session.Info.tokens`), summed over every session
+the record shows working in the run. The lead is counted from its latest prompt before the protocol. If that figure is
+not held in memory (after a restart, or once 32 newer prompts have pushed it out, or when it could not be read), the
+lead is counted from when the protocol was written; a second protocol written without a new prompt also starts there.
+Readers, critics and the writer count in full. `research_status` reports fresh input, cache reads and cache writes
+apart, plus output. All three kinds of input count toward the limit, because whether a prefix was still in the prompt
+cache depends on timing, not on the run's work, and the limit exists to compare runs.
+
+Usage is recorded when a model step ends, so the step in flight is counted only then. A session that can't be read is
+skipped and reported, and its tokens drop out of the count. If the usage can't be counted at all, the token limit goes
+unchecked and status says so. The protocol receipt's stored output also holds the lead's usage before the run
+(`before`), and the answer receipt's holds what the run had spent when it answered (`budget`). Neither is part of
+what the tool returns.
+
+## Agents
+
+| Agent                       | Role                                                 | Tier   |
+| --------------------------- | ---------------------------------------------------- | ------ |
+| `orchestrator` / `research` | Lead: scope, dispatch, check status, send the writer | lead   |
+| `reader`                    | Answers one sub-question from sources                | narrow |
+| `critic`                    | Breaks claims and finds detractors                   | deep   |
+| `writer`                    | Composes the answer from claims only                 | deep   |
+
+Research agents may use only their own tools and ask you questions: no shell, no edits. Reading files outside the
+project, `.env` files, and fetching any URL ask first, so an instruction hidden in a web page cannot read a private file
+and send it elsewhere. Readers and critics may message the lead mid-task. Each agent gets its method skill's text in its
+system prompt (`scope-question`, `search-strategy`, `read-and-quote`, `find-detractors`, `write-from-claims`), and every
+receipt pins the skills it worked under.
+
+Research agents compact at about 400k tokens of context (see [orchestrator.md](orchestrator.md#compaction-for-research-agents)).
+
+## Tools
+
+| Namespace  | Tools                                                                                     |
+| ---------- | ----------------------------------------------------------------------------------------- |
+| `library`  | `find` (OpenAlex search), `add`, `add_many`, `outline`, `read`, `grep`, `search`, `cites` |
+| `evidence` | `quote`, `compute`, `claim`, `gap`, `dispute`, `stands`, `check`                          |
+| `research` | `protocol`, `claims`, `status`, `answer`                                                  |
+
+A passage's address names a sentence, such as `ab12:1/p1/s2`. Every passage comes back with its address, and a quote is
+cut by it. See [packages/research-library/README.md](../packages/research-library/README.md) for how works are added.
+
+## The record
+
+Everything a run does is committed to `.research/` beside the project: sources, copies, extracted texts, quotes,
+claims, judgments, and a receipt for every call. Every model call a run makes is kept too, with the exact request and
+response bodies, as an audit trail and the count the model-call budget is checked against. The token budget is
+counted from OpenCode's session usage, not from these bodies.
+
+- What the record holds and how tiers are derived: [packages/research-record/CONTRACT.md](../packages/research-record/CONTRACT.md).
+- How it is stored, verified, exported and replayed, and how skill pins are kept:
+  [packages/research-store/STORE.md](../packages/research-store/STORE.md).
+- The command line (`opencode research verify|export|replay|show|add|adopt|reject|run`) and its exit codes:
+  [packages/research/CLI.md](../packages/research/CLI.md).
+
+### Tiers
+
+Each claim shows a tier, derived from the record and never stored: `unsupported`, `quoted`, `computed` (rests on a
+computation that replayed) or `adopted` (you adopted this exact claim revision at a terminal with
+`opencode research adopt`). An agent cannot adopt or reject: a ruling counts only when you confirm it at a terminal.

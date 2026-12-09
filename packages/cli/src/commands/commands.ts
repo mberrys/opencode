@@ -34,7 +34,7 @@ const ResearchDirectory = Flag.String("directory").pipe(
 )
 
 const ResearchClaim = Argument.String("claim").pipe(
-  Argument.withDescription("A claim id, such as claim-0123456789abcdef"),
+  Argument.withDescription("A claim's id as the CLI prints it, such as 3880591b (at least 4 digits, like a commit)"),
 )
 
 declare const OPENCODE_CLI_NAME: string | undefined
@@ -163,7 +163,8 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           params: { directory: ResearchDirectory },
         }),
         Spec.make("export", {
-          description: "Write the record to a new directory that node verify.mjs checks without OpenCode",
+          description:
+            "Write the record to a new directory that node verify.mjs checks without OpenCode, with each answer rendered in HTML and Markdown",
           params: {
             directory: ResearchDirectory,
             out: Argument.String("out").pipe(Argument.withDescription("A new or empty directory to write into")),
@@ -180,7 +181,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           description: "Print the newest revision of an object, by its id",
           params: {
             directory: ResearchDirectory,
-            id: Argument.String("id").pipe(Argument.withDescription("An object id, such as claim-0123456789abcdef")),
+            id: Argument.String("id").pipe(Argument.withDescription("An object's id as the CLI prints it, such as 3880591b, or its full id")),
           },
         }),
         Spec.make("add", {
@@ -205,6 +206,23 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
             directory: ResearchDirectory,
             claim: ResearchClaim,
             reason: Flag.String("reason").pipe(Flag.withDescription("Why you reject it"), Flag.optional),
+          },
+        }),
+        Spec.make("accept", {
+          description:
+            "Accept one integrity finding in a verdict, with a reason, confirmed at the terminal; without a number, list the open findings",
+          params: {
+            directory: ResearchDirectory,
+            verdict: Argument.String("verdict").pipe(
+              Argument.withDescription(
+                "The verdict's id, as a refused answer names it, such as artifact-0123456789abcdef",
+              ),
+            ),
+            finding: Argument.Int("finding").pipe(
+              Argument.withDescription("The open finding's number, as the list shows it"),
+              Argument.optional,
+            ),
+            reason: Flag.String("reason").pipe(Flag.withDescription("Why you accept it"), Flag.optional),
           },
         }),
         Spec.make("run", {
