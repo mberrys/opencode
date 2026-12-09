@@ -256,17 +256,22 @@ export const Plugin = define({
         }
       })
 
-    /** Spend of a session and every session below it, in USD, as core already records it. */
-    const spend = (sessionID: string): Effect.Effect<number> =>
+    /** All-time spend of a session (`own`) and of every session at any depth below it, in USD, as core records it. */
+    const tally = (sessionID: string): Effect.Effect<LoopModel.Tally> =>
       Effect.gen(function* () {
         const session = yield* ctx.session.get({ sessionID: Session.ID.make(sessionID) }).pipe(Effect.option)
-        const own = Option.isSome(session) ? Number(session.value.cost) : 0
-        const below = yield* Effect.forEach(yield* children(sessionID), (child) => spend(child.id))
-        return below.reduce((sum, value) => sum + value, own)
+        const below = yield* Effect.forEach(yield* children(sessionID), (child) => tally(child.id))
+        return {
+          own: Option.isSome(session) ? Number(session.value.cost) : 0,
+          below: below.reduce((sum, item) => sum + item.own + item.below, 0),
+          sessions: below.reduce((sum, item) => sum + 1 + item.sessions, 0),
+        }
       })
 
+    const spend = (sessionID: string) => tally(sessionID).pipe(Effect.map((total) => total.own + total.below))
+
     const spent = (sessionID: string, loop: LoopModel.State) =>
-      spend(sessionID).pipe(Effect.map((total) => Math.max(0, total - loop.costAtStart)))
+      tally(sessionID).pipe(Effect.map((total) => LoopModel.loopSpend(loop, total)))
 
     /** Which limit is used up, or undefined. */
     const overLimit = Effect.fn("LoopPlugin.overLimit")(function* (sessionID: string, loop: LoopModel.State) {
@@ -412,13 +417,13 @@ export const Plugin = define({
       // Quick loops may run outside a repository and leave nothing worth a report.
       if (loop.quick || loop.repo === "") return undefined
       const file = path.join(files(loop), "report.md")
-      const usd = yield* spent(sessionID, loop)
+      const total = yield* tally(sessionID)
       const proposals = loop.proposals.map(
         (proposal) =>
           `- ${proposal.id} ${proposal.kind} \`${proposal.skill}\` (${proposal.status}${proposal.review ? `, critic ${proposal.review.verdict}` : ""}): ${proposal.why} Evidence: ${proposal.evidence.join(", ")}`,
       )
       const text = [
-        LoopModel.report(loop, usd, yield* Clock.currentTimeMillis),
+        LoopModel.report(loop, total, yield* Clock.currentTimeMillis),
         "## Skill proposals",
         "",
         ...(proposals.length > 0 ? proposals : ["None."]),
@@ -702,12 +707,12 @@ export const Plugin = define({
             Effect.gen(function* () {
               const found = yield* owner(context.sessionID)
               if (found === undefined) return "No loop is running here."
-              const usd = yield* spent(found.sessionID, found.loop)
+              const total = yield* tally(found.sessionID)
               const logs = found.loop.nodes.flatMap((item) =>
                 item.runs.map((run) => `${item.id} ${run.id}: ${run.logs.join(", ")}`),
               )
               return [
-                LoopModel.status(found.loop, usd, yield* Clock.currentTimeMillis),
+                LoopModel.status(found.loop, total, yield* Clock.currentTimeMillis),
                 logs.length > 0 ? `Logs:\n${logs.join("\n")}` : undefined,
                 ...found.loop.proposals.map(
                   (proposal) =>
@@ -1204,7 +1209,7 @@ export const Plugin = define({
         const now = yield* Clock.currentTimeMillis
         if (text === "" || control === "status") {
           if (loop === undefined) return yield* Effect.fail(new Error(USAGE))
-          const parts = [LoopModel.status(loop, yield* spent(sessionID, loop), now)]
+          const parts = [LoopModel.status(loop, yield* tally(sessionID), now)]
           if (loop.nodes.length > 0) parts.push("Tree:", LoopModel.tree(loop))
           if (loop.repo !== "") parts.push(`Logs: ${path.join(files(loop), "logs")}`)
           if (loop.report) parts.push(`Report: ${loop.report}`)

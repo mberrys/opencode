@@ -536,6 +536,9 @@ describe("LoopPlugin", () => {
       expect(status).toContain("Round 1 of 3")
       expect(status).toContain("- n0 Baseline [answered]")
       expect(status).toContain(`Logs: ${path.join(dir, ".loop")}`)
+      // The lead costs $0.50 and its one child, the critic, $0.10; both were already spent when the loop started.
+      expect(status).toContain("Spend: $0.00 by this loop")
+      expect(status).toContain("this session tree has spent $0.60: the lead alone $0.50, and 1 session under it")
     }),
   )
 
