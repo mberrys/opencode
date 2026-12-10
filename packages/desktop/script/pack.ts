@@ -2,6 +2,7 @@
 import { $ } from "bun"
 import { cp, mkdir, readdir, rm } from "node:fs/promises"
 import path from "node:path"
+import { loadBrand, pinBrandPath } from "../brand"
 import { getConfig } from "../electron-builder.config"
 import { getCurrentCli, resolveChannel } from "./utils"
 
@@ -10,9 +11,14 @@ import { getCurrentCli, resolveChannel } from "./utils"
 // installer around that (signed) app. Linux: AppImage, deb and rpm. The release workflow signs afterwards.
 const dir = path.resolve(import.meta.dir, "..")
 
+// Before the chdir below, so electron-builder, run from this package, reads the same brand file as this script.
+pinBrandPath()
+
 const out = path.resolve(dir, "../../dist/desktop")
 
 const cli = getCurrentCli()
+
+const artifact = loadBrand().artifact
 
 const os =
   new Map([
@@ -36,7 +42,7 @@ if (app) {
   // The installer uses the channel's icons; the rest of the app is already built and signed.
   await $`bun ./script/copy-icons.ts ${resolveChannel()}`
   await $`bunx electron-builder ${flags} --prepackaged ${app}`
-  await cp(`dist/opencode-desktop-win-${cli.cpu}.exe`, path.join(out, `opencode-desktop-win-${cli.cpu}.exe`))
+  await cp(`dist/${artifact}-win-${cli.cpu}.exe`, path.join(out, `${artifact}-win-${cli.cpu}.exe`))
 }
 
 if (!app && os === "linux") {
@@ -52,7 +58,7 @@ if (!app && os === "mac") {
 
   if (bundles.length !== 1) throw new Error(`Expected one .app bundle in ${parent}, found ${bundles.join(", ")}`)
   await writeUpdateConfig(path.join(parent, bundles[0], "Contents", "Resources"))
-  await $`tar -cf ${path.join(out, `opencode-desktop-mac-${cli.cpu}.app.tar`)} -C ${parent} ${bundles[0]}`
+  await $`tar -cf ${path.join(out, `${artifact}-mac-${cli.cpu}.app.tar`)} -C ${parent} ${bundles[0]}`
 }
 
 if (!app && os === "win") {
@@ -63,10 +69,16 @@ if (!app && os === "win") {
 }
 
 // electron-builder writes resources/app-update.yml only for dmg, zip and nsis targets, not for --dir builds.
-// electron-updater reads its feed from that file, so write the one those targets would.
+// electron-updater reads its feed from that file, so write the one those targets would. A brand without an update
+// feed has no publish config: write nothing, so the updater stays off.
 async function writeUpdateConfig(resources: string) {
-  const publish = getConfig().publish
-  const name: string = (await Bun.file("package.json").json()).name
+  const config = getConfig()
+  const publish = config.publish
+
+  if (!publish) return
+  // The name electron-builder's own targets use: a brand's, else package.json's.
+  const name: string =
+    (config.extraMetadata as { name?: string } | undefined)?.name ?? (await Bun.file("package.json").json()).name
   await Bun.write(
     path.join(resources, "app-update.yml"),
     [
