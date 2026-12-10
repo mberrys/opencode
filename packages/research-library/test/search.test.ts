@@ -126,6 +126,42 @@ describe("Search.find", () => {
     expect(net.seen[1]!.url.searchParams.get("mailto")).toBe("someone@example.org")
   })
 
+  test("Crossref queries go one at a time, spaced, even when sent together", async () => {
+    let open = 0
+    let most = 0
+    const times: number[] = []
+    const fetch = (async () => {
+      times.push(Date.now())
+      most = Math.max(most, ++open)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      open--
+      return new Response(CROSSREF, { status: 200 })
+    }) as unknown as typeof globalThis.fetch
+    const options = { allow, mode: "crossref" as const, fetch, crossrefGapMs: 120 }
+    await Promise.all([Search.find("a", 1, options), Search.find("b", 1, options), Search.find("c", 1, options)])
+    expect(most).toBe(1)
+    const sorted = times.toSorted((x, y) => x - y)
+    expect(sorted[1]! - sorted[0]!).toBeGreaterThanOrEqual(110)
+    expect(sorted[2]! - sorted[1]!).toBeGreaterThanOrEqual(110)
+  })
+
+  test("a Crossref 429 is asked again up to three times, and a failed query does not stop the queue", async () => {
+    let calls = 0
+    const fetch = (async () => {
+      calls++
+      return calls <= 3
+        ? new Response("slow down", { status: 429, headers: { "retry-after": "0" } })
+        : new Response(CROSSREF, { status: 200 })
+    }) as unknown as typeof globalThis.fetch
+    const options = { allow, mode: "crossref" as const, fetch, crossrefGapMs: 1 }
+    const found = await Search.find("retried", 1, options)
+    expect(calls).toBe(4)
+    expect(found.source).toBe("crossref")
+    const refused = (async () => new Response("no", { status: 500 })) as unknown as typeof globalThis.fetch
+    await expect(Search.find("broken", 1, { ...options, fetch: refused })).rejects.toThrow("500")
+    expect((await Search.find("after", 1, options)).source).toBe("crossref")
+  })
+
   test("auto: Semantic Scholar answers when both others fail, with its key in a header only", async () => {
     process.env.S2_API_KEY = "secret-key"
     const net = network({

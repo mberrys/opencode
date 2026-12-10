@@ -77,6 +77,8 @@ export interface Options {
   readonly now?: () => number
   /** The least time between two Semantic Scholar requests, process-wide; `S2_GAP_MS` by default. For tests. */
   readonly s2GapMs?: number
+  /** The least time between two Crossref queries, process-wide; by default as its pool allows. For tests. */
+  readonly crossrefGapMs?: number
 }
 
 export class SearchError extends Error {
@@ -106,13 +108,18 @@ export const CACHE_SIZE = 1000
 
 /** Semantic Scholar allows about one request a second per key: its requests are spaced this far apart. */
 export const S2_GAP_MS = 1100
-let s2Next = 0
+/**
+ * Crossref's public pool allows one query a second, one at a time (its polite pool, with `CROSSREF_MAILTO`, three a
+ * second): its queries go one at a time, spaced this far apart. Concurrent readers otherwise draw 429s together.
+ */
+export const CROSSREF_GAP_MS = 1100
+export const CROSSREF_POLITE_GAP_MS = 350
 
-/** Forgets that OpenAlex's credit was spent, the cache, and Semantic Scholar's pacing. For tests. */
+/** Forgets that OpenAlex's credit was spent, the cache, and the sources' pacing. For tests. */
 export function reset() {
   spentUntil = undefined
   cache.clear()
-  s2Next = 0
+  lanes.clear()
 }
 
 const cacheKey = (source: Source, query: string, size: number) =>
@@ -144,8 +151,7 @@ export async function find(query: string, limit: number, options: Options): Prom
       spentUntil = undefined
     }
     try {
-      if (source === "semanticscholar") await pace(options.s2GapMs ?? S2_GAP_MS)
-      const works = await SEARCH[source](query, size, options)
+      const works = await inLane(source, gapOf(source, options), () => SEARCH[source](query, size, options))
       cache.set(key, { works, at: now() })
       if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!)
       return { works, source, missed }
@@ -167,12 +173,39 @@ export async function find(query: string, limit: number, options: Options): Prom
   )
 }
 
-/** Waits for Semantic Scholar's next free slot and takes it, so concurrent readers never send two requests at once. */
-async function pace(gap: number) {
-  const at = Math.max(Date.now(), s2Next)
-  s2Next = at + gap
-  const wait = at - Date.now()
-  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
+/** The least time between two requests to a source, or none for OpenAlex, which limits by credit, not by rate. */
+function gapOf(source: Source, options: Options) {
+  if (source === "semanticscholar") return options.s2GapMs ?? S2_GAP_MS
+  if (source === "crossref")
+    return options.crossrefGapMs ?? (crossrefMailto(options) === undefined ? CROSSREF_GAP_MS : CROSSREF_POLITE_GAP_MS)
+  return 0
+}
+
+/** Each paced source's queue: when the next request may start, and the request before it. Process-wide. */
+const lanes = new Map<string, { next: number; tail: Promise<unknown> }>()
+
+/**
+ * Runs `work` in `lane`, one request at a time, each starting at least `gap` after the one before it started, so
+ * concurrent readers never send two at once. A lane with no gap runs `work` at once.
+ */
+export async function inLane<T>(lane: string, gap: number, work: () => Promise<T>): Promise<T> {
+  if (gap <= 0) return work()
+  const state = lanes.get(lane) ?? { next: 0, tail: Promise.resolve() }
+  lanes.set(lane, state)
+  const turn = state.tail.then(async () => {
+    const wait = state.next - Date.now()
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
+    state.next = Date.now() + gap
+    return work()
+  })
+  state.tail = turn.catch(() => undefined)
+  return turn
+}
+
+/** The address for Crossref's polite pool, if one is set: `mailto`, or `CROSSREF_MAILTO`. */
+export function crossrefMailto(options: { readonly mailto?: string }) {
+  const mailto = (options.mailto ?? process.env.CROSSREF_MAILTO)?.trim()
+  return mailto === undefined || mailto === "" ? undefined : mailto
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -253,9 +286,14 @@ async function crossref(query: string, size: number, options: Options): Promise<
   url.searchParams.set("rows", String(size))
   url.searchParams.set("select", "DOI,title,issued,published")
   url.searchParams.set("filter", CROSSREF_TYPES.map((type) => `type:${type}`).join(","))
-  const mailto = (options.mailto ?? process.env.CROSSREF_MAILTO)?.trim()
-  if (mailto !== undefined && mailto !== "") url.searchParams.set("mailto", mailto)
-  const fetched = await Fetch.get(url, { allow: options.allow, fetch: options.fetch, maxBytes: 5 * 1024 * 1024 })
+  const mailto = crossrefMailto(options)
+  if (mailto !== undefined) url.searchParams.set("mailto", mailto)
+  const fetched = await Fetch.get(url, {
+    allow: options.allow,
+    fetch: options.fetch,
+    maxBytes: 5 * 1024 * 1024,
+    retries: Fetch.API_RETRIES,
+  })
   const answer = decodeCrossref(new TextDecoder().decode(fetched.bytes))
   if (Option.isNone(answer)) throw new Error("Crossref did not answer with a list of works")
   return answer.value.message.items.flatMap((item) => {
@@ -307,7 +345,12 @@ async function semanticScholar(query: string, size: number, options: Options): P
   url.searchParams.set("query", query)
   url.searchParams.set("limit", String(size))
   url.searchParams.set("fields", "title,year,externalIds")
-  const fetched = await Fetch.get(url, { allow: options.allow, fetch: options.fetch, maxBytes: 5 * 1024 * 1024 })
+  const fetched = await Fetch.get(url, {
+    allow: options.allow,
+    fetch: options.fetch,
+    maxBytes: 5 * 1024 * 1024,
+    retries: Fetch.API_RETRIES,
+  })
   const answer = decodeS2(new TextDecoder().decode(fetched.bytes))
   if (Option.isNone(answer)) throw new Error("Semantic Scholar did not answer with a list of papers")
   return (answer.value.data ?? []).flatMap((paper) => {

@@ -13,6 +13,7 @@ import { Polite } from "./polite.js"
 import { Receipt } from "./receipt.js"
 import { Render } from "./render.js"
 import { Resolve } from "./resolve.js"
+import { Search } from "./search.js"
 import { Card } from "./card.js"
 import { Standing } from "./standing.js"
 import { Tree } from "./tree.js"
@@ -1278,14 +1279,25 @@ function tool(input: Input, output: unknown): Receipt.Tool {
   }
 }
 
+/**
+ * Crossref's public pool allows five DOI lookups a second, one at a time (its polite pool, with `CROSSREF_MAILTO`, ten):
+ * lookups go one at a time, spaced this far apart, and a 429 is asked again as for a search.
+ */
+export const CROSSREF_DOI_GAP_MS = 220
+export const CROSSREF_DOI_POLITE_GAP_MS = 110
+
 async function crossref(doi: string, options: Options) {
+  const url = new URL(`${options.crossref ?? CROSSREF}${encodeURIComponent(doi)}`)
+  const mailto = Search.crossrefMailto({})
+  if (mailto !== undefined) url.searchParams.set("mailto", mailto)
+  const gap = mailto === undefined ? CROSSREF_DOI_GAP_MS : CROSSREF_DOI_POLITE_GAP_MS
   // Crossref answers an unknown DOI with 404; any other failure, a rate limit included, is the caller's to see.
-  const fetched = await Fetch.get(`${options.crossref ?? CROSSREF}${encodeURIComponent(doi)}`, options).catch(
-    (error: unknown) => {
-      if (error instanceof Fetch.FetchError && error.status === 404) return undefined
-      throw error
-    },
-  )
+  const fetched = await Search.inLane("crossref-doi", gap, () =>
+    Fetch.get(url, { ...options, retries: Fetch.API_RETRIES }),
+  ).catch((error: unknown) => {
+    if (error instanceof Fetch.FetchError && error.status === 404) return undefined
+    throw error
+  })
   if (fetched === undefined) return undefined
   const work = Metadata.crossref(new TextDecoder().decode(fetched.bytes))
   return work === undefined ? undefined : { work, response: fetched.bytes }

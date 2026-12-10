@@ -22,7 +22,16 @@ export interface Options {
   readonly openalexKey?: string
   /** Semantic Scholar's API key; `S2_API_KEY` (or `SEMANTIC_SCHOLAR_API_KEY`) when absent. Without one it shares an unkeyed pool. */
   readonly semanticScholarKey?: string
+  /**
+   * How many times a 429 or 503 is asked again, each after the wait the server names or, when it names none, a
+   * doubling wait with jitter. 1 by default; a scholarly API, which rate-limits by design, is given `API_RETRIES`.
+   * The waits together never pass `MAX_RETRY_MS`.
+   */
+  readonly retries?: number
 }
+
+/** The retries a call to a rate-limited scholarly API gets (Crossref, Semantic Scholar). */
+export const API_RETRIES = 3
 
 export interface Fetched {
   /** The URL that answered, after redirects. */
@@ -51,7 +60,8 @@ export const MAX_RETRY_MS = 30_000
 
 /** GETs `url`, following at most `maxRedirects` redirects itself so each hop is asked for, and caps the body. */
 export async function get(url: string | URL, options: Options): Promise<Fetched> {
-  const follow = async (current: URL, hops: number, retried = false): Promise<Fetched> => {
+  const retries = options.retries ?? 1
+  const follow = async (current: URL, hops: number, attempt = 0, waited = 0): Promise<Fetched> => {
     if (current.protocol !== "http:" && current.protocol !== "https:")
       throw new FetchError("scheme", `only http and https URLs are fetched, not ${current.protocol}`)
     if (!(await options.allow(current))) throw new FetchError("refused", `fetching ${current.href} is not allowed`)
@@ -74,13 +84,13 @@ export async function get(url: string | URL, options: Options): Promise<Fetched>
         },
       },
     )
-    // A server that is busy or rate-limiting is asked once more, after the wait it names.
-    if ((response.status === 429 || response.status === 503) && !retried) {
-      const wait = retryAfter(response.headers.get("retry-after"))
-      if (wait !== undefined && wait <= MAX_RETRY_MS) {
+    // A server that is busy or rate-limiting is asked again, after the wait it names, while the waits fit the cap.
+    if ((response.status === 429 || response.status === 503) && attempt < retries) {
+      const wait = retryAfter(response.headers.get("retry-after"), attempt)
+      if (wait !== undefined && waited + wait <= MAX_RETRY_MS) {
         await response.body?.cancel()
         await new Promise((resolve) => setTimeout(resolve, wait))
-        return follow(current, hops, true)
+        return follow(current, hops, attempt + 1, waited + wait)
       }
     }
     const location = response.headers.get("location")
@@ -133,9 +143,12 @@ function unkeyed(url: URL) {
   return clean
 }
 
-/** A `Retry-After` header in milliseconds: seconds, or an HTTP date. Absent, it is a short default. */
-function retryAfter(header: string | null) {
-  if (header === null) return 2_000
+/**
+ * A `Retry-After` header in milliseconds: seconds, or an HTTP date. Absent, 2 s doubling with each attempt, with up to
+ * a quarter more at random, so processes refused together do not all ask again at the same moment.
+ */
+function retryAfter(header: string | null, attempt: number) {
+  if (header === null) return Math.round(2_000 * 2 ** attempt * (1 + Math.random() / 4))
   const seconds = Number(header)
   if (Number.isFinite(seconds)) return Math.max(0, seconds * 1_000)
   const at = Date.parse(header)
