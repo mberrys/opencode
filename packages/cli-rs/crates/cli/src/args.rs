@@ -310,6 +310,11 @@ const LOGIN: &[Param] = &[
 const MCP_NAME: &str = "Name of the MCP server";
 const MACHINE_NAME: &str = "Name of the machine";
 const KEY: &str = "Service setting or env";
+/// The fork's `research` commands (packages/cli/src/commands/handlers/research), which run in the TypeScript CLI.
+const RESEARCH_DIRECTORY: Param =
+    Param::Flag(string("directory", "The project whose .research record to use; defaults to the current directory"));
+const RESEARCH_CLAIM: Param =
+    Param::Arg(arg("claim", "A claim's id as the CLI prints it, such as 3880591b (at least 4 digits, like a commit)"));
 
 pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
     .globals(&[PRINT_LOGS])
@@ -346,6 +351,50 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
             Param::Flag(string("data", "Request body").alias(&["d"])),
             Param::Flag(string("header", "Request header in name:value form").alias(&["H"]).count(AT_MOST_100)),
             Param::Flag(key_value("param", "OpenAPI path or query parameter")),
+        ]),
+        Spec::new("research", "Check, export and replay a research record, or research a question").commands(&[
+            Spec::new("verify", "Check the record: the chain, every revision, stored file and quote, and every contract rule")
+                .params(&[RESEARCH_DIRECTORY]),
+            Spec::new(
+                "export",
+                "Write the record to a new directory that node verify.mjs checks without OpenCode, with each answer rendered in HTML and Markdown",
+            )
+            .params(&[Param::Arg(arg("out", "A new or empty directory to write into")), RESEARCH_DIRECTORY]),
+            Spec::new("replay", "Recheck every receipt without a model: stored steps from their files, reruns by digest")
+                .params(&[RESEARCH_DIRECTORY, Param::Flag(string("run", "Replay only this run"))]),
+            Spec::new("show", "Print the newest revision of an object, by its id").params(&[
+                Param::Arg(arg("id", "An object's id as the CLI prints it, such as 3880591b, or its full id")),
+                RESEARCH_DIRECTORY,
+            ]),
+            Spec::new("add", "Add a file or URL to the library as the researcher; a title is confirmed at the terminal")
+                .params(&[
+                    Param::Arg(arg("target", "A file path or an http(s) URL")),
+                    RESEARCH_DIRECTORY,
+                    Param::Flag(string("title", "Your title for the work")),
+                ]),
+            Spec::new("adopt", "Adopt a claim's newest revision, confirmed at the terminal so it counts toward its tier")
+                .params(&[RESEARCH_CLAIM, RESEARCH_DIRECTORY, Param::Flag(string("reason", "Why you adopt it"))]),
+            Spec::new("reject", "Reject a claim's newest revision, confirmed at the terminal").params(&[
+                RESEARCH_CLAIM,
+                RESEARCH_DIRECTORY,
+                Param::Flag(string("reason", "Why you reject it")),
+            ]),
+            Spec::new(
+                "accept",
+                "Accept one integrity finding in a verdict, with a reason, confirmed at the terminal; without a number, list the open findings",
+            )
+            .params(&[
+                Param::Arg(arg(
+                    "verdict",
+                    "The verdict's id, as a refused answer names it, such as artifact-0123456789abcdef",
+                )),
+                Param::Arg(Arg { kind: Kind::Int, ..optional("finding", "The open finding's number, as the list shows it") }),
+                RESEARCH_DIRECTORY,
+                Param::Flag(string("reason", "Why you accept it")),
+            ]),
+            Spec::new("run", "Research a question with the research agent (needs the research flag on the server)")
+                .globals(SERVER_FLAGS)
+                .params(&[Param::Arg(variadic("question", "The research question", 1, None))]),
         ]),
         Spec::new("debug", "Debugging and troubleshooting tools").commands(&[
             Spec::new("agents", "List all agents").globals(SERVER_FLAGS),
@@ -662,6 +711,7 @@ pub enum Command {
     Uninstall(UninstallArgs),
     Acp(AcpArgs),
     Api(ApiArgs),
+    Research(ResearchArgs),
     Debug(DebugArgs),
     Auth(AuthArgs),
     Mcp(McpArgs),
@@ -685,6 +735,13 @@ pub struct UpgradeArgs;
 
 #[derive(Debug)]
 pub struct UninstallArgs;
+
+/// `research` and its subcommands run in the TypeScript CLI, which parses the process arguments again.
+#[derive(Debug)]
+pub struct ResearchArgs {
+    /// Whether a subcommand was given; bare `research` prints its help.
+    pub subcommand: bool,
+}
 
 #[derive(Debug)]
 pub struct AcpArgs {
@@ -1042,6 +1099,7 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
             header: v.list("header"),
             param: v.pairs("param"),
         }),
+        ["research", rest @ ..] => Command::Research(ResearchArgs { subcommand: !rest.is_empty() }),
         ["debug", rest @ ..] => Command::Debug(DebugArgs {
             command: match rest {
                 [] => None,

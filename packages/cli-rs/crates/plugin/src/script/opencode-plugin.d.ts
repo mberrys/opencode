@@ -1467,6 +1467,8 @@ declare module "opencode:plugin" {
       google_ai_plan?: boolean
       browser_stream_tunnel?: boolean
       rich_media?: boolean
+      research?: boolean
+      live_delivery?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string
@@ -1483,6 +1485,8 @@ declare module "opencode:plugin" {
         }
       }
       subagent_depth?: number
+      model_tiers?: string[]
+      advisor_model?: string | false
       location_idle_timeout?: string | false
       machine_relays?: string[] | false
       policies?: Array<{

@@ -19,6 +19,8 @@ pub const FLAGS: &[&str] = &[
     "google_ai_plan",
     "browser_stream_tunnel",
     "rich_media",
+    "research",
+    "live_delivery",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
