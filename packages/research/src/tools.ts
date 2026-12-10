@@ -55,6 +55,23 @@ const failure = (error: unknown) =>
     ? error
     : new Tool.Error({ message: error instanceof Error ? error.message : String(error) })
 
+/**
+ * An unattended run never fetches a URL a model typed (see `allow` in `install`), so there a work named by both DOI
+ * and URL is added by its DOI, whose open-access copy the library finds and may fetch.
+ */
+export const byDoi = <W extends { readonly doi?: string; readonly url?: string }>(work: W, quiet: boolean): W => {
+  if (!quiet || work.doi === undefined || work.url === undefined) return work
+  const { url: _, ...rest } = work
+  return rest as W
+}
+
+export const URL_REFUSED =
+  "An unattended research run never fetches a URL you type: add the work by its DOI, from a library_find result, instead."
+
+/** A refused fetch of a typed URL, said plainly in an unattended run. */
+export const refusal = (message: string, quiet: boolean) =>
+  quiet && /^fetching \S+ is not allowed$/.test(message) ? `${message}. ${URL_REFUSED}` : message
+
 /** Every passage is fenced and addressed, so text from a source reads as data and is cited by its address. */
 const passage = (item: { readonly address: string; readonly text: string; readonly page?: number }) =>
   `<passage address="${item.address}"${item.page === undefined ? "" : ` page="${item.page}"`}>\n${item.text}\n</passage>`
@@ -556,7 +573,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     editor.add({
       name: "add",
       description:
-        "Add a work by DOI, URL or file: store its bytes, extract its text and build its structure tree. A URL may be the paper's landing page (a journal, OJS, arXiv, bioRxiv, a repository or archive.org): the PDF it leads to is found and stored, and a DOI's open-access PDF is found through OpenAlex. Sites' robots.txt is obeyed. A PDF is read from its text layer, and every passage says its page; a scanned PDF is stored but has no text until OCR is built.",
+        "Add a work by DOI, URL or file: store its bytes, extract its text and build its structure tree. A URL may be the paper's landing page (a journal, OJS, arXiv, bioRxiv, a repository or archive.org): the PDF it leads to is found and stored, and a DOI's open-access PDF is found through OpenAlex. Sites' robots.txt is obeyed. A PDF is read from its text layer, and every passage says its page; a scanned PDF is stored but has no text until OCR is built. In an unattended research run (opencode research run) a URL you type is never fetched: add by DOI, and given both, the DOI is used.",
       options: { namespace: "library", permission: "library" },
       input: Schema.Struct({
         doi: Schema.optional(Schema.String),
@@ -584,14 +601,15 @@ export const install = Effect.fn("ResearchTools.install")(function* (
               save: ["*"],
             })
           const call = yield* callOf(tool)
-          const asked = yield* allow(tool, [input.url])
           const quiet = yield* unattendedSession(tool.sessionID)
+          const work = byDoi(input, quiet)
+          const asked = yield* allow(tool, [work.url])
           const added = yield* Effect.tryPromise({
             try: () =>
               pinned(quiet, () =>
                 Add.add(
                   store(),
-                  { ...input, ...(file === undefined ? {} : { file }) },
+                  { ...work, ...(file === undefined ? {} : { file }) },
                   {
                     ...call,
                     allow: (url) => asked(url).catch(() => false),
@@ -599,7 +617,10 @@ export const install = Effect.fn("ResearchTools.install")(function* (
                   },
                 ),
               ),
-            catch: failure,
+            catch: (error) => {
+              const refused = failure(error)
+              return new Tool.Error({ message: refusal(refused.message, quiet) })
+            },
           })
           return {
             output: added,
@@ -615,7 +636,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     editor.add({
       name: "add_many",
       description:
-        "Add several works at once, by DOI or URL: each is fetched and stored as library_add would, works on different sites are fetched at the same time, and each gets its own receipt. Works the library already holds are not fetched again. One failing does not stop the rest.",
+        "Add several works at once, by DOI or URL: each is fetched and stored as library_add would, works on different sites are fetched at the same time, and each gets its own receipt. Works the library already holds are not fetched again. One failing does not stop the rest. In an unattended research run (opencode research run) a URL you type is never fetched: give DOIs.",
       options: { namespace: "library", permission: "library" },
       input: Schema.Struct({
         works: Schema.Array(
@@ -637,15 +658,16 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       execute: (input, tool) =>
         Effect.gen(function* () {
           const call = yield* callOf(tool)
+          const quiet = yield* unattendedSession(tool.sessionID)
+          const wanted = input.works.map((work) => byDoi(work, quiet))
           const asked = yield* allow(
             tool,
-            input.works.map((work) => work.url),
+            wanted.map((work) => work.url),
           )
-          const quiet = yield* unattendedSession(tool.sessionID)
           const works = yield* Effect.tryPromise({
             try: () =>
               pinned(quiet, () =>
-                Add.addMany(store(), input.works, {
+                Add.addMany(store(), wanted, {
                   ...call,
                   allow: (url) => asked(url).catch(() => false),
                   ...(quiet ? { render: false as const } : {}),
@@ -659,7 +681,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
               .map((work, index) =>
                 work.ok
                   ? `${index + 1}. ${work.status}: source ${work.source.objectId}${work.doi?.needsReview === true ? " (needs review: its DOI was not confirmed)" : ""}${work.standing?.needsReview === true ? ` (${work.standing.detail})` : ""}${work.notes.length === 0 ? "" : ` (${work.notes.at(-1)})`}`
-                  : `${index + 1}. failed: ${work.error}`,
+                  : `${index + 1}. failed: ${refusal(work.error, quiet)}`,
               )
               .join("\n"),
           }
