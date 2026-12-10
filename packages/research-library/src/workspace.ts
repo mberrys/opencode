@@ -98,7 +98,7 @@ export function find(graph: Graph.Graph, source: string | Ref.Exact): Entry | un
   const named = source.trim().toLowerCase()
   const random = named.startsWith("source-") ? named.slice("source-".length) : named
   return (
-    entries(graph).find((entry) => entry.short === named) ??
+    entries(graph).find((entry) => entry.short === named || entry.short === random) ??
     entries(graph).find((entry) => {
       const own = entry.source.objectId.slice(entry.source.objectId.lastIndexOf("-") + 1)
       return random.length > entry.short.length && own.startsWith(random)

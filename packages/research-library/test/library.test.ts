@@ -159,7 +159,7 @@ describe("adding an own file", () => {
     expect(passage.sentences[0].text).toBe("The rest comes from changes in the returns to education.")
     // The work's object id, or that id's random part, names the same work as its short address.
     const objectId = added.source.objectId
-    for (const name of [objectId, objectId.slice(objectId.lastIndexOf("-") + 1)]) {
+    for (const name of [objectId, objectId.slice(objectId.lastIndexOf("-") + 1), `source-${outline.short}`]) {
       expect(Find.outline(lib.store, name).short).toBe(outline.short)
       expect(Find.read(lib.store, { address: `${name}:1/p1/s2` }).sentences[0].text).toBe(passage.sentences[0].text)
     }

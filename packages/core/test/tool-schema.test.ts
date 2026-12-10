@@ -399,6 +399,17 @@ test("null for a Schema.optional field, advertised as nullable, decodes as not g
   })
   await Effect.runPromise(execute(tool, { subquestion: "SQ1", claim: null }, context))
   expect(seen).toEqual([{ subquestion: "SQ1" }])
+  // Inside an array of objects too, as research_answer's sentences.
+  const nested: Info = {
+    ...tool,
+    input: Schema.Struct({
+      sentences: Schema.Array(Schema.Struct({ text: Schema.String, claim: Schema.optional(Schema.String) })),
+    }),
+  }
+  await Effect.runPromise(
+    execute(nested, { sentences: [{ text: "Heading", claim: null }, { text: "Body", claim: "claim-1" }] }, context),
+  )
+  expect(seen.at(-1)).toEqual({ sentences: [{ text: "Heading" }, { text: "Body", claim: "claim-1" }] })
   // A null that is wrong for another reason still fails, with the arguments as the model sent them.
   const required: Info = { ...tool, input: Schema.Struct({ claim: Schema.String }) }
   const error = await Effect.runPromise(Effect.flip(execute(required, { claim: null }, context)))

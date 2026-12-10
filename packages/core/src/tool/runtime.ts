@@ -79,7 +79,7 @@ const decodeInput = (tool: Pick<Tool.Info, "name" | "options">, schema: Tool.Val
     if (!result.issues) return result.value
     // An Effect `Schema.optional` field is advertised to the model as `anyOf: [<type>, null]`, but decodes only when
     // the key is absent. A model that sends null there, as the advertised schema allows, meant "not given": decode
-    // again without the top-level nulls, and keep that only when it decodes.
+    // again without the null-valued keys, at any depth, and keep that only when it decodes.
     const absent = withoutNulls(value)
     if (absent !== undefined) {
       const retried = yield* validateInput(schema, absent)
@@ -88,12 +88,27 @@ const decodeInput = (tool: Pick<Tool.Info, "name" | "options">, schema: Tool.Val
     return yield* new Tool.Error({ message: formatInputIssues(effectiveName(tool), result.issues, value) })
   })
 
-/** The object without its null-valued keys, or undefined when it has none. */
-const withoutNulls = (value: unknown) => {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
-  const entries = Object.entries(value)
-  const kept = entries.filter(([, field]) => field !== null)
-  return kept.length === entries.length ? undefined : Object.fromEntries(kept)
+/** The value without null-valued object keys, at any depth, or undefined when it has none. */
+const withoutNulls = (value: unknown, depth = 0): unknown => {
+  if (depth > 8 || typeof value !== "object" || value === null) return undefined
+  if (Array.isArray(value)) {
+    const items = value.map((item) => withoutNulls(item, depth + 1))
+    return items.every((item) => item === undefined)
+      ? undefined
+      : items.map((item, index) => (item === undefined ? value[index] : item))
+  }
+  let changed = false
+  const kept = Object.entries(value).flatMap(([key, field]): [string, unknown][] => {
+    if (field === null) {
+      changed = true
+      return []
+    }
+    const inner = withoutNulls(field, depth + 1)
+    if (inner === undefined) return [[key, field]]
+    changed = true
+    return [[key, inner]]
+  })
+  return changed ? Object.fromEntries(kept) : undefined
 }
 
 const validateInput = (
