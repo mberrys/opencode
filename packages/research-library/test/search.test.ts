@@ -46,14 +46,14 @@ function network(
   answers: Partial<Record<string, { status: number; body?: string; headers?: Record<string, string> }>>,
 ) {
   const seen: Seen[] = []
-  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  const fake = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input)
     seen.push({ url, headers: new Headers(init?.headers) })
     const answer = answers[url.hostname]
     if (answer === undefined) throw new Error(`no route to ${url.hostname}`)
     return new Response(answer.body ?? "", { status: answer.status, headers: answer.headers })
-  }) as typeof fetch
-  return { fetch, seen, hosts: () => seen.map((each) => each.url.hostname) }
+  }) as typeof globalThis.fetch
+  return { fetch: fake, seen, hosts: () => seen.map((each) => each.url.hostname) }
 }
 
 const allow = () => true
