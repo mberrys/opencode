@@ -167,11 +167,31 @@ Research agents compact at about 400k tokens of context (see [orchestrator.md](o
 
 ## Tools
 
-| Namespace  | Tools                                                                                     |
-| ---------- | ----------------------------------------------------------------------------------------- |
-| `library`  | `find` (OpenAlex search), `add`, `add_many`, `outline`, `read`, `grep`, `search`, `cites` |
-| `evidence` | `quote`, `compute`, `claim`, `gap`, `dispute`, `stands`, `check`                          |
-| `research` | `protocol`, `claims`, `status`, `answer`                                                  |
+| Namespace  | Tools                                                                                             |
+| ---------- | ------------------------------------------------------------------------------------------------- |
+| `library`  | `find` (paper search, see below), `add`, `add_many`, `outline`, `read`, `grep`, `search`, `cites` |
+| `evidence` | `quote`, `compute`, `claim`, `gap`, `dispute`, `stands`, `check`                                  |
+| `research` | `protocol`, `claims`, `status`, `answer`                                                          |
+
+### Search sources
+
+`library_find` searches OpenAlex first. OpenAlex charges for search ($0.001 a query, out of $1 a day with a free
+`OPENALEX_API_KEY`, $0.10 without one, reset at 00:00 UTC); its single-work lookups, which `add`, cards and standing
+use, are free. When OpenAlex cannot answer (credit spent, down, or refused by the session's rules), search goes to
+Crossref, then Semantic Scholar. Once OpenAlex refuses for spent credit, search skips it until 00:00 UTC.
+
+| Variable                   | Effect                                                                                                                                |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENCODE_RESEARCH_SEARCH` | `auto` (default): the order above. `openalex`, `crossref` or `semanticscholar`: that source only, and an error when it cannot answer. |
+| `OPENALEX_API_KEY`         | OpenAlex's key, sent as a query parameter that never reaches a receipt.                                                               |
+| `S2_API_KEY`               | Semantic Scholar's key (`SEMANTIC_SCHOLAR_API_KEY` also read), sent only as a header to its API.                                      |
+| `CROSSREF_MAILTO`          | An address for Crossref's polite pool. None is sent without it.                                                                       |
+
+The indexes rank differently and hold different works: on eight union-decline queries, OpenAlex's and Crossref's top 20
+shared a tenth of their titles on average. So every `library.find` receipt (output `library.find-output@2`) records the
+source that answered and any that failed first. Pin the source (`OPENCODE_RESEARCH_SEARCH`) in experiments, and don't
+pool runs whose searches came from different sources. Pinned to `openalex`, the tool's description is the same text
+runs had before the other sources were added.
 
 A passage's address names a sentence, such as `ab12:1/p1/s2`. Every passage comes back with its address, and a quote is
 cut by it. See [packages/research-library/README.md](../packages/research-library/README.md) for how works are added.

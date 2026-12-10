@@ -1,7 +1,18 @@
 export * as Tools from "./tools.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Add, Card, Fetch, Find, Pinned, Rating, Receipt, Script, Standing, Workspace } from "@opencode/research-library"
+import {
+  Add,
+  Card,
+  Find,
+  Pinned,
+  Rating,
+  Receipt,
+  Script,
+  Search,
+  Standing,
+  Workspace,
+} from "@opencode/research-library"
 import { Ref, ResearchRecord } from "@opencode/research-record"
 import type { Store } from "@opencode/research-store"
 import type { Session } from "@opencode/schema/session"
@@ -455,6 +466,9 @@ export const install = Effect.fn("ResearchTools.install")(function* (
         ),
   )
 
+  // Read once, when the plugin loads: a run's search source cannot change under it (see Search.VARIABLE).
+  const searchMode = Search.mode()
+
   return yield* ctx.tool.transform((editor) => {
     editor.namespace({
       name: "library",
@@ -473,8 +487,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
 
     editor.add({
       name: "find",
-      description:
-        "Search OpenAlex for works matching a query. Returns titles, years and DOIs, and a receipt id a gap can cite.",
+      description: FIND_DESCRIPTION[searchMode],
       options: { namespace: "library", permission: "library" },
       input: Schema.Struct({
         query: Schema.String.annotate({ description: "Keywords in the field's own vocabulary." }),
@@ -497,20 +510,32 @@ export const install = Effect.fn("ResearchTools.install")(function* (
           const started = Receipt.now(call)
           const asked = yield* allow(tool)
           const quiet = yield* unattendedSession(tool.sessionID)
-          const works = yield* Effect.tryPromise({
-            try: () => pinned(quiet, () => scholar(input.query, limit, (url) => asked(url).catch(() => false))),
+          const found = yield* Effect.tryPromise({
+            try: () =>
+              pinned(quiet, () =>
+                Search.find(input.query, limit, { allow: (url) => asked(url).catch(() => false), mode: searchMode }),
+              ),
             catch: failure,
           })
+          const { works, source, missed } = found
+          // Output v2 names the source that answered and those that failed first: results from different indexes are
+          // not comparable, so the record must say which one each search came from (v1 was the bare list of works).
           const written = yield* Effect.try({
-            try: () => Receipt.commit(store(), call, started, stored("library.find", input, works), []),
+            try: () =>
+              Receipt.commit(store(), call, started, stored("library.find", input, { works, source, missed }, 2), []),
             catch: failure,
           })
           return {
-            output: { works, receipt: written.receipt.objectId },
+            output: { works, source, ...(missed.length === 0 ? {} : { missed }), receipt: written.receipt.objectId },
             content: [
               ...works.map(
                 (work) => `- ${work.title} (${work.year ?? "n.d."})${work.doi === undefined ? "" : ` doi:${work.doi}`}`,
               ),
+              ...(missed.length === 0
+                ? []
+                : [
+                    `searched ${SEARCH_NAME[source]}: ${missed.map((miss) => `${SEARCH_NAME[miss.source]} could not answer (${miss.reason})`).join("; ")}`,
+                  ]),
               `receipt ${written.receipt.objectId}`,
             ].join("\n"),
           }
@@ -1099,13 +1124,17 @@ export const install = Effect.fn("ResearchTools.install")(function* (
           // Each cited source's grade, from its card, so no agent weighs a source from memory (#59).
           const rated = new Map<string, string>()
           const gradesOf = (claim: string) =>
-            Integrity.sourcesOf(graph, ResearchRecord.refOf(graph.latest(claim)!.revision), graph.lastSeq).map((source) => {
-              const short = Workspace.find(graph, ResearchRecord.refOf(source))?.short ?? source.objectId
-              const line =
-                rated.get(source.objectId) ??
-                rated.set(source.objectId, Rating.line(Rating.read(store(), graph, source.objectId))).get(source.objectId)!
-              return `- source ${short}: ${line}`
-            })
+            Integrity.sourcesOf(graph, ResearchRecord.refOf(graph.latest(claim)!.revision), graph.lastSeq).map(
+              (source) => {
+                const short = Workspace.find(graph, ResearchRecord.refOf(source))?.short ?? source.objectId
+                const line =
+                  rated.get(source.objectId) ??
+                  rated
+                    .set(source.objectId, Rating.line(Rating.read(store(), graph, source.objectId)))
+                    .get(source.objectId)!
+                return `- source ${short}: ${line}`
+              },
+            )
           return { claims: listed, grades: new Map(listed.map((item) => [item.claim, gradesOf(item.claim)])) }
         }).pipe(
           Effect.map((result) => ({
@@ -1229,8 +1258,32 @@ const FindOutput = Schema.Struct({
   works: Schema.Array(
     Schema.Struct({ title: Schema.String, doi: Schema.optional(Schema.String), year: Schema.optional(Schema.Number) }),
   ),
+  source: Schema.Literals(Search.SOURCES),
+  missed: Schema.optional(
+    Schema.Array(Schema.Struct({ source: Schema.Literals(Search.SOURCES), reason: Schema.String })),
+  ),
   receipt: Schema.String,
 })
+
+const SEARCH_NAME: Record<Search.Source, string> = {
+  openalex: "OpenAlex",
+  crossref: "Crossref",
+  semanticscholar: "Semantic Scholar",
+}
+
+/**
+ * The find tool's description in each search mode. Pinned to OpenAlex it is the text runs had before Crossref was
+ * added, word for word, so a pinned run's prompt is the same as theirs.
+ */
+const FIND_DESCRIPTION: Record<Search.Mode, string> = {
+  openalex:
+    "Search OpenAlex for works matching a query. Returns titles, years and DOIs, and a receipt id a gap can cite.",
+  crossref:
+    "Search Crossref for works matching a query. Returns titles, years and DOIs, and a receipt id a gap can cite.",
+  semanticscholar:
+    "Search Semantic Scholar for works matching a query. Returns titles, years and DOIs, and a receipt id a gap can cite.",
+  auto: "Search OpenAlex for works matching a query, or Crossref or Semantic Scholar when OpenAlex cannot answer; the result names which. Returns titles, years and DOIs, and a receipt id a gap can cite.",
+}
 
 const AddOutput = Schema.Struct({
   status: Schema.String,
@@ -1671,29 +1724,16 @@ const siteOf = (value: string) => {
   }
 }
 
-export function stored(tool: string, input: unknown, output: unknown): Receipt.Tool {
+export function stored(tool: string, input: unknown, output: unknown, outputVersion = 1): Receipt.Tool {
   return {
     tool,
     version: "1",
     replay: "stored",
     input,
     output,
-    schema: { input: `${tool}-input@1`, output: `${tool}-output@1` },
+    schema: { input: `${tool}-input@1`, output: `${tool}-output@${outputVersion}` },
   }
 }
-
-const OPENALEX = "https://api.openalex.org/works"
-
-const Text = Schema.optional(Schema.NullOr(Schema.String))
-
-/** The part of an OpenAlex works answer a search lists. OpenAlex sends null for a field it does not know. */
-const OpenAlexAnswer = Schema.Struct({
-  results: Schema.Array(
-    Schema.Struct({ title: Text, doi: Text, publication_year: Schema.optional(Schema.NullOr(Schema.Number)) }),
-  ),
-})
-
-const decodeOpenAlex = Schema.decodeUnknownOption(Schema.fromJsonString(OpenAlexAnswer))
 
 /** A search's size: 20 when none is given; a number or numeric string, rounded and capped at 50; else undefined. */
 export function findLimit(value: unknown) {
@@ -1702,27 +1742,6 @@ export function findLimit(value: unknown) {
     typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN
   if (!Number.isFinite(number) || number < 1) return undefined
   return Math.min(Math.round(number), 50)
-}
-
-/** Works on OpenAlex matching `query`. The request asks the session's rules first, like any fetch. */
-async function scholar(query: string, limit: number, allow: Fetch.Options["allow"]) {
-  const url = new URL(OPENALEX)
-  url.searchParams.set("search", query)
-  url.searchParams.set("per-page", String(Math.min(Math.max(limit, 1), 50)))
-  const fetched = await Fetch.get(url, { allow, maxBytes: 5 * 1024 * 1024 })
-  const answer = decodeOpenAlex(new TextDecoder().decode(fetched.bytes))
-  if (Option.isNone(answer)) throw new Error("OpenAlex did not answer with a list of works")
-  return answer.value.results.flatMap((work) =>
-    work.title === undefined || work.title === null
-      ? []
-      : [
-          {
-            title: work.title,
-            ...(typeof work.doi === "string" ? { doi: work.doi.replace(/^https:\/\/doi\.org\//, "") } : {}),
-            ...(typeof work.publication_year === "number" ? { year: work.publication_year } : {}),
-          },
-        ],
-  )
 }
 
 /** True when `file`, symbolic links followed where it exists, is `root` or inside it. */

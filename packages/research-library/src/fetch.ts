@@ -20,6 +20,8 @@ export interface Options {
   readonly accept?: (mediaType: string, head: Uint8Array) => boolean
   /** OpenAlex's API key; `OPENALEX_API_KEY` when absent. Without one OpenAlex allows $0.10 of requests a day. */
   readonly openalexKey?: string
+  /** Semantic Scholar's API key; `S2_API_KEY` (or `SEMANTIC_SCHOLAR_API_KEY`) when absent. Without one it shares an unkeyed pool. */
+  readonly semanticScholarKey?: string
 }
 
 export interface Fetched {
@@ -63,7 +65,13 @@ export async function get(url: string | URL, options: Options): Promise<Fetched>
       {
         redirect: "manual",
         signal,
-        headers: { "user-agent": "opencode-research/1" },
+        headers: {
+          "user-agent": "opencode-research/1",
+          ...headerKey(
+            current,
+            options.semanticScholarKey ?? process.env.S2_API_KEY ?? process.env.SEMANTIC_SCHOLAR_API_KEY,
+          ),
+        },
       },
     )
     // A server that is busy or rate-limiting is asked once more, after the wait it names.
@@ -106,6 +114,15 @@ function keyed(url: URL, key: string | undefined) {
   const sent = new URL(url)
   sent.searchParams.set("api_key", key.trim())
   return sent
+}
+
+/**
+ * The header a Semantic Scholar request carries its API key in, if there is one. A header, never the URL, so the key
+ * never reaches a rule, a receipt or an export; and only to api.semanticscholar.org, so no redirect elsewhere sees it.
+ */
+function headerKey(url: URL, key: string | undefined): Record<string, string> {
+  if (key === undefined || key.trim() === "" || url.hostname !== "api.semanticscholar.org") return {}
+  return { "x-api-key": key.trim() }
 }
 
 /** `url` without an `api_key`, so a key a server echoed in a redirect never reaches a rule, an error or a receipt. */
