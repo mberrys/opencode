@@ -11,6 +11,7 @@ pub mod models;
 pub mod pair;
 pub mod plugin;
 pub mod reload;
+pub mod research;
 pub mod run;
 pub mod serve;
 pub mod service;
@@ -39,6 +40,7 @@ pub fn run(context: &Context, cli: &Cli) -> error::Result<()> {
         Command::Uninstall(args) => uninstall::run(context, args),
         Command::Acp(args) => acp::run(context, args),
         Command::Api(args) => api::run(context, args),
+        Command::Research(args) => research::run(context, args),
         Command::Debug(args) => debug::run(context, args),
         Command::Auth(args) => auth::run(context, args),
         Command::Mcp(args) => mcp::run(context, args),

@@ -28,6 +28,7 @@
   [36muninstall[0m          Uninstall OpenCode, keeping session data, configuration, and state
   [36macp[0m                Start an Agent Client Protocol server
   [36mapi[0m                Make a request to the running server
+  [36mresearch[0m           Check, export and replay a research record, or research a question
   [36mdebug[0m              Debugging and troubleshooting tools
   [36mauth[0m               manage integrations and credentials
   [36mmcp[0m                Manage MCP (Model Context Protocol) servers

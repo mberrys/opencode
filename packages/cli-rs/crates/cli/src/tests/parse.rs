@@ -324,3 +324,15 @@ fn wizard_values_check_like_their_param() {
     );
     assert!(check(&["api"], "operation | method path", &["a", "b"]).is_ok());
 }
+
+// The fork's `research` commands parse here and run in the TypeScript CLI; bare `research` prints help.
+#[test]
+fn research_hands_its_subcommands_to_typescript() {
+    assert!(!command!(&["research"], Command::Research(args) => args.subcommand));
+    assert!(
+        command!(&["research", "accept", "artifact-01", "2", "--reason", "ok"], Command::Research(args) => args.subcommand)
+    );
+    assert!(command!(&["research", "run", "--standalone", "why", "now"], Command::Research(args) => args.subcommand));
+    assert!(parse(&["research", "accept", "artifact-01", "two"]).is_err());
+    assert!(parse(&["research", "run"]).is_err());
+}
