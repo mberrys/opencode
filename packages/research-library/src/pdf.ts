@@ -88,8 +88,9 @@ export async function blocks(bytes: Uint8Array, options: Options = {}): Promise<
   // pdf.js runs its worker in-process ("fake worker") by importing `./pdf.worker.mjs` next to itself, which is not
   // there once the CLI is bundled. Handing it the worker module first works bundled and unbundled alike.
   globalThis.pdfjsWorker ??= await import("pdfjs-dist/legacy/build/pdf.worker.mjs")
-  // pdf.js takes ownership of the buffer it is given, so it reads a copy.
-  const task = getDocument({ data: bytes.slice(), disableFontFace: true, useSystemFonts: false, verbosity: 0 })
+  // pdf.js takes ownership of the buffer it is given, so it reads a copy. `new Uint8Array` also turns a Node Buffer
+  // (what Bun reads files and responses into) into the plain Uint8Array pdf.js insists on; `Buffer.slice` would not.
+  const task = getDocument({ data: new Uint8Array(bytes), disableFontFace: true, useSystemFonts: false, verbosity: 0 })
   const pages: Page[] = []
   // Pages with no text layer (or, forced, every page): each one's slot, to fill if OCR reads a scan on it.
   const textless = new Map<number, Page>()
@@ -160,7 +161,7 @@ async function ocr(bytes: Uint8Array, textless: ReadonlyMap<number, Page>, engin
   if (textless.size === 0) return { read, scanned }
   const { getDocument, OPS } = await import("pdfjs-dist/legacy/build/pdf.mjs")
   const task = getDocument({
-    data: bytes.slice(),
+    data: new Uint8Array(bytes),
     disableFontFace: true,
     useSystemFonts: false,
     verbosity: 0,
