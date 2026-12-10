@@ -88,10 +88,21 @@ function sameLibrary(a: ReturnType<typeof libraryOf>, b: ReturnType<typeof libra
 }
 const libraries = new WeakMap<object, { library: ReturnType<typeof libraryOf>; entries: Entry[] }>()
 
-/** Finds a source by its short address or by any ref to one of its revisions. */
+/**
+ * Finds a source by its short address or by any ref to one of its revisions. A model often names a work by its
+ * object id (`source-fb49322309774ec6`) or that id's random part instead of the short address (`fb49`): those name
+ * the same work, so they find it too.
+ */
 export function find(graph: Graph.Graph, source: string | Ref.Exact): Entry | undefined {
-  return entries(graph).find((entry) =>
-    typeof source === "string" ? entry.short === source : entry.source.objectId === source.objectId,
+  if (typeof source !== "string") return entries(graph).find((entry) => entry.source.objectId === source.objectId)
+  const named = source.trim().toLowerCase()
+  const random = named.startsWith("source-") ? named.slice("source-".length) : named
+  return (
+    entries(graph).find((entry) => entry.short === named) ??
+    entries(graph).find((entry) => {
+      const own = entry.source.objectId.slice(entry.source.objectId.lastIndexOf("-") + 1)
+      return random.length > entry.short.length && own.startsWith(random)
+    })
   )
 }
 
@@ -149,9 +160,9 @@ export function addressOf(entry: Entry, node: { section: number; paragraph: numb
   return `${entry.short}:${node.section}/p${node.paragraph}${node.sentence === undefined ? "" : `/s${node.sentence}`}`
 }
 
-/** Parses `short:section/pN[/sN]`, or `short` alone. */
+/** Parses `short:section/pN[/sN]`, or `short` alone; the work may also be named by its object id (see `find`). */
 export function parseAddress(address: string) {
-  const match = /^([0-9a-z]{4,})(?::(\d+)(?:\/p(\d+)(?:\/s(\d+))?)?)?$/.exec(address.trim())
+  const match = /^((?:source-)?[0-9a-z]{4,})(?::(\d+)(?:\/p(\d+)(?:\/s(\d+))?)?)?$/.exec(address.trim().toLowerCase())
   if (match === null) throw new Error(`an address looks like ab12:3/p2/s1, not ${address}`)
   return {
     short: match[1],

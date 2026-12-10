@@ -157,6 +157,13 @@ describe("adding an own file", () => {
     expect(outline.sections.map((section) => section.heading)).toEqual(["Union decline", "References"])
     const passage = Find.read(lib.store, { address: `${outline.short}:1/p1/s2` })
     expect(passage.sentences[0].text).toBe("The rest comes from changes in the returns to education.")
+    // The work's object id, or that id's random part, names the same work as its short address.
+    const objectId = added.source.objectId
+    for (const name of [objectId, objectId.slice(objectId.lastIndexOf("-") + 1)]) {
+      expect(Find.outline(lib.store, name).short).toBe(outline.short)
+      expect(Find.read(lib.store, { address: `${name}:1/p1/s2` }).sentences[0].text).toBe(passage.sentences[0].text)
+    }
+    expect(() => Find.outline(lib.store, "source-ffffffffffffffff")).toThrow("no work in the library is")
     expect(lib.store.verify().ok).toBe(true)
   })
 
