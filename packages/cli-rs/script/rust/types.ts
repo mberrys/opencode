@@ -384,8 +384,11 @@ export class Types {
         return wrap(values.every(Number.isInteger) ? "i64" : "f64")
       return wrap("serde_json::Value")
     }
-    if (resolved.every((member) => ["Literal", "String", "TemplateLiteral"].includes(member._tag)))
-      return wrap("String")
+    // Only string literals fold into `String`: `string | false` (a setting turned off) must still decode `false`.
+    const text = (member: R) =>
+      ["String", "TemplateLiteral"].includes(member._tag) ||
+      (member._tag === "Literal" && typeof member.literal === "string")
+    if (resolved.every(text)) return wrap("String")
     // A member may itself be a union of objects (`Session.Message.Compaction`, tagged by `status`),
     // as long as all of its objects carry the outer tag.
     const shapes = resolved.map((member) => this.objectsOf(member))
