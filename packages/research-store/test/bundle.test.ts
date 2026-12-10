@@ -209,6 +209,37 @@ describe("a tampered bundle", () => {
     expect(reasons(record.directory)).toEqual([{ reason: "revision-invalid", seq: 4 }])
   })
 
+  // An id says nothing of a body's shape, so a body rewritten under a fresh id reaches the file and quote checks.
+  for (const [what, kind, body] of [
+    ["a source with no fields", "source", {}],
+    ["a null body", "source", null],
+    ["a receipt with no step", "receipt", {}],
+    ["a representation with no tree", "representation", { blob: Canonical.blobDigest(TEXT) }],
+    ["a copy with no blob", "copy", {}],
+  ] as const) {
+    test(`${what}, under a fresh id, is reported at its revision and not thrown`, () => {
+      const record = exported()
+      const commits = lines(record.directory)
+      const { revisionId: _revisionId, ...preimage } = commits[3].revisions[0]
+      const malformed = { ...preimage, kind, schema: `${kind}@1`, author: { voice: "program", id: "test" }, body }
+      commits[3].revisions = [{ ...malformed, revisionId: digest(malformed) }]
+      rewrite(record.directory, commits)
+      expect(reasons(record.directory)).toEqual([
+        { reason: "request-mismatch", seq: 4 },
+        { reason: "revision-invalid", seq: 4 },
+      ])
+    })
+  }
+
+  test("a log line that is JSON but not a commit is reported and not thrown", () => {
+    const record = exported()
+    fs.appendFileSync(path.join(record.directory, "log.jsonl"), "null\n7\n")
+    expect(reasons(record.directory)).toEqual([
+      { reason: "malformed-commit", seq: undefined },
+      { reason: "malformed-commit", seq: undefined },
+    ])
+  })
+
   test("a quote rewritten with a fresh id is reported at the fragment and breaks the chain", () => {
     const record = exported()
     const { revisionId: _revisionId, ...preimage } = record.fragment

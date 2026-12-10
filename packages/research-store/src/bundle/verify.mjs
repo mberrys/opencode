@@ -218,8 +218,16 @@ export function verifyBundle(directory) {
       }
     }),
   )
-  const files = checkBlobs(directory, revisions, algorithm, report)
-  revisions.forEach((entry) => checkContent(entry, files, report))
+  // An id covers a body's bytes, not its shape, which is the TypeScript parser's to check. A body too malformed to say
+  // which files it cites is reported here, never thrown, and nothing more is checked of that revision.
+  const readable = revisions.filter((entry) => {
+    const message = unreadable(entry.revision)
+    if (message !== undefined)
+      report({ reason: "revision-invalid", seq: entry.seq, revisionId: entry.revision.revisionId, message })
+    return message === undefined
+  })
+  const files = checkBlobs(directory, readable, algorithm, report)
+  readable.forEach((entry) => checkContent(entry, files, report))
   if (manifest.headSeq !== head.seq || manifest.headDigest !== head.digest)
     report({ reason: "head-mismatch", seq: head.seq, message: "the log does not end at the manifest's head" })
   return { ok: problems.length === 0, headSeq: head.seq, headDigest: head.digest, problems }
@@ -233,6 +241,16 @@ function checkCommit(commit, previous, algorithm, report) {
   if (safeDigest(ids, algorithm) !== commit.request) report({ reason: "request-mismatch", ...at })
   const link = { chain: CHAIN, seq: commit.seq, prev: commit.prev, key: commit.key, request: commit.request }
   if (safeDigest(link, algorithm) !== commit.digest) report({ reason: "digest-mismatch", ...at })
+}
+
+/** Why a revision's body cannot be read for the files it cites, or `undefined` when it can. */
+function unreadable(revision) {
+  try {
+    if (blobsOf(revision).every((wanted) => typeof wanted === "string")) return undefined
+    return `a ${revision.kind} names each file it cites by a digest`
+  } catch {
+    return `the body is not a ${revision.kind}@1 body`
+  }
 }
 
 /**
@@ -312,7 +330,14 @@ function readLog(file, report) {
     .flatMap((line, index) => {
       if (line.trim() === "") return []
       const commit = parseJson(line)
-      if (commit !== undefined && Number.isSafeInteger(commit.seq) && Array.isArray(commit.revisions)) return [commit]
+      // `null` and a bare number are JSON too, and neither is a commit.
+      if (
+        commit !== null &&
+        typeof commit === "object" &&
+        Number.isSafeInteger(commit.seq) &&
+        Array.isArray(commit.revisions)
+      )
+        return [commit]
       report({ reason: "malformed-commit", message: `line ${index + 1} of log.jsonl is not a commit` })
       return []
     })
