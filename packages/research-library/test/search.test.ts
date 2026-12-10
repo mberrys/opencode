@@ -174,6 +174,18 @@ describe("Search.find", () => {
     expect(net.hosts()).toEqual(["api.crossref.org"])
   })
 
+  test("Crossref titles lose all markup, nested tags and stray angle brackets included", async () => {
+    const body = JSON.stringify({
+      message: {
+        items: [{ title: ["<<i>script>alert(1)<</i>/script> Unions <jats:sub>2</jats:sub> a < b"], DOI: "10.1/x" }],
+      },
+    })
+    const net = network({ "api.crossref.org": { status: 200, body } })
+    const result = await Search.find("x", 1, { allow, mode: "crossref", fetch: net.fetch })
+    expect(result.works[0]!.title).toBe("alert(1) Unions 2 a b")
+    expect(result.works[0]!.title).not.toMatch(/[<>]/)
+  })
+
   test("a repeated search is answered from the cache, marked with when it was fetched", async () => {
     const net = network({ "api.openalex.org": { status: 200, body: OPENALEX } })
     let now = Date.UTC(2026, 11, 10, 6, 0)

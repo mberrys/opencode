@@ -272,12 +272,18 @@ async function crossref(query: string, size: number, options: Options): Promise<
   })
 }
 
-/** A Crossref title as text: its JATS or HTML markup removed and its spaces collapsed. */
+/**
+ * A Crossref title as text: its JATS or HTML markup removed and its spaces collapsed. Tags are removed until none is
+ * left, since removing one can join the pieces of another (`<<i>script>`), and any angle bracket left over goes too:
+ * a title is text, never markup, wherever it is shown.
+ */
 function plain(title: string) {
-  return title
-    .replace(/<[^>]*>/g, "")
-    .replace(/\s+/g, " ")
-    .trim()
+  let text = title
+  for (let previous = ""; previous !== text; ) {
+    previous = text
+    text = text.replace(/<[^<>]*>/g, "")
+  }
+  return text.replace(/[<>]/g, "").replace(/\s+/g, " ").trim()
 }
 
 const S2Answer = Schema.Struct({
