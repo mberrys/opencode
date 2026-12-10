@@ -76,10 +76,25 @@ export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool
 const decodeInput = (tool: Pick<Tool.Info, "name" | "options">, schema: Tool.ValueSchema<any>, value: unknown) =>
   Effect.gen(function* () {
     const result = yield* validateInput(schema, value)
-    if (result.issues)
-      return yield* new Tool.Error({ message: formatInputIssues(effectiveName(tool), result.issues, value) })
-    return result.value
+    if (!result.issues) return result.value
+    // An Effect `Schema.optional` field is advertised to the model as `anyOf: [<type>, null]`, but decodes only when
+    // the key is absent. A model that sends null there, as the advertised schema allows, meant "not given": decode
+    // again without the top-level nulls, and keep that only when it decodes.
+    const absent = withoutNulls(value)
+    if (absent !== undefined) {
+      const retried = yield* validateInput(schema, absent)
+      if (!retried.issues) return retried.value
+    }
+    return yield* new Tool.Error({ message: formatInputIssues(effectiveName(tool), result.issues, value) })
   })
+
+/** The object without its null-valued keys, or undefined when it has none. */
+const withoutNulls = (value: unknown) => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
+  const entries = Object.entries(value)
+  const kept = entries.filter(([, field]) => field !== null)
+  return kept.length === entries.length ? undefined : Object.fromEntries(kept)
+}
 
 const validateInput = (
   schema: Tool.ValueSchema<any>,

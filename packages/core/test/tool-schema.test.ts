@@ -386,6 +386,25 @@ test("Effect schema failures use normalized input issues", async () => {
   )
 })
 
+test("null for a Schema.optional field, advertised as nullable, decodes as not given", async () => {
+  const seen: unknown[] = []
+  const tool: Info = {
+    name: "claims",
+    description: "Optional fields",
+    input: Schema.Struct({ subquestion: Schema.optional(Schema.String), claim: Schema.optional(Schema.String) }),
+    execute: (input) => Effect.sync(() => (seen.push(input), { content: "ok" })),
+  }
+  expect(definition(tool).inputSchema.properties).toMatchObject({
+    claim: { anyOf: [{ type: "string" }, { type: "null" }] },
+  })
+  await Effect.runPromise(execute(tool, { subquestion: "SQ1", claim: null }, context))
+  expect(seen).toEqual([{ subquestion: "SQ1" }])
+  // A null that is wrong for another reason still fails, with the arguments as the model sent them.
+  const required: Info = { ...tool, input: Schema.Struct({ claim: Schema.String }) }
+  const error = await Effect.runPromise(Effect.flip(execute(required, { claim: null }, context)))
+  expect(error.message).toContain('"claim": null')
+})
+
 test("input error prompts limit normalized issues", async () => {
   const input = {
     "~standard": {
