@@ -121,6 +121,7 @@ describe("Search.find", () => {
     expect(url.searchParams.get("filter")).not.toContain("peer-review")
     expect(url.searchParams.has("mailto")).toBe(false)
     process.env.CROSSREF_MAILTO = "someone@example.org"
+    Search.reset() // else the cache answers the repeat
     await Search.find("remote work", 3, { allow, mode: "crossref", fetch: net.fetch })
     expect(net.seen[1]!.url.searchParams.get("mailto")).toBe("someone@example.org")
   })
@@ -171,5 +172,39 @@ describe("Search.find", () => {
     expect(result.source).toBe("crossref")
     expect(result.missed[0]!.reason).toContain("not allowed")
     expect(net.hosts()).toEqual(["api.crossref.org"])
+  })
+
+  test("a repeated search is answered from the cache, marked with when it was fetched", async () => {
+    const net = network({ "api.openalex.org": { status: 200, body: OPENALEX } })
+    let now = Date.UTC(2026, 11, 10, 6, 0)
+    const options = { allow, mode: "auto" as const, fetch: net.fetch, now: () => now }
+    const first = await Search.find("Remote  work", 5, options)
+    expect(first.cachedAt).toBeUndefined()
+    now += 60_000
+    const second = await Search.find("remote work", 5, options)
+    expect(second.works).toEqual(first.works)
+    expect(second.source).toBe("openalex")
+    expect(second.cachedAt).toBe("2026-12-10T06:00:00.000Z")
+    expect(net.hosts()).toHaveLength(1)
+    // Another size is another search.
+    await Search.find("remote work", 6, options)
+    expect(net.hosts()).toHaveLength(2)
+    now += Search.CACHE_MS
+    await Search.find("remote work", 5, options)
+    expect(net.hosts()).toHaveLength(3)
+  })
+
+  test("Semantic Scholar requests are spaced, even when sent together", async () => {
+    const times: number[] = []
+    const fetch = (async () => {
+      times.push(Date.now())
+      return new Response(S2, { status: 200 })
+    }) as unknown as typeof globalThis.fetch
+    const options = { allow, mode: "semanticscholar" as const, fetch, s2GapMs: 150 }
+    await Promise.all([Search.find("a", 1, options), Search.find("b", 1, options), Search.find("c", 1, options)])
+    expect(times).toHaveLength(3)
+    const sorted = times.toSorted((x, y) => x - y)
+    expect(sorted[1]! - sorted[0]!).toBeGreaterThanOrEqual(140)
+    expect(sorted[2]! - sorted[1]!).toBeGreaterThanOrEqual(140)
   })
 })

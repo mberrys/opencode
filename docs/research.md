@@ -180,6 +180,11 @@ Research agents compact at about 400k tokens of context (see [orchestrator.md](o
 use, are free. When OpenAlex cannot answer (credit spent, down, or refused by the session's rules), search goes to
 Crossref, then Semantic Scholar. Once OpenAlex refuses for spent credit, search skips it until 00:00 UTC.
 
+To keep searches cheap: a search repeated within 24 hours (same source, query and size) is answered from the process's
+cache, and its receipt says when it was fetched (`cachedAt`); each source is asked only for the fields a result shows;
+Semantic Scholar's requests are spaced 1.1 s apart process-wide, as its key allows about one a second; and a 429 is
+retried once after the wait the server names (up to 30 s), otherwise it moves to the next source.
+
 | Variable                   | Effect                                                                                                                                |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `OPENCODE_RESEARCH_SEARCH` | `auto` (default): the order above. `openalex`, `crossref` or `semanticscholar`: that source only, and an error when it cannot answer. |

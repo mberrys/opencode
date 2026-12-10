@@ -59,6 +59,8 @@ export interface Result {
   readonly source: Source
   /** The sources asked before it that could not answer, in order. Empty when the first source answered. */
   readonly missed: readonly Miss[]
+  /** When the answer was fetched, if it came from this process's cache rather than a new request. */
+  readonly cachedAt?: string
 }
 
 export interface Options {
@@ -73,6 +75,8 @@ export interface Options {
   readonly mailto?: string
   /** The clock, for tests. */
   readonly now?: () => number
+  /** The least time between two Semantic Scholar requests, process-wide; `S2_GAP_MS` by default. For tests. */
+  readonly s2GapMs?: number
 }
 
 export class SearchError extends Error {
@@ -91,10 +95,28 @@ export class SearchError extends Error {
  */
 let spentUntil: number | undefined
 
-/** Forgets that OpenAlex's credit was spent. For tests. */
+/**
+ * Answers already fetched, by source, query and size: a run's agents often repeat a search, and OpenAlex charges for
+ * each one. Process-wide, for `CACHE_MS`, at most `CACHE_SIZE` entries (the oldest dropped first). A hit is the same
+ * answer, so it is recorded like a fetch, with `cachedAt` saying when it was fetched.
+ */
+const cache = new Map<string, { readonly works: readonly Work[]; readonly at: number }>()
+export const CACHE_MS = 24 * 60 * 60 * 1000
+export const CACHE_SIZE = 1000
+
+/** Semantic Scholar allows about one request a second per key: its requests are spaced this far apart. */
+export const S2_GAP_MS = 1100
+let s2Next = 0
+
+/** Forgets that OpenAlex's credit was spent, the cache, and Semantic Scholar's pacing. For tests. */
 export function reset() {
   spentUntil = undefined
+  cache.clear()
+  s2Next = 0
 }
+
+const cacheKey = (source: Source, query: string, size: number) =>
+  `${source}\u0000${size}\u0000${query.trim().replace(/\s+/g, " ").toLowerCase()}`
 
 const nextMidnightUtc = (now: number) => {
   const day = new Date(now)
@@ -109,6 +131,11 @@ export async function find(query: string, limit: number, options: Options): Prom
   const order: readonly Source[] = wanted === "auto" ? SOURCES : [wanted]
   const missed: Miss[] = []
   for (const source of order) {
+    const key = cacheKey(source, query, size)
+    const hit = cache.get(key)
+    if (hit !== undefined && now() - hit.at < CACHE_MS)
+      return { works: hit.works, source, missed, cachedAt: new Date(hit.at).toISOString() }
+    if (hit !== undefined) cache.delete(key)
     if (wanted === "auto" && source === "openalex" && spentUntil !== undefined) {
       if (now() < spentUntil) {
         missed.push({ source, reason: `daily credit spent; resets ${new Date(spentUntil).toISOString()}` })
@@ -117,7 +144,10 @@ export async function find(query: string, limit: number, options: Options): Prom
       spentUntil = undefined
     }
     try {
+      if (source === "semanticscholar") await pace(options.s2GapMs ?? S2_GAP_MS)
       const works = await SEARCH[source](query, size, options)
+      cache.set(key, { works, at: now() })
+      if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!)
       return { works, source, missed }
     } catch (error) {
       const spent = error instanceof Fetch.FetchError && error.code === "status" && error.status === 429
@@ -135,6 +165,14 @@ export async function find(query: string, limit: number, options: Options): Prom
       : `this run pins its search source to ${wanted} (${VARIABLE}), which could not answer: ${tried}`,
     missed,
   )
+}
+
+/** Waits for Semantic Scholar's next free slot and takes it, so concurrent readers never send two requests at once. */
+async function pace(gap: number) {
+  const at = Math.max(Date.now(), s2Next)
+  s2Next = at + gap
+  const wait = at - Date.now()
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))

@@ -517,12 +517,23 @@ export const install = Effect.fn("ResearchTools.install")(function* (
               ),
             catch: failure,
           })
-          const { works, source, missed } = found
+          const { works, source, missed, cachedAt } = found
           // Output v2 names the source that answered and those that failed first: results from different indexes are
           // not comparable, so the record must say which one each search came from (v1 was the bare list of works).
           const written = yield* Effect.try({
             try: () =>
-              Receipt.commit(store(), call, started, stored("library.find", input, { works, source, missed }, 2), []),
+              Receipt.commit(
+                store(),
+                call,
+                started,
+                stored(
+                  "library.find",
+                  input,
+                  { works, source, missed, ...(cachedAt === undefined ? {} : { cachedAt }) },
+                  2,
+                ),
+                [],
+              ),
             catch: failure,
           })
           return {
