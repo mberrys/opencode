@@ -1,8 +1,8 @@
 name: sync-upstream
 
-# Weekly: fast-forward the fork's `upstream` branch to anomalyco/opencode `dev`, then open (or refresh) an
-# `upstream` -> `main` pull request. Review it and merge it with a merge commit, never squash or rebase, so the next
-# week's PR only carries new upstream commits. The PR body is .github/PULL_REQUEST_TEMPLATE/upstream-sync.md: when it
+# Daily: fast-forward the fork's `upstream` branch to anomalyco/opencode `dev`.
+# Weekly (Mondays, or on a manual run): also open (or refresh) an `upstream` -> `main` pull request. Review it and
+# merge it with a merge commit, never squash or rebase, so the next week's PR only carries new upstream commits. The PR body is .github/PULL_REQUEST_TEMPLATE/upstream-sync.md: when it
 # conflicts, the agent resolving it fills in the conflict table and resolution plan before resolving.
 #
 # Needs the UPSTREAM_SYNC_TOKEN secret: a fine-grained token on mberrys/opencode with Contents, Workflows and Pull
@@ -10,7 +10,8 @@ name: sync-upstream
 # requests it opens don't trigger fork-check.
 on:
   schedule:
-    - cron: "0 13 * * 1" # Mondays 13:00 UTC (5 AM Pacific), an hour before research-assistant syncs `main`
+    - cron: "0 12 * * *" # Daily 12:00 UTC (4 AM Pacific): mirror only, no PR
+    - cron: "0 13 * * 1" # Mondays 13:00 UTC (5 AM Pacific): mirror and PR, an hour before research-assistant syncs `main`
   workflow_dispatch:
 
 concurrency:
@@ -62,7 +63,8 @@ jobs:
           echo "main is missing $behind upstream commits"
 
       - name: Open or refresh the upstream -> main PR
-        if: steps.mirror.outputs.behind != '0'
+        # The daily cron only mirrors. Keep this string equal to the daily cron line above.
+        if: steps.mirror.outputs.behind != '0' && github.event.schedule != '0 12 * * *'
         env:
           NEW: ${{ steps.mirror.outputs.new }}
           BEHIND: ${{ steps.mirror.outputs.behind }}
