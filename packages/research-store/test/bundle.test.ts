@@ -231,6 +231,47 @@ describe("a tampered bundle", () => {
     })
   }
 
+  test("a kind that only reads as one is refused, so its files are not skipped", () => {
+    const record = exported()
+    const commits = lines(record.directory)
+    const { revisionId: _revisionId, ...preimage } = commits[0].revisions[1]
+    // `["copy"]` looks up and prints as `copy` but matches no kind when the copy's file is looked for.
+    const disguised = { ...preimage, kind: [preimage.kind] }
+    commits[0].revisions[1] = { ...disguised, revisionId: digest(disguised) }
+    rewrite(record.directory, commits)
+    expect(reasons(record.directory)).toEqual([
+      { reason: "request-mismatch", seq: 1 },
+      { reason: "revision-invalid", seq: 1 },
+    ])
+  })
+
+  test("a chain that states no digests does not pass by comparing nothing with nothing", () => {
+    const record = exported()
+    // An unhashable key makes each commit's digest incomputable, which once equalled a digest that was left out.
+    const commits = lines(record.directory).map(({ digest: _digest, prev: _prev, ...commit }) => ({
+      ...commit,
+      key: "\ud800",
+    }))
+    rewrite(record.directory, commits)
+    const manifest = JSON.parse(fs.readFileSync(path.join(record.directory, "manifest.json"), "utf8"))
+    delete manifest.headDigest
+    fs.writeFileSync(path.join(record.directory, "manifest.json"), JSON.stringify(manifest))
+    expect(reasons(record.directory)).toEqual([
+      ...[1, 2, 3, 4].flatMap((seq) => [
+        { reason: "prev-mismatch", seq },
+        { reason: "digest-mismatch", seq },
+      ]),
+      { reason: "head-mismatch", seq: 4 },
+    ])
+  })
+
+  test("a manifest whose project id cannot be hashed is refused and not thrown", () => {
+    const record = exported()
+    const manifest = JSON.parse(fs.readFileSync(path.join(record.directory, "manifest.json"), "utf8"))
+    fs.writeFileSync(path.join(record.directory, "manifest.json"), JSON.stringify({ ...manifest, projectId: "\ud800" }))
+    expect(reasons(record.directory)).toEqual([{ reason: "manifest-invalid", seq: undefined }])
+  })
+
   test("a log line that is JSON but not a commit is reported and not thrown", () => {
     const record = exported()
     fs.appendFileSync(path.join(record.directory, "log.jsonl"), "null\n7\n")

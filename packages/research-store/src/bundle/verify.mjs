@@ -94,7 +94,10 @@ export function revisionId(revision, algorithm = "sha256") {
   const preimage = fields.filter((field) => field !== "revisionId")
   if (preimage.length !== PREIMAGE_FIELDS.length || !PREIMAGE_FIELDS.every((field) => preimage.includes(field)))
     throw new VerifyError("invalid-record", `a revision has exactly ${PREIMAGE_FIELDS.join(", ")}`)
-  const writers = Object.hasOwn(WRITERS, revision.kind) ? WRITERS[revision.kind] : undefined
+  // A kind that is not a string could still read as one: `["copy"]` looks up and prints as `copy`, yet matches no kind
+  // when its files are looked for, so it would pass with nothing checked.
+  const writers =
+    typeof revision.kind === "string" && Object.hasOwn(WRITERS, revision.kind) ? WRITERS[revision.kind] : undefined
   if (writers === undefined) throw new VerifyError("invalid-record", `unknown kind ${JSON.stringify(revision.kind)}`)
   if (revision.schema !== `${revision.kind}@1`)
     throw new VerifyError("unsupported-schema", `unsupported schema ${JSON.stringify(revision.schema)}`)
@@ -189,8 +192,13 @@ export function verifyBundle(directory) {
     report({ reason: "manifest-invalid", message: `manifest.json is not a ${BUNDLE} manifest` })
     return { ok: false, headSeq: 0, headDigest: undefined, problems }
   }
+  // A project id that cannot be hashed, such as one holding a lone surrogate, names no genesis.
+  const genesis = safeDigest({ chain: CHAIN, projectId: manifest.projectId }, algorithm)
+  if (genesis === undefined) {
+    report({ reason: "manifest-invalid", message: "manifest.json names a project id that cannot be hashed" })
+    return { ok: false, headSeq: 0, headDigest: undefined, problems }
+  }
   const commits = readLog(path.join(directory, "log.jsonl"), report)
-  const genesis = digest({ chain: CHAIN, projectId: manifest.projectId }, algorithm)
   const head = commits.reduce(
     (previous, commit) => {
       checkCommit(commit, previous, algorithm, report)
@@ -228,7 +236,7 @@ export function verifyBundle(directory) {
   })
   const files = checkBlobs(directory, readable, algorithm, report)
   readable.forEach((entry) => checkContent(entry, files, report))
-  if (manifest.headSeq !== head.seq || manifest.headDigest !== head.digest)
+  if (manifest.headSeq !== head.seq || typeof head.digest !== "string" || manifest.headDigest !== head.digest)
     report({ reason: "head-mismatch", seq: head.seq, message: "the log does not end at the manifest's head" })
   return { ok: problems.length === 0, headSeq: head.seq, headDigest: head.digest, problems }
 }
@@ -236,11 +244,15 @@ export function verifyBundle(directory) {
 function checkCommit(commit, previous, algorithm, report) {
   const at = { seq: commit.seq }
   if (commit.seq !== previous.seq + 1) report({ reason: "seq-gap", ...at })
-  if (commit.prev !== previous.digest) report({ reason: "prev-mismatch", ...at })
+  // A digest that is not stated matches nothing: two absent digests, or one that cannot be computed, are not equal.
+  const stated = (value) => typeof value === "string"
+  if (!stated(commit.prev) || commit.prev !== previous.digest) report({ reason: "prev-mismatch", ...at })
   const ids = commit.revisions.map((revision) => revision?.revisionId)
-  if (safeDigest(ids, algorithm) !== commit.request) report({ reason: "request-mismatch", ...at })
+  if (!stated(commit.request) || safeDigest(ids, algorithm) !== commit.request)
+    report({ reason: "request-mismatch", ...at })
   const link = { chain: CHAIN, seq: commit.seq, prev: commit.prev, key: commit.key, request: commit.request }
-  if (safeDigest(link, algorithm) !== commit.digest) report({ reason: "digest-mismatch", ...at })
+  if (!stated(commit.digest) || safeDigest(link, algorithm) !== commit.digest)
+    report({ reason: "digest-mismatch", ...at })
 }
 
 /** Why a revision's body cannot be read for the files it cites, or `undefined` when it can. */
