@@ -234,6 +234,14 @@ describe("adding an own file", () => {
     )
   })
 
+  test("grep takes Python-style inline flags and named groups, and explains a pattern it still cannot read", () => {
+    expect(Find.pattern("(?i)Union", false).test("union")).toBe(true)
+    expect(Find.pattern("(?is)a.b", false).flags).toBe("is")
+    expect(Find.pattern("(?P<year>\\d{4})", true).exec("in 1998")?.groups?.year).toBe("1998")
+    expect(Find.pattern("Union", false).test("union")).toBe(false)
+    expect(() => Find.pattern("a(?x", true)).toThrow("is not a JavaScript regular expression")
+  })
+
   test("grep, search and cites find the same stored text", async () => {
     const lib = library()
     const added = await Add.add(lib.store, { file: file(lib.directory, "paper.md", PAPER) }, agent())
@@ -509,6 +517,10 @@ describe("adding by DOI", () => {
     expect(added.status).toBe("metadata-only")
     expect(added.copy).toBeUndefined()
     expect(added.notes[0]).toContain("add a file or a URL")
+    // Reading it says there is nothing to read, not that text is still to come.
+    const short = Find.outline(lib.store, added.source).short
+    expect(Find.outline(lib.store, added.source).note).toContain("metadata only")
+    expect(() => Find.read(lib.store, { address: short })).toThrow(`${short} is held as metadata only`)
   })
 
   test("an unknown DOI is refused with the reason", async () => {

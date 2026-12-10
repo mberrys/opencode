@@ -38,6 +38,25 @@ export interface Quoted {
   readonly page?: number
 }
 
+/** What a text holds near an address that names no sentence, so the next address is read, not guessed. */
+function nearby(
+  tree: { readonly nodes: readonly { kind: string; section?: number; paragraph?: number; sentence?: number }[] },
+  position: { readonly section?: number; readonly paragraph?: number },
+) {
+  const sentences = tree.nodes.filter((node) => node.kind === "sentence")
+  const span = (values: readonly number[]) =>
+    values.length === 0 ? "none" : `${Math.min(...values)} to ${Math.max(...values)}`
+  const inParagraph = sentences.filter(
+    (node) => node.section === position.section && node.paragraph === position.paragraph,
+  )
+  if (inParagraph.length > 0)
+    return `paragraph p${position.paragraph} holds sentences s${span(inParagraph.map((node) => node.sentence ?? 0))}`
+  const inSection = sentences.filter((node) => node.section === position.section)
+  if (inSection.length > 0)
+    return `section ${position.section} holds paragraphs p${span([...new Set(inSection.map((node) => node.paragraph ?? 0))])}; read it with library_read to find the sentence`
+  return `the text has no section ${position.section}; its sections are ${span([...new Set(sentences.map((node) => node.section ?? 0))])}`
+}
+
 /**
  * Cuts a fragment by address: from the addressed sentence, `sentences` sentences of its paragraph. The program finds
  * the bytes; no model ever locates a span. The quote is checked against the stored text before it is written.
@@ -57,7 +76,7 @@ export function quote(
     (node) => node.kind === "sentence" && node.section === position.section && node.paragraph === position.paragraph,
   )
   const from = paragraph.findIndex((node) => (node.sentence ?? 0) >= (position.sentence ?? 0))
-  if (from === -1) throw new Error(`no sentence at ${input.address}`)
+  if (from === -1) throw new Error(`no sentence at ${input.address}: ${nearby(located.tree, position)}`)
   const chosen = paragraph.slice(from, from + Math.max(1, Math.min(input.sentences ?? 1, 20)))
   const bytes = Workspace.text(store, located)
   const start = chosen[0].start

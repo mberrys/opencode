@@ -39,7 +39,7 @@ export function outline(reader: Store.Reader, source: string | Ref.Exact): Outli
   const located = Workspace.locate(reader, graph, entry)
   const base = { source: ResearchRecord.refOf(entry.source), short: entry.short, title: entry.title }
   if (located === undefined)
-    return { ...base, representation: undefined, sections: [], note: "no text has been extracted for this work yet" }
+    return { ...base, representation: undefined, sections: [], note: noText(entry) }
   const sections = Map.groupBy(located.tree.nodes, (node) => node.section)
   return {
     ...base,
@@ -141,6 +141,26 @@ export interface Grep {
   readonly searched: number
 }
 
+/**
+ * A model's pattern as a JavaScript regular expression. Models write Python's and PCRE's syntax too: leading inline
+ * flags (`(?i)`), which JavaScript rejects, become flags, and `(?P<name>` becomes `(?<name>`. A pattern still not
+ * valid fails with what to write instead, not the engine's bare message.
+ */
+export function pattern(source: string, ignoreCase: boolean) {
+  const inline = /^\(\?([imsx]+)\)/.exec(source)
+  const flags = new Set(inline?.[1] ?? "")
+  if (ignoreCase) flags.add("i")
+  const body = (inline === null ? source : source.slice(inline[0].length)).replaceAll("(?P<", "(?<")
+  const allowed = [...flags].filter((flag) => "ims".includes(flag)).join("")
+  try {
+    return new RegExp(body, allowed)
+  } catch (error) {
+    throw new Error(
+      `${source} is not a JavaScript regular expression (${error instanceof Error ? error.message : String(error)}): use JavaScript syntax with no inline flags (matching ignores case unless ignoreCase is false), and escape ( ) [ ] . ? * + | \\ when you mean them literally`,
+    )
+  }
+}
+
 /** Sentences matching a regular expression, case-insensitive unless asked otherwise. */
 export function grep(
   reader: Store.Reader,
@@ -151,7 +171,7 @@ export function grep(
     readonly limit?: number
   },
 ): Grep {
-  const expression = new RegExp(input.pattern, input.ignoreCase === false ? "" : "i")
+  const expression = pattern(input.pattern, input.ignoreCase !== false)
   const limit = Math.min(input.limit ?? 20, 200)
   const hits: Hit[] = []
   let matched = 0
@@ -353,9 +373,19 @@ function entryOf(graph: Graph.Graph, source: string | Ref.Exact) {
   return entry
 }
 
+/**
+ * Why a work has no text to read. A work added from its metadata alone has no copy, and none will appear: saying "yet"
+ * only invites the same call again.
+ */
+function noText(entry: Workspace.Entry) {
+  return entry.copies.length === 0
+    ? `${entry.short} is held as metadata only: no copy of its text was found when it was added, so there is nothing to read. Quote another work, or record what is missing as a gap`
+    : `no text has been extracted for ${entry.short} yet`
+}
+
 function textOf(reader: Store.Reader, graph: Graph.Graph, entry: Workspace.Entry) {
   const located = Workspace.locate(reader, graph, entry)
-  if (located === undefined) throw new Error(`no text has been extracted for ${entry.short} yet`)
+  if (located === undefined) throw new Error(noText(entry))
   return located
 }
 
