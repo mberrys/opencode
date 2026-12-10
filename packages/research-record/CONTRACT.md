@@ -6,13 +6,14 @@ Sources: the foundation's Provenance section (record kinds, three voices, tiers)
 
 ## Revisions
 
-A revision of `research-record@1` only adds a variant to a closed union (a judgment or decision type, a step, a refusal). Every revision written under an earlier revision still parses, with the same id, so no schema string changes. Changing an existing variant or field still needs a new schema. A reader that meets a variant it does not know refuses it as `unsupported-schema`, naming the revision it reads, and an export's `manifest.json` names the revision that wrote it (`contractRevision`).
+A revision of `research-record@1` only adds a variant to a closed union (a judgment or decision type, a step, a refusal, a snapshot basis rule). Every revision written under an earlier revision still parses, with the same id, so no schema string changes. Changing an existing variant or field still needs a new schema. A reader that meets a variant it does not know refuses it as `unsupported-schema`, naming the revision it reads, and an export's `manifest.json` names the revision that wrote it (`contractRevision`).
 
 | Revision | Date       | Adds                                                                                                    |
 | -------- | ---------- | ------------------------------------------------------------------------------------------------------- |
 | 1        | 2026-11    | The contract as first frozen                                                                            |
 | 2        | 2026-12-06 | The `integrity` and `disputed-part` judgments and the `integrity-acceptance` decision (board issue #63) |
 | 3        | 2026-12-06 | A second hash algorithm, SHA3-256, beside SHA-256 (board issue #110; see Hash algorithm)                |
+| 4        | 2026-12-10 | The `claim-basis@2` snapshot basis rule, whose members load on their own (see Snapshot basis)           |
 
 Revision 3 is the one revision that widens a field rather than adding a variant: `Digest` also admits `sha3-256:`. It was made before the contract froze so that moving new projects off SHA-256 later needs no new schema. Every earlier revision is a SHA-256 revision and keeps its id.
 
@@ -91,7 +92,7 @@ Parsing refuses unknown fields, unsupported schemas, a voice the kind does not a
 | `protocol`       | agent, researcher | `question`, `scope: { in: string[], out: string[] }`, `subquestions: non-empty [{ id, text }]` (unique ids), `criteria: string[]`, `plan`, `effort`, `budgets: { [name]: number \| boolean \| string }`                                                                                                            |
 | `artifact`       | program           | `inputs: ExactRef[]`, `output: Blob & { mediaType }`, `transformation` (an id, not a closed list)                                                                                                                                                                                                                  |
 | `receipt`        | program           | `at: { started, ended }` (RFC 3339), `step`, `written: ExactRef[]`, `skills: SkillPin[]`, `lenses: LensPin[]`, `outcome`                                                                                                                                                                                           |
-| `snapshot`       | program           | `basisRule: "claim-basis@1"`, `output: Ref<artifact>`, `selected: non-empty Ref<claim>[]`, `asOfSeq`, `members: { basis: ExactRef[], closureCount }`                                                                                                                                                               |
+| `snapshot`       | program           | `basisRule: "claim-basis@1"` or `"claim-basis@2"` (revision 4), `output: Ref<artifact>`, `selected: non-empty Ref<claim>[]`, `asOfSeq`, `members: { basis: ExactRef[], closureCount }`                                                                                                                             |
 
 ### Evidence basis
 
@@ -195,9 +196,35 @@ Flags qualify a tier and render wherever it does: `abstract-only`, `secondary`, 
 
 ### Snapshot basis
 
-`claimBasis` (Ivory's `claim-basis@1`, adapted) collects what a reader needs to recompute every tier and flag an output shows. At the `asOfSeq` fence, the basis is: the selected claims; the head evidence for them; the standing adoption rulings on those claim objects; the head support and challenge judgments and standing challenge decisions on that evidence or on evidence an adoption read; the standing rulings on those challenges; lens choices and settings naming a selected claim or its evidence; the citation amendments for every source the members reach; and the receipts that wrote any of these.
+`claimBasis` (Ivory's `claim-basis@1`, adapted) collects what a reader needs to recompute every tier and flag an output shows. A snapshot names the rule that computed its members in `basisRule`, and the graph refuses a snapshot whose `basis` and `closureCount` are not what that rule computes at its fence.
 
-The members are the basis plus everything reached by following refs and parents forward, so an exported snapshot carries the history its graph needs to load. A receipt's `written` list is not followed (provenance, not meaning), and nothing is followed out of an earlier snapshot (cited, not re-opened).
+Both rules start from the same core. At the `asOfSeq` fence, the core is: the selected claims; the head evidence for them; the standing adoption rulings on those claim objects; the head support and challenge judgments and standing challenge decisions on that evidence or on evidence an adoption read; the standing rulings on those challenges; and lens choices and settings naming a selected claim or its evidence.
+
+**`claim-basis@1`.** The basis is the core, the citation amendments for every source the core reaches, and the receipts that wrote any of these. The members are the basis plus everything reached by following refs and parents forward. A receipt's `written` list is not followed, and nothing is followed out of an earlier snapshot. Its members are therefore not always a record a reader can use alone:
+
+- They can fail to load: a member receipt names everything it wrote, and a member snapshot names its whole basis, but neither is followed.
+- A fragment a re-find could not place reads as current, because no ref reaches the refused re-find.
+- An older revision of a source, a fragment, evidence or a challenge can read as its object's head, because later revisions of a member's object are not members.
+
+Snapshots written under `claim-basis@1` keep their ids and still check. New snapshots use `claim-basis@2`.
+
+**`claim-basis@2`** (revision 4). The members are the smallest set that holds the core and is closed under these rules:
+
+1. Every ref and parent of a member is a member. A receipt's `written` and a snapshot's `output`, `selected` and `basis` are refs like any other.
+2. Every revision of a member's object at or before the fence is a member.
+3. The citation amendments standing on a member source at the fence are members: the agents' head `metadata` judgments and the researcher's standing `metadata` decisions.
+4. Every receipt at or before the fence that refused a re-find of a member fragment object as `refind-unresolved` is a member.
+5. Every receipt at or before the fence that wrote a basis revision is a member.
+
+The basis is the core plus what rules 3, 4 and 5 add: the members no ref reaches. Each rule only adds, so the result does not depend on the order the rules are applied in.
+
+What a `claim-basis@2` snapshot promises, given the same facts (`verified`, `shown`, `replayed`, which the record cannot state about itself):
+
+- The members, at their own commit sequences, load as a graph.
+- That graph gives each selected claim the tier and flags the full record gives it at the fence, and each member source the same citation fields.
+- The rule run on that graph returns the same basis and members. So a `claim-basis@2` snapshot among the members still checks there.
+
+The cost is size. One receipt brings everything written beside a basis revision, and an earlier snapshot used as an input brings its whole basis. On the frozen vectors the same output has 14 members under `claim-basis@1` and 17 under `claim-basis@2`.
 
 ### Lens labels
 

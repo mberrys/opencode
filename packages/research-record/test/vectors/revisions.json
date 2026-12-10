@@ -2224,6 +2224,103 @@
         },
         "revisionId": "sha256:427353ff453b72d06ca2c85261bbdbfdbe618d346a59a12f2582b3be3939a8a7"
       }
+    },
+    {
+      "name": "snapshot carried",
+      "seq": 11,
+      "revision": {
+        "projectId": "project-1",
+        "kind": "snapshot",
+        "schema": "snapshot@1",
+        "objectId": "snapshot-2",
+        "parent": "none",
+        "author": {
+          "voice": "program",
+          "id": "research@2.3.0"
+        },
+        "context": {
+          "run": "run-1",
+          "session": "session-research",
+          "message": "message-1",
+          "call": "call-export",
+          "initiator": {
+            "voice": "researcher",
+            "id": "owner"
+          }
+        },
+        "body": {
+          "basisRule": "claim-basis@2",
+          "output": {
+            "projectId": "project-1",
+            "objectId": "artifact-answer",
+            "revisionId": "sha256:8384dd18984383cdbd7e05b02f47a9486e6ee1836c7d2830fc9d4c5df76d0533"
+          },
+          "selected": [
+            {
+              "projectId": "project-1",
+              "objectId": "claim-1",
+              "revisionId": "sha256:83212d5b586600d3e8f11e466e8d4de8794f29aff66707516873a8ebe6c43d82"
+            }
+          ],
+          "asOfSeq": 10,
+          "members": {
+            "basis": [
+              {
+                "projectId": "project-1",
+                "objectId": "claim-1",
+                "revisionId": "sha256:83212d5b586600d3e8f11e466e8d4de8794f29aff66707516873a8ebe6c43d82"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "evidence-1",
+                "revisionId": "sha256:123546bdb4659d9bf4dfddd123873726f74c9197d22abe531ba07309fbef1ba9"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "judgment-challenge",
+                "revisionId": "sha256:d0985ab2aea2c655aad9f37cae147349537998ffdb832b2e990abe1a22e18fce"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "judgment-metadata",
+                "revisionId": "sha256:e186ef07b50e501f690cbdf70cbc13b4fa5ff52d4734bcb3ab53b015b488adb4"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "judgment-support",
+                "revisionId": "sha256:bf35aea7c32ed676da1672d28c674425d88e53215f839569b15e0eed10c9b920"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "receipt-claim",
+                "revisionId": "sha256:8bc21f800c42c4e9f67efb3614226b9be1f098282ef257875dcfce15f6b07d76"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "receipt-refused-refind-unresolved",
+                "revisionId": "sha256:d111e3d8240ef96b00a839ea6d4fe262bcc0c90291336808b566b7258614970a"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "sha256:1f8024b94f5ea224eb0686232856e616e7dde44fdcad56f6e7731b86e99c6cfa",
+                "revisionId": "sha256:3cb924e6a2095c4d34d658de363822643d1de8e912f2317bf91db0ee46518788"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "sha256:cc80e958b34ad80675d7eff323b7775a1262ffd34b818604bcf14751b8671f26",
+                "revisionId": "sha256:5644d08bad37b2851c7eb4cb60e7dbe061ba5f95300e5addbf0c1005c3b25072"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "sha256:e44b6be64902029c4fbe13f81d984d7e807d67d199ed3df00ba9b438e6bec57d",
+                "revisionId": "sha256:3a2b1df9549af08a807fe486424e55b288517f0586065cae491f560ebff03962"
+              }
+            ],
+            "closureCount": 17
+          }
+        },
+        "revisionId": "sha256:eeb771ffa9aa79fd382b28a626d15f3a0967144a7c7c68f56ac98134a6591e5f"
+      }
     }
   ],
   "fragments": [

@@ -702,6 +702,25 @@ if (import.meta.main) {
       },
     ),
   )
+  // Revision 4: the same output frozen under claim-basis@2, whose members load on their own.
+  const carried = Basis.claim(graph, { selected: [claim], asOfSeq: 10, rule: "claim-basis@2" })
+  add(
+    "snapshot carried",
+    11,
+    base(
+      "snapshot",
+      "snapshot-2",
+      program,
+      { ...inSession("call-export", researcher), session: "session-research" },
+      {
+        basisRule: "claim-basis@2",
+        output: answer,
+        selected: [claim],
+        asOfSeq: 10,
+        members: { basis: carried.basis, closureCount: carried.members.length },
+      },
+    ),
+  )
   const bytes = encoder.encode(TEXT)
   const multibyte = "façade naïveté ✓"
   const start = encoder.encode(TEXT.slice(0, TEXT.indexOf(multibyte))).length
