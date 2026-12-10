@@ -32,7 +32,7 @@ export type Rule = (typeof RULES)[number]
  * every ref and parent of a member is a member, a receipt's `written` and a snapshot's refs included; every revision
  * of a member's object up to the fence is a member; so are the citation amendments standing on a member source, the
  * re-finds refused as unresolved against a member fragment, and the receipts that wrote a basis revision. The basis
- * is the core plus those amendments, refusals and receipts: the members no ref reaches. Given the same facts, the
+ * is the core plus those amendments, refusals and receipts. Given the same facts, the
  * members load as a graph that gives each selected claim the tier and flags the full record does, and the rule run
  * on that graph returns the same basis and members.
  */

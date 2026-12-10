@@ -198,7 +198,7 @@ Flags qualify a tier and render wherever it does: `abstract-only`, `secondary`, 
 
 `claimBasis` (Ivory's `claim-basis@1`, adapted) collects what a reader needs to recompute every tier and flag an output shows. A snapshot names the rule that computed its members in `basisRule`, and the graph refuses a snapshot whose `basis` and `closureCount` are not what that rule computes at its fence.
 
-Both rules start from the same core. At the `asOfSeq` fence, the core is: the selected claims; the head evidence for them; the standing adoption rulings on those claim objects; the head support and challenge judgments and standing challenge decisions on that evidence or on evidence an adoption read; the standing rulings on those challenges; and lens choices and settings naming a selected claim or its evidence.
+Both rules start from the same core. At the `asOfSeq` fence, the core is: the selected claims; the head evidence for them; the standing adoption rulings on those claim objects; the head support and challenge judgments and standing challenge decisions on that evidence or on evidence an adoption read; any other challenge revision to that evidence that a standing ruling rules on, head or not; the standing rulings on those challenges; and lens choices and settings naming a selected claim or its evidence.
 
 **`claim-basis@1`.** The basis is the core, the citation amendments for every source the core reaches, and the receipts that wrote any of these. The members are the basis plus everything reached by following refs and parents forward. A receipt's `written` list is not followed, and nothing is followed out of an earlier snapshot. Its members are therefore not always a record a reader can use alone:
 
@@ -206,7 +206,7 @@ Both rules start from the same core. At the `asOfSeq` fence, the core is: the se
 - A fragment a re-find could not place reads as current, because no ref reaches the refused re-find.
 - An older revision of a source, a fragment, evidence or a challenge can read as its object's head, because later revisions of a member's object are not members.
 
-Snapshots written under `claim-basis@1` keep their ids and still check. New snapshots use `claim-basis@2`.
+Snapshots written under `claim-basis@1` keep their ids and still check, and the graph still accepts new ones. A writer should use `claim-basis@2`.
 
 **`claim-basis@2`** (revision 4). The members are the smallest set that holds the core and is closed under these rules:
 
@@ -216,13 +216,18 @@ Snapshots written under `claim-basis@1` keep their ids and still check. New snap
 4. Every receipt at or before the fence that refused a re-find of a member fragment object as `refind-unresolved` is a member.
 5. Every receipt at or before the fence that wrote a basis revision is a member.
 
-The basis is the core plus what rules 3, 4 and 5 add: the members no ref reaches. Each rule only adds, so the result does not depend on the order the rules are applied in.
+The basis is the core plus what rules 3, 4 and 5 add. Rule 2 adds members the basis does not name. Each rule only adds, so the result does not depend on the order the rules are applied in.
 
 What a `claim-basis@2` snapshot promises, given the same facts (`verified`, `shown`, `replayed`, which the record cannot state about itself):
 
 - The members, at their own commit sequences, load as a graph.
 - That graph gives each selected claim the tier and flags the full record gives it at the fence, and each member source the same citation fields.
-- The rule run on that graph returns the same basis and members. So a `claim-basis@2` snapshot among the members still checks there.
+- The rule run on that graph returns the same basis and members.
+- An earlier snapshot among the members, under either rule, still checks there.
+
+The members are worked out from the selected claims, not from the snapshot, so the snapshot's own `output` artifact is not among them. A reader who loads the snapshot revision beside its members adds that artifact and what it refers to.
+
+One thing is outside the promise under either rule. When two agents amend the same field of one source in the same commit, `citation` takes whichever the graph was given last. A store keeps its order, but a reader who rebuilds a graph from members and sequences alone may see the other value.
 
 The cost is size. One receipt brings everything written beside a basis revision, and an earlier snapshot used as an input brings its whole basis. On the frozen vectors the same output has 14 members under `claim-basis@1` and 17 under `claim-basis@2`.
 
