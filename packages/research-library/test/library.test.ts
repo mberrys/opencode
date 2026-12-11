@@ -86,7 +86,8 @@ const server = Bun.serve({
     if (url.pathname === "/papers/archived.pdf") return redirect("/papers/capture/archived.pdf")
     if (url.pathname === "/papers/capture/archived.pdf" || url.pathname === "/files/viewed.pdf")
       return new Response(new Uint8Array(PDF_PAPER).buffer, { headers: { "content-type": "application/pdf" } })
-    if (url.pathname === "/papers/viewer.pdf")
+    if (url.pathname === "/papers/moved-viewer.pdf") return redirect("/view/moved-viewer")
+    if (url.pathname === "/papers/viewer.pdf" || url.pathname === "/view/moved-viewer")
       return html('<html><head><meta name="citation_pdf_url" content="/files/viewed.pdf"></head><body></body></html>')
     if (url.pathname === "/big") return new Response("x".repeat(4096), { headers: { "content-type": "text/plain" } })
     if (url.pathname === "/works/10.1093%2Fsf%2Fsoaa001") return Response.json({ message: WORK })
@@ -517,6 +518,11 @@ describe("adding a web page", () => {
     const viewed = await Add.add(other.store, { url: `${origin}/papers/viewer.pdf` }, agent())
     expect(viewed.status).toBe("added")
     expect(other.store.graph().get(viewed.copy!, "copy").body.mediaType).toBe("application/pdf")
+    // A redirect to a viewer on another path is followed too, not refused before the viewer is read.
+    const third = library()
+    const moved = await Add.add(third.store, { url: `${origin}/papers/moved-viewer.pdf` }, agent())
+    expect(moved.status).toBe("added")
+    expect(third.store.graph().get(moved.copy!, "copy").body.mediaType).toBe("application/pdf")
   })
 
   test("a body over the limit is refused without being kept", async () => {

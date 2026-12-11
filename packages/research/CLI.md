@@ -26,8 +26,8 @@ The research record's command line. Every command but `run` works on the record 
 `add <target>` prints `already in the library: source <id>` when the library already held the exact bytes the target
 answered with (or, for a URL already added with its text, without fetching it again). It is not a failure, but several
 URLs that resolve to one source are worth a look: one error page served for all of them reads the same way. A URL whose
-path ends in `.pdf` must answer with a PDF: when it redirects to another page that is not a PDF (a maintenance or
-sign-in page), or answers with a page that leads to no PDF, the add fails with exit `1` and stores nothing.
+path ends in `.pdf` must give a PDF: when it answers, at once or after a redirect, with a page that leads to no PDF (a
+maintenance or sign-in page), or with anything else that is not a PDF, the add fails with exit `1` and stores nothing.
 
 Every add commits, a re-add of bytes already held included: the record is an append-only log of calls, and its receipt
 records that the researcher asked again (and any text, DOI check or standing that was new). So the head's seq and

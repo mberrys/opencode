@@ -213,10 +213,7 @@ export async function add(
  */
 export function report(added: Add.Added) {
   if (added.status === "existing")
-    return [
-      `already in the library: source ${short(added.source.objectId)}, which holds these exact bytes`,
-      ...added.notes,
-    ]
+    return [`already in the library: source ${short(added.source.objectId)}`, ...added.notes]
   return [
     `${added.status}: source ${short(added.source.objectId)}`,
     added.representation === undefined ? "no text extracted" : "text extracted",
