@@ -70,6 +70,12 @@ jobs:
             while [ "$directory" != "." ] && [ ! -f "$directory/package.json" ]; do directory=$(dirname "$directory"); done
             if [ "$directory" != "." ]; then echo "$directory"; fi
           done | sort -u)
+          # The research packages depend on each other (record <- store <- library <- research), so a change to one
+          # tests all four: a record change can break library's tests without touching library.
+          if echo "$packages" | grep -q '^packages/research'; then
+            packages=$(printf '%s\n' $packages packages/research packages/research-library packages/research-record \
+              packages/research-store | sort -u)
+          fi
           for package in $packages; do
             # A package with its own bun.lock (sdks/vscode) is outside the root workspace, so the root install leaves it
             # without dependencies, and upstream's CI does not run its tests either.
