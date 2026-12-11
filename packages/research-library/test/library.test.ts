@@ -73,6 +73,21 @@ const server = Bun.serve({
     if (url.pathname === "/moved") return redirect("/paper")
     if (url.pathname === "/away") return redirect("http://localhost:1/elsewhere")
     if (url.pathname === "/loop") return redirect("/loop")
+    // #154: a PDF's URL moved to a maintenance page while its site was down.
+    if (url.pathname === "/papers/w18079.pdf") return redirect("/maintenance.html")
+    if (url.pathname === "/maintenance.html")
+      return html(
+        "<html><head><title>NBER: National Bureau of Economic Research</title></head><body>Down.</body></html>",
+      )
+    // A PDF's URL that answers, without moving, with a page that leads nowhere, and one that answers with plain text.
+    if (url.pathname === "/papers/soft-error.pdf") return html("<html><body><p>File not found.</p></body></html>")
+    if (url.pathname === "/papers/text.pdf") return new Response("busy", { headers: { "content-type": "text/plain" } })
+    // A PDF's URL moved to another copy of the PDF (an archive's nearest capture), and a viewer at the PDF's own URL.
+    if (url.pathname === "/papers/archived.pdf") return redirect("/papers/capture/archived.pdf")
+    if (url.pathname === "/papers/capture/archived.pdf" || url.pathname === "/files/viewed.pdf")
+      return new Response(new Uint8Array(PDF_PAPER).buffer, { headers: { "content-type": "application/pdf" } })
+    if (url.pathname === "/papers/viewer.pdf")
+      return html('<html><head><meta name="citation_pdf_url" content="/files/viewed.pdf"></head><body></body></html>')
     if (url.pathname === "/big") return new Response("x".repeat(4096), { headers: { "content-type": "text/plain" } })
     if (url.pathname === "/works/10.1093%2Fsf%2Fsoaa001") return Response.json({ message: WORK })
     if (url.pathname === "/works/10.1093%2Fsf%2Fbare")
@@ -465,6 +480,43 @@ describe("adding a web page", () => {
     const lib = library()
     const looped = await Add.add(lib.store, { url: `${origin}/loop` }, agent()).catch((error: unknown) => error)
     expect((looped as Fetch.FetchError).code).toBe("too-many-redirects")
+  })
+
+  test("a PDF's URL that redirects to an HTML page is refused, and nothing is written (#154)", async () => {
+    const lib = library()
+    const refused = await Add.add(lib.store, { url: `${origin}/papers/w18079.pdf` }, agent()).catch(
+      (error: unknown) => error,
+    )
+    expect(refused).toBeInstanceOf(Fetch.FetchError)
+    expect((refused as Fetch.FetchError).code).toBe("unwanted")
+    expect((refused as Error).message).toContain(`redirected to ${origin}/maintenance.html, an HTML page`)
+    expect((refused as Error).message).toContain("nothing was stored")
+    expect(lib.store.head()).toBeUndefined()
+  })
+
+  test("a PDF's URL that answers with a page leading to no PDF, or with plain text, is refused", async () => {
+    const lib = library()
+    for (const name of ["soft-error", "text"]) {
+      const refused = await Add.add(lib.store, { url: `${origin}/papers/${name}.pdf` }, agent()).catch(
+        (error: unknown) => error,
+      )
+      expect((refused as Fetch.FetchError).code).toBe("unwanted")
+      expect((refused as Error).message).toContain("promised a PDF but answered with")
+    }
+    expect(lib.store.head()).toBeUndefined()
+  })
+
+  test("a PDF's URL that redirects to a PDF, or serves a viewer leading to one, is added", async () => {
+    const lib = library()
+    const archived = await Add.add(lib.store, { url: `${origin}/papers/archived.pdf` }, agent())
+    expect(archived.status).toBe("added")
+    expect(lib.store.graph().get(archived.copy!, "copy").body.retrieved.from).toBe(
+      `${origin}/papers/capture/archived.pdf`,
+    )
+    const other = library()
+    const viewed = await Add.add(other.store, { url: `${origin}/papers/viewer.pdf` }, agent())
+    expect(viewed.status).toBe("added")
+    expect(other.store.graph().get(viewed.copy!, "copy").body.mediaType).toBe("application/pdf")
   })
 
   test("a body over the limit is refused without being kept", async () => {

@@ -206,6 +206,24 @@ export async function add(
   )
 }
 
+/**
+ * What `research add` prints. Bytes the library already held say so first, in words a script can look for
+ * (`already in the library`): several URLs that answer with the same bytes (one error page for all) resolve to one
+ * source, and a build that took them for added works would miss them silently (#154).
+ */
+export function report(added: Add.Added) {
+  if (added.status === "existing")
+    return [
+      `already in the library: source ${short(added.source.objectId)}, which holds these exact bytes`,
+      ...added.notes,
+    ]
+  return [
+    `${added.status}: source ${short(added.source.objectId)}`,
+    added.representation === undefined ? "no text extracted" : "text extracted",
+    ...added.notes,
+  ]
+}
+
 /** The researcher at a terminal, outside any run. */
 export function actor(researcher: string): Receipt.Actor {
   return {

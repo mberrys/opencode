@@ -7,6 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { OPENCODE_VERSION } from "../src/version"
 import { runsSince } from "../src/commands/handlers/research/shared"
+import { report } from "../src/commands/handlers/research/researcher"
 import { Add, Find, Receipt } from "@opencode/research-library"
 import { Evidence } from "../../research/src/evidence"
 import { sources } from "../../research/src/skills"
@@ -309,4 +310,42 @@ function receipt() {
       outcome: { status: "ok" },
     },
   })
+}
+
+describe("research add's report", () => {
+  test("bytes already held say so in words a build script can look for, and nothing reads as newly added (#154)", async () => {
+    const root = directory()
+    const store = Store.open(root, { projectId: "project-1" })
+    try {
+      const file = path.join(root, "page.html")
+      fs.writeFileSync(file, "<html><head><title>Down for maintenance</title></head><body>Down.</body></html>")
+      const actor = researcherActor()
+      const first = await Add.add(store, { file }, actor)
+      expect(report(first)[0]).toStartWith("added: source ")
+      const again = await Add.add(store, { file }, actor)
+      expect(again.status).toBe("existing")
+      const lines = report(again)
+      expect(lines[0]).toStartWith("already in the library: source ")
+      expect(lines.join("\n")).not.toContain("no text extracted")
+    } finally {
+      store.close()
+    }
+  })
+})
+
+function researcherActor(): Add.Options {
+  return {
+    program: `opencode@${OPENCODE_VERSION}`,
+    context: {
+      run: "none",
+      session: "none",
+      message: "none",
+      call: "none",
+      initiator: { voice: "researcher", id: "r" },
+    },
+    allow: () => false,
+    standing: false,
+    render: false,
+    ocr: false,
+  }
 }

@@ -23,6 +23,17 @@ The research record's command line. Every command but `run` works on the record 
 | `accept <verdict> [n]`            | Without `n`, the verdict's open findings, numbered. With `n` and `--reason`, accepted, or declined at the prompt. | No record, no such verdict or finding, no reason, or not at a terminal: an agent cannot accept.                                                                              | —                                                                             |
 | `run <question>`                  | The run finished, gaps and "no support" included.                                                                 | The server has no research agent after 30 s (the `research` flag is off), the user's config denies the subagent tool or `webfetch`, the run failed, or it wrote no protocol. | The run ended without an answer: answered plus disclosed did not equal asked. |
 
+`add <target>` prints `already in the library: source <id>` when the library already held the exact bytes the target
+answered with (or, for a URL already added with its text, without fetching it again). It is not a failure, but several
+URLs that resolve to one source are worth a look: one error page served for all of them reads the same way. A URL whose
+path ends in `.pdf` must answer with a PDF: when it redirects to another page that is not a PDF (a maintenance or
+sign-in page), or answers with a page that leads to no PDF, the add fails with exit `1` and stores nothing.
+
+Every add commits, a re-add of bytes already held included: the record is an append-only log of calls, and its receipt
+records that the researcher asked again (and any text, DOI check or standing that was new). So the head's seq and
+digest move on every run of a build script, even when no work is new. Pin a snapshot by its seq and digest after the
+last add, and do not re-run the build against a pinned store.
+
 `research_answer` also runs the integrity check (board #63) before it writes an answer: every number a sentence states
 must be in a quote or computation result of its claim (years in context, page and section labels are skipped); a
 sentence about the run's own method ("we searched X", "a systematic review", "we found N studies") must match the
