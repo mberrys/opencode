@@ -1188,11 +1188,16 @@ function noteOf(checked: Checked, fields: readonly string[], kept: string | unde
   if (checked.verdict === "mismatch")
     return `the DOI ${doi} does not match the copy (${failed}): one of them is another work. Its citation was not used, the DOI is kept as ${UNVERIFIED}, and the source needs review`
   const short = checked.compared?.fields.find((item) => item.field === "title")?.short
+  // Name what the copy lacked: the DOI's authors, its year, or both (a field the DOI does not give counts as lacking).
+  const lacking = (["author", "year"] as const)
+    .filter((field) => !checked.compared?.fields.some((item) => item.field === field && item.result === "match"))
+    .map((field) => (field === "author" ? "its authors" : "its year"))
+    .join(" or ")
   const why =
     lookup !== "unknown" && "error" in lookup
       ? lookup.error
       : short === "found"
-        ? `its title has fewer than ${Match.RULES.mainTitleWords} content words, so the copy's opening must also name its authors and year, and it does not name both`
+        ? `its title has fewer than ${Match.RULES.mainTitleWords} content words, so the copy's opening must also name its authors and year, and it does not name ${lacking}`
         : short === "missing"
           ? `its title has fewer than ${Match.RULES.mainTitleWords} content words and is not in the copy's opening`
           : "the copy has no title or text to compare"

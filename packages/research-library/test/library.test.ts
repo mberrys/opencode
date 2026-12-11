@@ -80,6 +80,11 @@ const server = Bun.serve({
     // A real DOI for another work by the same author: the hijacked-DOI case of #42.
     if (url.pathname === "/works/10.1093%2Fsf%2Fother") return Response.json({ message: OTHER })
     if (url.pathname === "/works/10.1093%2Fsf%2Fdown") return new Response("down", { status: 503 })
+    // Short titles (#150): fewer content words than Match.RULES.mainTitleWords.
+    if (url.pathname === "/works/10.1093%2Fsf%2Fshort")
+      return Response.json({ message: { ...WORK, title: ["Union decline"], DOI: "10.1093/sf/short" } })
+    if (url.pathname === "/works/10.1093%2Fsf%2Fabsent")
+      return Response.json({ message: { ...WORK, title: ["Wage gaps"], DOI: "10.1093/sf/absent" } })
     // A DOI DataCite registered (Zenodo's, arXiv's): Crossref does not know it.
     if (url.pathname === "/datacite/10.5281/zenodo.1")
       return Response.json({
@@ -612,6 +617,60 @@ describe("a DOI given with a copy (#55)", () => {
       { scheme: "doi-unverified", value: "10.1093/sf/down" },
     ])
     expect(added.notes.at(-1)).toContain("Crossref could not be asked")
+  })
+
+  test("a short title in the copy without its authors and year names the real reason it is unchecked (#150)", async () => {
+    const lib = library()
+    const added = await Add.add(
+      lib.store,
+      { file: file(lib.directory, "paper.pdf", PDF_PAPER), doi: "10.1093/sf/short" },
+      agent(),
+    )
+    expect(added.doi).toMatchObject({ verdict: "unchecked", needsReview: true })
+    const note = added.notes.at(-1)!
+    expect(note).toContain("its title has fewer than 3 content words")
+    expect(note).toContain("must also name its authors and year, and it does not name its authors or its year")
+    expect(note).not.toContain("the copy has no title or text")
+    expect(verdictOf(lib, added).fields.find((item: Match.Checked) => item.field === "title")?.short).toBe("found")
+  })
+
+  test("a short title missing from the copy says so, not that the copy has no text (#150)", async () => {
+    const lib = library()
+    const added = await Add.add(
+      lib.store,
+      { file: file(lib.directory, "paper.pdf", PDF_PAPER), doi: "10.1093/sf/absent" },
+      agent(),
+    )
+    expect(added.doi).toMatchObject({ verdict: "unchecked", needsReview: true })
+    expect(added.notes.at(-1)).toContain("fewer than 3 content words and is not in the copy's opening")
+  })
+
+  test("a short title is confirmed when the copy's opening also names its authors and year (#150)", async () => {
+    const lib = library()
+    const copy = [
+      "Social Forces, 2011",
+      "",
+      "Bruce Western",
+      "",
+      "Union decline. Union decline explains about a fifth of the rise in wage inequality.",
+    ].join("\n")
+    const added = await Add.add(
+      lib.store,
+      { file: file(lib.directory, "paper.md", copy), doi: "10.1093/sf/short" },
+      agent(),
+    )
+    expect(added.doi).toMatchObject({ verdict: "match", needsReview: false })
+    // Confirmed by the short-title rule, not by a stored title field.
+    expect(verdictOf(lib, added).fields.find((item: Match.Checked) => item.field === "title")).toMatchObject({
+      result: "unchecked",
+      against: "text",
+      short: "found",
+    })
+    expect(lib.store.graph().get(added.source, "source").body.identifiers).toContainEqual({
+      scheme: "doi",
+      value: "10.1093/sf/short",
+    })
+    expect(lib.store.verify().ok).toBe(true)
   })
 
   test("a DOI given with a URL is looked up, and checked against the page's own tags", async () => {
