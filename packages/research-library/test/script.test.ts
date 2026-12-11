@@ -230,6 +230,25 @@ return done`)
     }
   })
 
+  test("a call output file that is not a call file fails the replay before the program runs", async () => {
+    const store = open()
+    const logged = await run(`let done = "no"
+try { await tools.library.read({ address: "b" }); done = "yes" } catch { done = "yes" }
+return done`)
+    const written = keep(store, logged)
+    const step = store.graph().get(written.receipt, "receipt").body.step
+    if (step.kind !== "script" || !("digest" in step.calls[0].output)) throw new Error("no logged output")
+    const output = step.calls[0].output.digest
+    const read = (digest: string) =>
+      digest === output ? new TextEncoder().encode("not json") : store.readBlob(digest as Canonical.Digest)
+    const error = await Script.replay(step, store.readBlob(step.script.digest as Canonical.Digest), read).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    )
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toContain("is not a call file")
+  })
+
   test("a script that reads the clock, calls an extension or searches the catalog is unverifiable, never a pass", async () => {
     for (const logged of [
       await run(`return Date.now() > 0`),
