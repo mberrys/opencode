@@ -300,15 +300,92 @@ function keyOf(scheme: string, value: string) {
 }
 
 async function commitHeld(store: Store.Store, input: Input, options: Options, started: string, known: Held) {
-  const output = { status: "existing" as const, source: known.source, copy: known.copy }
+  const retitled = await retitle(store, options, known.source, known.copy)
+  const output = {
+    status: "existing" as const,
+    source: retitled?.source ?? known.source,
+    copy: known.copy,
+    ...(retitled?.doi === undefined ? {} : { doi: retitled.doi }),
+  }
   const metadata =
-    input.title === undefined ? [] : [title(store, options, store.graph().get(known.source, "source"), input.title)]
-  const written = Receipt.commit(store, options, started, tool(input, output), metadata)
+    input.title === undefined
+      ? []
+      : [title(store, options, retitled?.revision ?? store.graph().get(known.source, "source"), input.title)]
+  const written = Receipt.commit(store, options, started, tool(input, output), [
+    ...(retitled?.revisions ?? []),
+    ...metadata,
+  ])
   return {
     ...output,
     receipt: written.receipt,
     seq: written.seq,
-    notes: ["the library already holds this work's full text, so it was not fetched again"],
+    notes: ["the library already holds this work's full text, so it was not fetched again", ...(retitled?.notes ?? [])],
+  }
+}
+
+/**
+ * A PDF the library already holds, whose source has no title, gets one now (#159), as an add of it would give: a new
+ * revision of the same source, so whatever cites it by id still does, with the title artifact and, when Crossref's
+ * record was found and confirmed by the title, its verdict. Undefined when the source has a title or none was read.
+ */
+async function retitle(store: Store.Store, options: Options, sourceRef: Ref.Exact, copyRef: Ref.Exact) {
+  const graph = store.graph()
+  const head = (graph.latest(sourceRef.objectId)?.revision ??
+    graph.get(sourceRef, "source")) as ResearchRecord.Revision<"source">
+  if (head.body.fields.title !== undefined) return undefined
+  const copy = graph.get(copyRef, "copy")
+  if (copy.body.mediaType !== Extract.PDF_MIME) return undefined
+  const bytes = store.readBlob(copy.body.blob as Canonical.Digest)
+  const draft: Draft = {
+    type: head.body.type,
+    identifiers: head.body.identifiers,
+    page: {},
+    copy: { bytes, mediaType: copy.body.mediaType, content: copy.body.content, from: copy.body.retrieved.from },
+    notes: [],
+  }
+  const extraction = await extract(draft, options)
+  const proposed = await proposeTitle(draft, extraction, options)
+  const value = proposed.proposed?.considered.proposal?.title
+  const checked = check(proposed, extraction)
+  const cited = checked?.trusted === true ? checked.cited : undefined
+  // Nothing new to record: a later add tries again, rather than piling up artifacts that found nothing.
+  if (proposed.proposed === undefined || (value === undefined && cited === undefined)) return undefined
+  const source = ResearchRecord.create(
+    {
+      projectId: store.projectId,
+      kind: "source",
+      schema: "source@1",
+      objectId: head.objectId,
+      parent: ResearchRecord.refOf(head),
+      author: { voice: "program", id: options.program },
+      context: options.context,
+      body: {
+        type: cited?.type ?? head.body.type,
+        identifiers: checked?.trusted === true ? identifiersOf(head.body.identifiers, checked) : head.body.identifiers,
+        fields: {
+          ...head.body.fields,
+          ...(value === undefined ? {} : originate({ title: value }, { by: "file", copy: copy.body.blob })),
+          ...(cited === undefined
+            ? {}
+            : originate(cited.fields, {
+                by: "service",
+                service: cited.name,
+                response: store.admit(cited.response).digest,
+              })),
+        },
+      },
+    },
+    store.algorithm,
+  ) as ResearchRecord.Revision<"source">
+  const over = [source, copy, textOf(graph, copy)]
+  const read = titled(store, options, proposed.proposed, over)
+  const verdict = checked === undefined ? undefined : written(store, options, checked, over)
+  return {
+    source: ResearchRecord.refOf(source),
+    revision: source,
+    revisions: [source, read.artifact, ...(verdict === undefined ? [] : [verdict.artifact])],
+    notes: [...read.notes, ...(verdict === undefined ? [] : [verdict.note])],
+    ...(verdict === undefined ? {} : { doi: verdict.doi }),
   }
 }
 
@@ -330,25 +407,35 @@ async function commit(store: Store.Store, input: Input, options: Options, starte
       checked === undefined
         ? undefined
         : again(store, graph, options, checked, copy, representation ?? textOf(graph, copy))
+    // Bytes held from before titles were read get one now, when no DOI is being checked against them.
+    const retitled =
+      rechecked !== undefined || representation !== undefined
+        ? undefined
+        : await retitle(store, options, existing.source, existing.copy)
     // The standing asked for while fetching is recorded against the source as it now stands: a DOI confirmed only now included.
     const head =
       rechecked?.revision ??
+      retitled?.revision ??
       (graph.latest(existing.source.objectId)?.revision as ResearchRecord.Revision<"source"> | undefined) ??
       graph.get(existing.source, "source")
     const standing = standingOf(store, options, draft, head)
     const output = {
       status: "existing" as const,
-      source: rechecked?.source ?? existing.source,
+      source: rechecked?.source ?? retitled?.source ?? existing.source,
       copy: existing.copy,
       ...(representation === undefined ? {} : { representation: ResearchRecord.refOf(representation) }),
       ...(rechecked === undefined ? {} : { doi: rechecked.doi }),
+      ...(retitled?.doi === undefined ? {} : { doi: retitled.doi }),
     }
     // A proposed title still counts: it is recorded against the source that already holds the bytes.
     const metadata =
-      input.title === undefined ? [] : [title(store, options, graph.get(output.source, "source"), input.title)]
+      input.title === undefined
+        ? []
+        : [title(store, options, retitled?.revision ?? graph.get(output.source, "source"), input.title)]
     const committed = Receipt.commit(store, options, started, tool(input, output), [
       ...(representation === undefined ? [] : [representation]),
       ...(rechecked?.revisions ?? []),
+      ...(retitled?.revisions ?? []),
       ...(standing?.revisions ?? []),
       ...metadata,
     ])
@@ -363,6 +450,7 @@ async function commit(store: Store.Store, input: Input, options: Options, starte
         ...(extracted?.notes ?? []),
         ...(standing?.notes ?? []),
         ...(rechecked === undefined ? [] : [rechecked.note]),
+        ...(retitled?.notes ?? []),
       ],
     }
   }

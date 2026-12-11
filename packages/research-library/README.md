@@ -85,6 +85,9 @@ fetched on its own and handled as a confirmed DOI: its citation replaces the tit
 `library.doi-match@1` verdict is written. Otherwise no DOI is stored and the PDF's title stands. `titleSearch: false`
 turns the search off.
 
+A PDF the library already holds whose source has no title (one added before this) gets one on its next add, by URL or
+bytes: a new revision of the same source, so whatever names it by id still does. A source with a title is left alone.
+
 What was read is a program artifact (`library.pdf-title@1`, output `library-pdf-title@1`) over the source, its copy and
 its text: the title and how it was read, every candidate with why it was taken or left, the search's query, stored
 answer and each record's result, and the thresholds (`Title.RULES`).
@@ -100,7 +103,7 @@ Measured with `bench/title-eval.ts` and `bench/title-search-eval.ts` (Dec 2026):
 On the C3 PDFs with known DOIs (40), the search found the right DOI for 16 and a wrong one for none. Known limits: a
 bilingual paper's first title may be the one not registered; the layout rule can run a title into an author line set
 in the same large type; a TeX ligature or split glyph survives into the title (#158); OCR'd scans and cover sheets in
-body type (NBER's, a repository's) get no title. Re-adding bytes the library already holds does not add a title yet.
+body type (NBER's, a repository's) get no title.
 
 ### A source's standing (`standing.ts`, #59)
 

@@ -815,6 +815,58 @@ describe("a PDF with no citation (#159)", () => {
     )
   })
 
+  test("a PDF held from before titles were read gets one on its next add, as a new revision of the same source", async () => {
+    const lib = library()
+    // Held without a title, as every source added before #159 is: the add that stored it read none.
+    const before = await Add.add(lib.store, { url: `${origin}/pdf/titled` }, agent())
+    const graph = lib.store.graph()
+    const bare = graph.get(before.source, "source")
+    const { title: _, ...untitled } = bare.body.fields
+    const stripped = ResearchRecord.create(
+      {
+        projectId: lib.store.projectId,
+        kind: "source",
+        schema: "source@1",
+        objectId: bare.objectId,
+        parent: ResearchRecord.refOf(bare),
+        author: { voice: "program", id: "research@2.3.0" },
+        context: agent().context,
+        body: { ...bare.body, fields: untitled },
+      },
+      lib.store.algorithm,
+    )
+    Receipt.commit(
+      lib.store,
+      agent(),
+      Receipt.now(agent()),
+      {
+        tool: "test.strip-title",
+        version: "1",
+        replay: "stored",
+        input: {},
+        output: {},
+        schema: { input: "test.strip-title-input@1", output: "test.strip-title-output@1" },
+      },
+      [stripped],
+    )
+    searched.splice(0)
+    const again = await Add.add(lib.store, { url: `${origin}/pdf/titled` }, agent({ titleSearch: undefined }))
+    expect(again.status).toBe("existing")
+    // The same object, revised: a list or a claim that names the source by id still names it.
+    expect(again.source.objectId).toBe(before.source.objectId)
+    expect(again.source.revisionId).not.toBe(stripped.revisionId)
+    const head = lib.store.graph().get(again.source, "source")
+    expect(head.body.fields.title).toMatchObject({ origin: { by: "service", service: "crossref" } })
+    expect(head.body.identifiers).toContainEqual({ scheme: "doi", value: "10.1093/sf/soaa001" })
+    expect(again.doi).toMatchObject({ verdict: "match" })
+    expect(searched).toEqual(["Union decline and wage inequality"])
+    // A source that has a title is left alone on later adds.
+    const third = await Add.add(lib.store, { url: `${origin}/pdf/titled` }, agent({ titleSearch: undefined }))
+    expect(third.source).toEqual(again.source)
+    expect(searched).toHaveLength(1)
+    expect(lib.store.verify().ok).toBe(true)
+  })
+
   test("a DOI given with the PDF is never searched for, and a page's own title is kept", async () => {
     const lib = library()
     searched.splice(0)
