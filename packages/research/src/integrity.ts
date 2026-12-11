@@ -507,8 +507,12 @@ const COUNT = new RegExp(
 /** A count of what the run itself found or read. Anything else in a sentence about the run counts a claim's sources. */
 const RUN_COUNT =
   /\b(?:we|this (?:search|answer))\s+(?:\w+\s+){0,2}(?:found|identified|included|reviewed|read|added|searched|screened|retrieved|collected|located|examined|analy[sz]ed|drew on|draw on|used)\b/i
+/**
+ * Read over `spaced` text, whose whitespace runs are one character each (see `spaced`): `\s+` before and after the lazy
+ * list rescans a long run of whitespace from every position in it.
+ */
 const SEARCHED =
-  /\b(?:searched|searches? of|searching|queried|a query of|queries of)\s+(.+?)(?=\s+(?:for|with|using|on|in|to|from|between|which|that|and found|and identified|but)\b|[,.;:]|$)/gi
+  /\b(?:searched|searches? of|searching|queried|a query of|queries of)[ \n](.+?)(?=[ \n](?:for|with|using|on|in|to|from|between|which|that|and found|and identified|but)\b|[,.;:]|$)/gi
 const PASSIVE = /((?:[A-Z][\w-]*\s?){1,4})\s+(?:was|were)\s+searched\b/g
 const LIBRARY = /\b(?:librar(?:y|ies)|collection|corpus|stored|held|texts|our sources|the sources|full texts?)\b/i
 
@@ -562,9 +566,10 @@ function methodFindings(
         })
     }
 
+    const flat = spaced(text)
     const targets = [
-      ...[...text.matchAll(SEARCHED)].flatMap((match) => split(match[1])),
-      ...[...text.matchAll(PASSIVE)].flatMap((match) => split(match[1])),
+      ...[...flat.matchAll(SEARCHED)].flatMap((match) => split(match[1])),
+      ...[...flat.matchAll(PASSIVE)].flatMap((match) => split(match[1])),
     ]
     for (const target of targets) {
       const name = target.replace(/^(?:the|our|its|their)\s+/i, "").trim()
@@ -620,8 +625,20 @@ export function counts(text: string, claim: ResearchRecord.Revision<"claim"> | u
   return aboutRun(text, claim) ? [...text.matchAll(COUNT)].map((match) => match.index) : []
 }
 
+/**
+ * Each run of whitespace as one character: a newline when the run holds a line break, which `.` does not cross, and a
+ * space otherwise. The patterns read over it match as they would over the text, in linear time.
+ */
+function spaced(text: string) {
+  return text.replace(/\s+/g, (run) => (/[\n\r\u2028\u2029]/.test(run) ? "\n" : " "))
+}
+
 function split(list: string) {
-  return list.split(/\s*,\s*|\s+and\s+|\s+or\s+/).filter((item) => item.trim() !== "")
+  // Single spaces first, so the separators match in linear time (`\s*,\s*` is quadratic on a long run of whitespace).
+  return list
+    .replace(/\s+/g, " ")
+    .split(/ ?, ?| and | or /)
+    .filter((item) => item.trim() !== "")
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -75,11 +75,16 @@ const NOT_NAMES = new Set(
 )
 
 /** The author citations a sentence makes, in order. A name that is an acronym or a common word is left out. */
-export function mentions(text: string): Mention[] {
+export function mentions(sentence: string): Mention[] {
+  // Whitespace is made single spaces first. The name patterns put `\s*` and `\s+` side by side (`\s*,?\s*`), which is
+  // polynomial on a long run of whitespace; with single spaces each can only take one. Nothing returned is an offset.
+  const text = sentence.replace(/\s+/g, " ")
   const found: (Mention & { readonly at: number; readonly end: number })[] = []
   const add = (at: number, written: string, names: string, year: string | undefined, etAl: boolean) => {
     // The last comma group is the citation's own ("Western and Rosenfeld"); groups before it may be words in front.
-    const groups = names.split(/\s*,\s*(?!\s*(?:and|&)\s)/)
+    // Whitespace is made single spaces first, so the separators below match in linear time (`\s*,\s*` is quadratic
+    // on a long run of whitespace with no comma in it).
+    const groups = names.replace(/\s+/g, " ").split(/ ?, ?(?! ?(?:and|&) )/)
     const core = split(groups.at(-1)!)
     const listed = groups.slice(0, -1).flatMap(split)
     const list = [...listed, ...core]
@@ -118,7 +123,8 @@ export function mentions(text: string): Mention[] {
  */
 function split(names: string) {
   return names
-    .split(/\s*,\s*|\s+(?:and|&)\s+/)
+    .replace(/\s+/g, " ")
+    .split(/ ?, ?| (?:and|&) /)
     .map((name) => {
       const tokens = name.trim().split(/\s+/)
       while (tokens.length > 0 && NOT_NAMES.has(words(tokens[0]!).join(" "))) tokens.shift()
@@ -324,8 +330,9 @@ const FOLD: Record<string, string> = { ß: "ss", æ: "ae", œ: "oe", ø: "o", ł
 
 /** Lowercase words with accents and punctuation gone; a hyphen inside a name splits it ("Lévi-Strauss"). */
 function words(value: string): string[] {
+  // `[^<>]`, not `[^>]`: a scan for a tag's end stops at the next `<`, so many unclosed `<` stay linear.
   return value
-    .replace(/<[^>]+>/g, " ")
+    .replace(/<[^<>]+>/g, " ")
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")
     .toLowerCase()

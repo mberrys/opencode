@@ -211,8 +211,20 @@ function count(n: number, one: string, many = `${one}s`) {
 }
 
 function and(items: readonly string[]) {
+  return list(items, "and")
+}
+
+/** A list joined with a conjunction before its last item: "1, 2 and 3". */
+function list(items: readonly string[], conjunction: "and" | "or") {
   if (items.length <= 1) return items.join("")
-  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`
+  return `${items.slice(0, -1).join(", ")} ${conjunction} ${items.at(-1)}`
+}
+
+/** `text` without the full stops it ends with. A loop, not `/\.+$/`, which is quadratic on a long run of dots. */
+function trimStops(text: string) {
+  let end = text.length
+  while (end > 0 && text[end - 1] === ".") end--
+  return text.slice(0, end)
 }
 
 /** "3 quoted and 1 unsupported", in tier order. */
@@ -230,11 +242,11 @@ function usedTiers(view: View) {
 }
 
 function unbackedText(numbers: readonly string[]) {
-  return `the sources do not state ${and(numbers).replace(/ and ([^,]*)$/, " or $1")}`
+  return `the sources do not state ${list(numbers, "or")}`
 }
 
 function captionOf(quote: Quote, references: ReadonlyMap<number, string>) {
-  const source = (references.get(quote.source) ?? `Source ${quote.source}`).replace(/\.+$/, "")
+  const source = trimStops(references.get(quote.source) ?? `Source ${quote.source}`)
   return `${source}${quote.page === undefined ? "" : `, p. ${quote.page}`}`
 }
 
@@ -395,7 +407,7 @@ export function gradeLabel(reference: Pick<Reference, "grade" | "use">) {
 
 /** A notice on a cited source, naming the source by its citation. */
 function noticeText(notice: Notice, references: ReadonlyMap<number, string>) {
-  const source = (references.get(notice.source) ?? `Source ${notice.source}`).replace(/\.+$/, "")
+  const source = trimStops(references.get(notice.source) ?? `Source ${notice.source}`)
   return `${standingLabel(notice.status)}. ${source} is ${notice.detail.trim().replace(/\.$/, "")}.${notice.since ? " The record learned this after the integrity check ran." : ""}`
 }
 
@@ -522,7 +534,9 @@ const tierOf = (tier: string): Tier => (TIER_NAMES.has(tier) ? (tier as Tier) : 
 
 /** Text as one Markdown code span, whatever newlines or backticks it holds. */
 function code(text: string) {
-  const flat = text.replace(/\s*\n\s*/g, " ")
+  // Each run of whitespace that holds a newline becomes one space. `\s+` matches a whole run from wherever it starts,
+  // so this is linear; `/\s*\n\s*/` rescans a long run of spaces from every position in it.
+  const flat = text.replace(/\s+/g, (run) => (run.includes("\n") ? " " : run))
   return flat.includes("`") ? `\`\` ${flat} \`\`` : `\`${flat}\``
 }
 

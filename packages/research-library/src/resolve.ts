@@ -212,11 +212,12 @@ function attribute(tag: string, name: string): string | undefined {
   return match ? (match[2] ?? match[3] ?? match[4]) : undefined
 }
 
+/**
+ * The ampersand entities an `href` may hold, decoded in one pass: `&amp;#38;` is the text `&#38;`, never `&`, so a
+ * second pass over the first one's output would decode one level too many.
+ */
 function decodeEntities(value: string) {
-  return value
-    .replace(/&amp;/g, "&")
-    .replace(/&#38;/g, "&")
-    .replace(/&#x26;/gi, "&")
+  return value.replace(/&(?:amp|#0*38|#x0*26);/gi, "&")
 }
 
 function safeJson(text: string): unknown {
