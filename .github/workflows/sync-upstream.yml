@@ -1,7 +1,8 @@
 name: sync-upstream
 
-# Daily: fast-forward the fork's `upstream` branch to anomalyco/opencode `dev`.
-# Weekly (Mondays, or on a manual run): also open (or refresh) an `upstream` -> `main` pull request. Review it and
+# Daily at 11:00 UTC (3 AM Pacific in winter, 4 AM in summer; cron has no time zones), and on a manual run:
+# fast-forward the fork's `upstream` branch to anomalyco/opencode `dev`, then open an `upstream` -> `main` pull
+# request, or refresh the one already open (never a second one). Review it and
 # merge it with a merge commit, never squash or rebase, so the next week's PR only carries new upstream commits. The PR body is .github/PULL_REQUEST_TEMPLATE/upstream-sync.md: when it
 # conflicts, the agent resolving it fills in the conflict table and resolution plan before resolving.
 #
@@ -10,8 +11,7 @@ name: sync-upstream
 # requests it opens don't trigger fork-check.
 on:
   schedule:
-    - cron: "0 12 * * *" # Daily 12:00 UTC (4 AM Pacific): mirror only, no PR
-    - cron: "0 13 * * 1" # Mondays 13:00 UTC (5 AM Pacific): mirror and PR, an hour before research-assistant syncs `main`
+    - cron: "0 11 * * *" # Daily 11:00 UTC: 3 AM PST, 4 AM PDT
   workflow_dispatch:
 
 concurrency:
@@ -63,8 +63,7 @@ jobs:
           echo "main is missing $behind upstream commits"
 
       - name: Open or refresh the upstream -> main PR
-        # The daily cron only mirrors. Keep this string equal to the daily cron line above.
-        if: steps.mirror.outputs.behind != '0' && github.event.schedule != '0 12 * * *'
+        if: steps.mirror.outputs.behind != '0'
         env:
           NEW: ${{ steps.mirror.outputs.new }}
           BEHIND: ${{ steps.mirror.outputs.behind }}
@@ -75,6 +74,8 @@ jobs:
           open=$(gh pr list --repo "$GITHUB_REPOSITORY" --head upstream --base main --state open --json number --jq '.[0].number // empty')
           if [ -z "$open" ]; then
             gh pr create --repo "$GITHUB_REPOSITORY" --head upstream --base main --title "$title" --body "$body"
+          elif [ "$(gh pr view "$open" --repo "$GITHUB_REPOSITORY" --json title --jq .title)" = "$title" ]; then
+            echo "PR #$open already covers ${NEW:0:10}; upstream has not moved since"
           else
             # Keep the body: it may hold an agent's conflict resolution plan. Note the new range instead.
             gh pr edit "$open" --repo "$GITHUB_REPOSITORY" --title "$title"
