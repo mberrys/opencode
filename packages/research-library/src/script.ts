@@ -2,7 +2,7 @@ export * as Script from "./script.js"
 
 import { CodeMode, Tool as CodeModeTool } from "@opencode/codemode"
 import { Canonical, Ref, ResearchRecord } from "@opencode/research-record"
-import type { Replay, Store } from "@opencode/research-store"
+import { StoreError, type Replay, type Store } from "@opencode/research-store"
 import { Effect, Option, Schema } from "effect"
 import { Receipt } from "./receipt.js"
 
@@ -215,7 +215,17 @@ export async function replay(
   if (NONDETERMINISTIC.test(code))
     return { unverifiable: "the script reads the clock or randomness, which replay cannot fix" }
 
-  // Each logged call, in the order calls ended, with its tool, input and number in the order calls started.
+  // Each logged call, in the order calls ended, with its tool, input and number in the order calls started. Every call
+  // file is read here, before the program runs: a read inside it would fail only that call, which a program that
+  // catches the failure would hide, and a missing or undecodable file would replay as a match (C6).
+  const outputs = new Map<string, { readonly value?: unknown }>()
+  for (const call of step.calls) {
+    if (!("digest" in call.output) || outputs.has(call.output.digest)) continue
+    const decoded = decodeOutput(new TextDecoder().decode(read(call.output.digest)))
+    if (Option.isNone(decoded))
+      throw new StoreError("blob-corrupt", `the logged output of ${call.tool} is not a call file`, call.output.digest)
+    outputs.set(call.output.digest, decoded.value)
+  }
   const logged = step.calls.map((call, rank) => {
     const stored = Option.getOrUndefined(decodeInput(new TextDecoder().decode(read(call.input.digest))))
     return {
@@ -270,9 +280,9 @@ export async function replay(
         Effect.ensuring(Effect.promise(() => done(found.rank))),
       )
     if ("error" in found.output) return settle(Effect.fail(new Error(found.output.error)))
-    const output = decodeOutput(new TextDecoder().decode(read(found.output.digest)))
-    if (Option.isNone(output)) return Effect.fail(new Error(`replay: the logged output of ${tool} is not readable`))
-    return settle(Effect.succeed(output.value.value))
+    const output = outputs.get(found.output.digest)
+    if (output === undefined) return Effect.fail(new Error(`replay: the logged output of ${tool} is not readable`))
+    return settle(Effect.succeed(output.value))
   }
 
   // The tools at the paths the program called them by: `library.read` is `tools.library.read`.
