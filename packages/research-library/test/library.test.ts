@@ -357,7 +357,12 @@ describe("adding an own file", () => {
     expect(first.notes[0]).toBe("the PDF could not be read: pdf.js was not there yet")
 
     const again = await Add.add(lib.store, { file: at }, agent())
-    expect(again).toMatchObject({ status: "existing", source: first.source, copy: first.copy })
+    expect(again).toMatchObject({ status: "existing", copy: first.copy })
+    // The same source, revised: its text is read now, so its title is too (#159).
+    expect(again.source.objectId).toBe(first.source.objectId)
+    expect(lib.store.graph().get(again.source, "source").body.fields.title?.value).toBe(
+      "Union decline and wage inequality",
+    )
     expect(again.representation).toBeDefined()
     expect(again.notes).toContain("their text had not been extracted, and now is")
     expect(Find.outline(lib.store, first.source).sections).toHaveLength(4)

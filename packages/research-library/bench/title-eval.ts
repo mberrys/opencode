@@ -29,6 +29,17 @@ function rows(csv: string) {
   return out
 }
 
+/** The text with markup taken out, repeated until none is left, so a tag hidden inside another is removed too. */
+function untagged(text: string) {
+  let before
+  let after = text
+  do {
+    before = after
+    after = before.replace(/<[^<>]*>/g, "")
+  } while (after !== before)
+  return after
+}
+
 const args = process.argv.slice(2)
 const totals = {
   pdfs: 0,
@@ -47,7 +58,7 @@ for (let i = 0; i < args.length; i += 2) {
     const file = path.join(args[i]!, row[at("file")]!)
     if (!fs.existsSync(file)) continue
     // Markup in a manifest title (`<i>`) is not part of it; placeholder titles are no truth to score against.
-    const truth = row[at("title")]!.replace(/<[^>]*>/g, "").replace(/[<>]/g, "")
+    const truth = untagged(row[at("title")]!)
     if (/^(article|review)$/i.test(truth) || /\(pages \d+-\d+\)$/.test(truth)) continue
     const bytes = new Uint8Array(fs.readFileSync(file))
     const [meta, read] = await Promise.all([Pdf.metadata(bytes).catch(() => ({})), Pdf.blocks(bytes)])

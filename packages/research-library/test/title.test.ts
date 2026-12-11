@@ -79,8 +79,24 @@ describe("a title read from a PDF (#159)", () => {
     expect(Title.junkOf("wither_ir1.dvi")).toBe("it is a file name")
     expect(Title.junkOf("Microsoft Word - final.docx")).toBe("it is a file name")
     expect(Title.junkOf("untitled")).toBe("it is a program's default")
+    // A real title that starts like a placeholder is kept.
+    expect(Title.junkOf("Paper money and inflation")).toBeUndefined()
     expect(Title.junkOf("foucault studies")).toBe("it names a journal or series")
     expect(Title.junkOf("The Complex Convergence: Gramsci and Foucault")).toBeUndefined()
+  })
+
+  test("a download footer is not a cover sheet, and a page OCR read gives no layout title", () => {
+    const footed = page([
+      { size: 20, y: 700, text: "Union decline and wage inequality" },
+      ...BODY,
+      {
+        size: 7,
+        y: 40,
+        text: "This content downloaded from 128.1.1.1 on Mon, 01 Jan 2024; all use subject to JSTOR Terms",
+      },
+    ])
+    expect(Title.fromLayout(footed)).toBe("Union decline and wage inequality")
+    expect(Title.fromLayout(footed, [1])).toBeUndefined()
   })
 
   test("a PDF with no text gets no title, even from its metadata", () => {

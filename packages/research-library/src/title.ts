@@ -64,7 +64,7 @@ export interface Considered {
 }
 
 /** The title proposed from a PDF's metadata and the blocks its text was read into. */
-export function propose(metadata: Metadata, blocks: readonly Extract.Block[]): Considered {
+export function propose(metadata: Metadata, blocks: readonly Extract.Block[], ocr: readonly number[] = []): Considered {
   const opening = words(openingText(blocks))
   const candidates: { method: Method; value: string; outcome: string }[] = []
   let proposal: Proposal | undefined
@@ -86,7 +86,7 @@ export function propose(metadata: Metadata, blocks: readonly Extract.Block[]): C
     candidates.push({ method, value, outcome })
     if (outcome === "taken") proposal = { title: value, method, confirmed: true }
   }
-  const layout = fromLayout(blocks)
+  const layout = fromLayout(blocks, ocr)
   if (layout !== undefined) {
     const outcome = proposal !== undefined ? "left: a metadata title the text carries was taken" : "taken"
     candidates.push({ method: "layout", value: layout, outcome })
@@ -100,10 +100,10 @@ export function junkOf(value: string): string | undefined {
   if (value === "") return "it is empty"
   if (/\.(docx?|pdf|tex|dvi|ps|rtf|odt|indd|qxd|qxp|p65|pm\d|wpd|txt|xml|html?)\b/i.test(value))
     return "it is a file name"
+  // Whole placeholders only: "Paper money and inflation" is a title, "Paper" is not.
   if (
-    /^(microsoft (word|powerpoint|excel)|untitled|title|document|paper|article|manuscript|layout \d+|slide \d+)\b/i.test(
-      value,
-    )
+    /^microsoft (word|powerpoint|excel)\b/i.test(value) ||
+    /^(untitled( document)?|title|document|paper|article|manuscript|layout \d+|slide \d+)$/i.test(value)
   )
     return "it is a program's default"
   if (/^[\w-]+$/.test(value) && /[_\d]/.test(value)) return "it is an identifier"
@@ -118,13 +118,15 @@ export function junkOf(value: string): string | undefined {
  * The largest type on the first page that has any above the body's size: its lines in reading order, joined while
  * they stay that size and close together. Undefined when no line stands out from the body type.
  */
-export function fromLayout(blocks: readonly Extract.Block[]): string | undefined {
+export function fromLayout(blocks: readonly Extract.Block[], ocr: readonly number[] = []): string | undefined {
   const all = lines(blocks)
   for (let page = 1; page <= RULES.layoutPages; page++) {
     const on = all.filter((line) => line.page === page)
     if (on.length === 0) continue
     // What follows a digital library's cover is most often its scan, whose text layer is OCR's: no layout to read.
     if (on.some((line) => COVER.test(line.text))) return undefined
+    // OCR guesses each line's size from a scan, so its largest line is a stamp or a header as often as a title.
+    if (ocr.includes(page)) continue
     const body = bodySize(on)
     // A text layer laid over a scan gives each line the size it guessed: no size there stands out for a reason.
     // Only lines near the body size count: a cover's few large lines are each their own size for a reason.
@@ -199,7 +201,9 @@ function lines(blocks: readonly Extract.Block[]): Line[] {
 }
 
 /** A page a digital library puts in front of the work, which names the library rather than the work. */
-const COVER = /\bJSTOR\b|This content downloaded from/
+// Only a cover sheet's own words: a page's download footer ("This content downloaded from ... JSTOR Terms") is not one.
+const COVER =
+  /Early Journal Content on JSTOR|JSTOR is a (not-for-profit|digital library)|Your use of the JSTOR archive/i
 
 /** A line that opens a front-matter label rather than a title. */
 const LABEL =

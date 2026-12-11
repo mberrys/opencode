@@ -317,6 +317,7 @@ async function commitHeld(store: Store.Store, input: Input, options: Options, st
   ])
   return {
     ...output,
+    ...(retitled?.standing === undefined ? {} : { standing: checkOf(store, retitled.standing) }),
     receipt: written.receipt,
     seq: written.seq,
     notes: ["the library already holds this work's full text, so it was not fetched again", ...(retitled?.notes ?? [])],
@@ -328,7 +329,13 @@ async function commitHeld(store: Store.Store, input: Input, options: Options, st
  * revision of the same source, so whatever cites it by id still does, with the title artifact and, when Crossref's
  * record was found and confirmed by the title, its verdict. Undefined when the source has a title or none was read.
  */
-async function retitle(store: Store.Store, options: Options, sourceRef: Ref.Exact, copyRef: Ref.Exact) {
+async function retitle(
+  store: Store.Store,
+  options: Options,
+  sourceRef: Ref.Exact,
+  copyRef: Ref.Exact,
+  representation?: ResearchRecord.Revision<"representation">,
+) {
   const graph = store.graph()
   const head = (graph.latest(sourceRef.objectId)?.revision ??
     graph.get(sourceRef, "source")) as ResearchRecord.Revision<"source">
@@ -377,15 +384,22 @@ async function retitle(store: Store.Store, options: Options, sourceRef: Ref.Exac
     },
     store.algorithm,
   ) as ResearchRecord.Revision<"source">
-  const over = [source, copy, textOf(graph, copy)]
+  const over = [source, copy, representation ?? textOf(graph, copy)]
   const read = titled(store, options, proposed.proposed, over)
   const verdict = checked === undefined ? undefined : written(store, options, checked, over)
+  const standing = standingOf(store, options, proposed, source)
   return {
     source: ResearchRecord.refOf(source),
     revision: source,
-    revisions: [source, read.artifact, ...(verdict === undefined ? [] : [verdict.artifact])],
-    notes: [...read.notes, ...(verdict === undefined ? [] : [verdict.note])],
+    revisions: [
+      source,
+      read.artifact,
+      ...(verdict === undefined ? [] : [verdict.artifact]),
+      ...(standing?.revisions ?? []),
+    ],
+    notes: [...read.notes, ...(verdict === undefined ? [] : [verdict.note]), ...(standing?.notes ?? [])],
     ...(verdict === undefined ? {} : { doi: verdict.doi }),
+    ...(standing === undefined ? {} : { standing }),
   }
 }
 
@@ -407,36 +421,35 @@ async function commit(store: Store.Store, input: Input, options: Options, starte
       checked === undefined
         ? undefined
         : again(store, graph, options, checked, copy, representation ?? textOf(graph, copy))
-    // Bytes held from before titles were read get one now, when no DOI is being checked against them.
+    // Bytes held from before titles were read, or whose text is only now extracted, get a title now, when no DOI is
+    // being checked against them.
     const retitled =
-      rechecked !== undefined || representation !== undefined
+      rechecked !== undefined
         ? undefined
-        : await retitle(store, options, existing.source, existing.copy)
+        : await retitle(store, options, existing.source, existing.copy, representation)
     // The standing asked for while fetching is recorded against the source as it now stands: a DOI confirmed only now included.
     const head =
       rechecked?.revision ??
       retitled?.revision ??
       (graph.latest(existing.source.objectId)?.revision as ResearchRecord.Revision<"source"> | undefined) ??
       graph.get(existing.source, "source")
-    const standing = standingOf(store, options, draft, head)
+    const standing = retitled?.standing ?? standingOf(store, options, draft, head)
     const output = {
       status: "existing" as const,
-      source: rechecked?.source ?? retitled?.source ?? existing.source,
+      // The head as it now stands, so a title or DOI added by an earlier add shows in what this one reports.
+      source: ResearchRecord.refOf(head),
       copy: existing.copy,
       ...(representation === undefined ? {} : { representation: ResearchRecord.refOf(representation) }),
       ...(rechecked === undefined ? {} : { doi: rechecked.doi }),
       ...(retitled?.doi === undefined ? {} : { doi: retitled.doi }),
     }
     // A proposed title still counts: it is recorded against the source that already holds the bytes.
-    const metadata =
-      input.title === undefined
-        ? []
-        : [title(store, options, retitled?.revision ?? graph.get(output.source, "source"), input.title)]
+    const metadata = input.title === undefined ? [] : [title(store, options, head, input.title)]
     const committed = Receipt.commit(store, options, started, tool(input, output), [
       ...(representation === undefined ? [] : [representation]),
       ...(rechecked?.revisions ?? []),
       ...(retitled?.revisions ?? []),
-      ...(standing?.revisions ?? []),
+      ...(retitled?.standing === undefined ? (standing?.revisions ?? []) : []),
       ...metadata,
     ])
     return {
@@ -451,7 +464,7 @@ async function commit(store: Store.Store, input: Input, options: Options, starte
         ...(standing?.notes ?? []),
         ...(rechecked === undefined ? [] : [rechecked.note]),
         ...(retitled?.notes ?? []),
-      ],
+      ].filter((note, index, all) => all.indexOf(note) === index),
     }
   }
   const extraction = await extract(draft, options)
@@ -1452,17 +1465,24 @@ async function crossref(doi: string, options: Options) {
 async function proposeTitle(draft: Draft, extraction: Extraction | undefined, options: Options): Promise<Draft> {
   if (draft.copy?.mediaType !== Extract.PDF_MIME || hasTitle(draft)) return draft
   const metadata = await Pdf.metadata(draft.copy.bytes).catch(() => ({}))
-  const considered = Title.propose(metadata, extraction?.blocks ?? [])
+  const considered = Title.propose(metadata, extraction?.blocks ?? [], extraction?.ocr ?? [])
   const proposal = considered.proposal
   const doi =
     draft.claimed !== undefined || draft.identifiers.some((each) => each.scheme === "doi" || each.scheme === UNVERIFIED)
   if (proposal === undefined || doi || options.titleSearch === false || extraction === undefined)
     return { ...draft, proposed: { considered } }
   const search = await searchByTitle(proposal.title, extraction, options)
+  const taken = search.taken
+  // A DOI found by the title is looked up for its standing as a given one is while fetching (`acquire`).
+  const standing =
+    taken === undefined || options.standing === false
+      ? undefined
+      : await Card.lookup(taken.doi, options, { crossref: { bytes: taken.cited.response } })
   return {
     ...draft,
     proposed: { considered, search },
-    ...(search.taken === undefined ? {} : { claimed: { doi: search.taken.doi, lookup: search.taken.cited } }),
+    ...(taken === undefined ? {} : { claimed: { doi: taken.doi, lookup: taken.cited } }),
+    ...(standing === undefined ? {} : { standing }),
   }
 }
 
