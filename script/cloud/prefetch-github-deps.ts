@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Fork-only (mberrys/opencode). Lets `bun install`, and so the pre-push hook, succeed in Claude Code cloud sessions.
+// Fork-only (studio-berry/opencode). Lets `bun install`, and so the pre-push hook, succeed in Claude Code cloud sessions.
 // Bun downloads `github:` dependencies as tarballs from api.github.com, which the cloud proxy refuses (403) for repos
 // outside the session's GitHub access. `git clone` of the same public repos is allowed, so this script clones each
 // `github:` dependency in bun.lock at its pinned commit and writes it where bun's cache would have put the tarball.

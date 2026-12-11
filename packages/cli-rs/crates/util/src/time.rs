@@ -248,7 +248,10 @@ static OFFSET: LazyLock<i64> = LazyLock::new(|| {
 
 /// Milliseconds since the epoch.
 pub fn now_ms() -> i64 {
-    millis(SystemTime::now()) + *OFFSET
+    // Read the offset first: its first read samples the real clock, and a sample taken after ours would put the
+    // simulation clock a millisecond behind `OPENCODE_DRIVE_NOW` whenever a millisecond boundary falls between them.
+    let offset = *OFFSET;
+    millis(SystemTime::now()) + offset
 }
 
 /// Milliseconds since the epoch, rounded down.
