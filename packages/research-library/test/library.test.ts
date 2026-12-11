@@ -240,6 +240,11 @@ describe("adding an own file", () => {
     expect(Find.pattern("(?P<year>\\d{4})", true).exec("in 1998")?.groups?.year).toBe("1998")
     expect(Find.pattern("Union", false).test("union")).toBe(false)
     expect(() => Find.pattern("a(?x", true)).toThrow("is not a JavaScript regular expression")
+    // Verbose mode would read spaces and comments differently: refused, never silently dropped.
+    expect(() => Find.pattern("(?x) union \\s+ of  # phrase", true)).toThrow("verbose flag x")
+    // An escaped "(" before "?P<" is literal text, not a named group.
+    expect(Find.pattern("\\(?P<b>", false).source).toBe("\\(?P<b>")
+    expect(Find.pattern("\\\\(?P<b>x)", false).source).toBe("\\\\(?<b>x)")
   })
 
   test("grep, search and cites find the same stored text", async () => {

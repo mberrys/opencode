@@ -1,7 +1,7 @@
 export * as Evidence from "./evidence.js"
 
 import { Canonical, Fragment, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
-import { Compute, Rating, Receipt, Script, Standing, Tree, Workspace } from "@opencode/research-library"
+import { Compute, Find, Rating, Receipt, Script, Standing, Tree, Workspace } from "@opencode/research-library"
 import { Replay, type Store } from "@opencode/research-store"
 import { Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
@@ -44,6 +44,8 @@ function nearby(
   position: { readonly section?: number; readonly paragraph?: number },
 ) {
   const sentences = tree.nodes.filter((node) => node.kind === "sentence")
+  if (position.section === undefined || position.paragraph === undefined)
+    return "an address names a section, a paragraph and a sentence, as short:section/pN/sN"
   const span = (values: readonly number[]) =>
     values.length === 0 ? "none" : `${Math.min(...values)} to ${Math.max(...values)}`
   const inParagraph = sentences.filter(
@@ -71,7 +73,8 @@ export function quote(
   const position = Workspace.parseAddress(input.address)
   const entry = Workspace.find(graph, position.short)
   const located = entry === undefined ? undefined : Workspace.locate(store, graph, entry)
-  if (located === undefined) throw new Error(`nothing is stored under the address ${input.address}`)
+  if (located === undefined)
+    throw new Error(entry === undefined ? `nothing is stored under the address ${input.address}` : Find.noText(entry))
   const paragraph = located.tree.nodes.filter(
     (node) => node.kind === "sentence" && node.section === position.section && node.paragraph === position.paragraph,
   )
@@ -823,7 +826,9 @@ function spent(
   }
   const past = (grace: (share: number) => number) =>
     (stops.modelCalls !== undefined && models.length >= stops.modelCalls + grace(critic!.calls!)) ||
-    (stops.inputTokens !== undefined && tokens !== undefined && tokens.used >= stops.inputTokens + grace(critic!.tokens!))
+    (stops.inputTokens !== undefined &&
+      tokens !== undefined &&
+      tokens.used >= stops.inputTokens + grace(critic!.tokens!))
   const over =
     (limit.minutes !== undefined && minutes >= wrapUp(limit.minutes)!) ||
     (limit.modelCalls !== undefined && models.length >= wrapUp(limit.modelCalls)!) ||
@@ -1036,7 +1041,8 @@ export async function check(store: Store.Store, run: string | undefined) {
 export function replay(store: Store.Reader, run: string | undefined) {
   return Replay.runAsync(store, {
     script: Replay.engines(Compute.replay, Script.replay),
-    rerun: (tool, version, input) => Integrity.rerun(store)(tool, version, input) ?? Ratings.rerun(store)(tool, version, input),
+    rerun: (tool, version, input) =>
+      Integrity.rerun(store)(tool, version, input) ?? Ratings.rerun(store)(tool, version, input),
     ...(run === undefined ? {} : { run }),
   })
 }
@@ -1383,7 +1389,11 @@ export function view(
       ...(shown(standing) ? { standing } : {}),
       ...(rating.get(objectId) === undefined
         ? {}
-        : { grade: rating.get(objectId)!.grade, use: rating.get(objectId)!.use, rating: Rating.line(rating.get(objectId)!) }),
+        : {
+            grade: rating.get(objectId)!.grade,
+            use: rating.get(objectId)!.use,
+            rating: Rating.line(rating.get(objectId)!),
+          }),
     }
   })
   const owed = status(graph, input.run, new Date(), input.usage, input.spent)
@@ -1630,7 +1640,10 @@ function citationOf(graph: Graph.Graph, source: Ref.Exact) {
           : `${authors[0]} et al.`
   const issued = fields.issued?.value as { "date-parts"?: number[][] } | undefined
   const year = issued?.["date-parts"]?.[0]?.[0]
-  const title = typeof fields.title?.value === "string" && fields.title.value.trim() !== "" ? fields.title.value.trim() : untitled(graph, source)
+  const title =
+    typeof fields.title?.value === "string" && fields.title.value.trim() !== ""
+      ? fields.title.value.trim()
+      : untitled(graph, source)
   const when = year === undefined ? "n.d." : String(year)
   if (who === undefined) return `${title.replace(/\.$/, "")} (${when}).`
   return `${who} (${when}). ${title}${/[.?!]$/.test(title) ? "" : "."}`

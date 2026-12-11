@@ -185,8 +185,9 @@ function gapOf(source: Source, options: Options) {
 const lanes = new Map<string, { next: number; tail: Promise<unknown> }>()
 
 /**
- * Runs `work` in `lane`, one request at a time, each starting at least `gap` after the one before it started, so
- * concurrent readers never send two at once. A lane with no gap runs `work` at once.
+ * Runs `work` in `lane`, one request at a time, each starting at least `gap` after the one before it ended, so
+ * concurrent readers never send two at once, and a request that waited out a 429 inside `work` is not followed at
+ * once by the next. A lane with no gap runs `work` at once.
  */
 export async function inLane<T>(lane: string, gap: number, work: () => Promise<T>): Promise<T> {
   if (gap <= 0) return work()
@@ -195,8 +196,11 @@ export async function inLane<T>(lane: string, gap: number, work: () => Promise<T
   const turn = state.tail.then(async () => {
     const wait = state.next - Date.now()
     if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
-    state.next = Date.now() + gap
-    return work()
+    try {
+      return await work()
+    } finally {
+      state.next = Date.now() + gap
+    }
   })
   state.tail = turn.catch(() => undefined)
   return turn

@@ -145,6 +145,17 @@ describe("Search.find", () => {
     expect(sorted[2]! - sorted[1]!).toBeGreaterThanOrEqual(110)
   })
 
+  test("a lane's gap counts from the end of the request before, so a slow (retried) one is not followed at once", async () => {
+    const started: number[] = []
+    const slow = () =>
+      Search.inLane("test-gap", 50, async () => {
+        started.push(Date.now())
+        await new Promise((resolve) => setTimeout(resolve, 150))
+      })
+    await Promise.all([slow(), slow()])
+    expect(started[1]! - started[0]!).toBeGreaterThanOrEqual(190)
+  })
+
   test("a Crossref 429 is asked again up to three times, and a failed query does not stop the queue", async () => {
     let calls = 0
     const fetch = (async () => {

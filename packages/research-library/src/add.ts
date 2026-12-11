@@ -50,6 +50,8 @@ export interface Options extends Receipt.Actor {
    * one this package carries (`Ocr.engine`).
    */
   readonly ocr?: Ocr.Engine | false
+  /** The address for Crossref's polite pool on DOI lookups, as for a search; `CROSSREF_MAILTO` unless given. */
+  readonly mailto?: string
 }
 
 /**
@@ -1288,7 +1290,7 @@ export const CROSSREF_DOI_POLITE_GAP_MS = 110
 
 async function crossref(doi: string, options: Options) {
   const url = new URL(`${options.crossref ?? CROSSREF}${encodeURIComponent(doi)}`)
-  const mailto = Search.crossrefMailto({})
+  const mailto = Search.crossrefMailto(options)
   if (mailto !== undefined) url.searchParams.set("mailto", mailto)
   const gap = mailto === undefined ? CROSSREF_DOI_GAP_MS : CROSSREF_DOI_POLITE_GAP_MS
   // Crossref answers an unknown DOI with 404; any other failure, a rate limit included, is the caller's to see.
