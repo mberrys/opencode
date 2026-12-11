@@ -534,6 +534,12 @@ async function fromPage(url: string, input: Input, options: Options): Promise<Dr
   const fetched = await Fetch.get(url, options)
   const redirected = fetched.url.href === new URL(url).href ? [] : [`${url} redirected to ${fetched.url.href}`]
   const mediaType = mediaTypeOfResponse(fetched)
+  // A URL that promises a PDF and answered with neither a PDF nor a page did not give the work: a stand-in stored in its
+  // place would hide the failure behind a source (#154). A page is followed first, since a viewer or a landing page
+  // (also one a redirect moved to) may lead to the PDF; it is refused below when it does not.
+  const promised = Resolve.promisesPdf(new URL(url))
+  if (promised && mediaType !== Extract.PDF_MIME && mediaType !== Extract.HTML_MIME)
+    throw notPdf(url, fetched, mediaType, input.doi, skipped?.notes ?? [])
   if (mediaType !== Extract.HTML_MIME)
     return {
       type: mediaType === Extract.PDF_MIME ? "document" : "webpage",
@@ -545,6 +551,15 @@ async function fromPage(url: string, input: Input, options: Options): Promise<Dr
   const landing = await follow(fetched, options, input.doi, skipped?.notes ?? [])
   const found = Metadata.ofPage(Metadata.page(landing.html, landing.url.href), true)
   const doi = { doi: input.doi, tagged: stringField(found.fields.DOI) }
+  // The PDF's own URL served a page (a viewer) that led to no PDF: the page is not the work either.
+  if (landing.pdf === undefined && promised)
+    throw notPdf(
+      url,
+      fetched,
+      mediaType,
+      input.doi,
+      landing.notes.filter((note) => note !== PAGE_STORED),
+    )
   if (landing.pdf === undefined)
     return {
       type: found.type,
@@ -567,6 +582,31 @@ async function fromPage(url: string, input: Input, options: Options): Promise<Dr
     ...(landing.openalex === undefined ? {} : { openalex: landing.openalex }),
     notes: [...redirected, ...landing.notes],
   }
+}
+
+const PAGE_STORED = "no PDF of the full text was found, so the page itself is stored"
+
+/**
+ * The refusal of a URL that promised a PDF and gave something else, after any page it served was followed. Nothing is
+ * stored.
+ */
+function notPdf(
+  url: string,
+  fetched: Fetch.Fetched,
+  mediaType: string,
+  doi: string | undefined,
+  notes: readonly string[] = [],
+) {
+  const what = mediaType === Extract.HTML_MIME ? "an HTML page" : `${fetched.mediaType || "an unnamed type"}, not a PDF`
+  const where =
+    fetched.url.href === new URL(url).href
+      ? `${url} promised a PDF but answered with ${what}`
+      : `${url} promised a PDF but redirected to ${fetched.url.href}, ${what}`
+  const why = mediaType === Extract.HTML_MIME ? " (a maintenance, sign-in or error page?)" : ""
+  const led = notes.length === 0 ? "" : `, which led to no PDF (${notes.join("; ")})`
+  // An add made by DOI already took that route to this URL: only the file is left to try.
+  const next = doi === undefined ? "Add the PDF as a file, or add the work by its DOI" : "Add the PDF as a file"
+  return new Fetch.FetchError("unwanted", `${where}${why}${led}, so nothing was stored. ${next}`)
 }
 
 /**
@@ -726,7 +766,7 @@ async function follow(
     const pdf = await attempt(fromOpenAlex)
     if (pdf !== undefined) return done(pdf)
   }
-  notes.push("no PDF of the full text was found, so the page itself is stored")
+  notes.push(PAGE_STORED)
   return done()
 }
 

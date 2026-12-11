@@ -151,6 +151,14 @@ export function openAlexLocations(response: string): Candidate[] {
   return found.slice(0, MAX_CANDIDATES)
 }
 
+/**
+ * Whether a URL promises a PDF: its path ends in `.pdf`. Such a URL answered with anything else (a maintenance page, a
+ * sign-in page, a soft error page) has not given the work, however the answer reads (#154).
+ */
+export function promisesPdf(url: URL) {
+  return /\.pdf$/i.test(url.pathname)
+}
+
 /** Whether `bytes` are a PDF, whatever the server called them. */
 export function isPdf(bytes: Uint8Array) {
   // A PDF's header is within its first 1024 bytes.
