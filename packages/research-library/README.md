@@ -65,6 +65,43 @@ Known limits: a translated title, a title in a script without spaces, and an err
 repeats the title) are not told apart. A claim citing a flagged source does not carry a tier flag yet; that needs a
 contract revision.
 
+### A PDF that came with no citation (`Title`, #159)
+
+A PDF added by itself (a bare URL or an own file, with no landing page, citation tags or registry answer) gets a title
+read from the PDF, without a model. In order: its XMP `dc:title`, then its Info `Title`, each taken only when the
+opening of its text (pages 1 and 2) carries it as a phrase and it is not a file name, a program's default or a journal's
+name; failing those, the largest type on page 1 that stands out from the body type, near the top of the page, its
+wrapped lines joined and a subtitle set just under it in smaller large type added. Lines that are labels ("Abstract",
+"Keywords"), bylines, banners ("International Gramsci Journal"), arXiv's margin stamp, formulas or letter-spaced type are
+never a title, and a page behind a digital library's cover (JSTOR's), or whose sizes vary as OCR guesses them, gives
+none. The title is stored as a field of the source with the copy as its origin (`{ by: "file", copy }`), like an HTML
+file's own `<title>`.
+
+With no DOI given, Crossref is then asked by that title (`query.bibliographic`, three records). A record is used only
+when it passes the check a given DOI gets, against the copy's text alone (the title read from the PDF is what was asked,
+so it proves nothing): its title found as a phrase, one of its authors found, and, unlike a given DOI, its year found
+too, since a search also names reprints and book chapters of the same title by the same author. The record is then
+fetched on its own and handled as a confirmed DOI: its citation replaces the title read from the PDF, and a
+`library.doi-match@1` verdict is written. Otherwise no DOI is stored and the PDF's title stands. `titleSearch: false`
+turns the search off.
+
+What was read is a program artifact (`library.pdf-title@1`, output `library-pdf-title@1`) over the source, its copy and
+its text: the title and how it was read, every candidate with why it was taken or left, the search's query, stored
+answer and each record's result, and the thresholds (`Title.RULES`).
+
+Measured with `bench/title-eval.ts` and `bench/title-search-eval.ts` (Dec 2026):
+
+| Set                                                     | Title right | Partial | Wrong | None |
+| ------------------------------------------------------- | ----------- | ------- | ----- | ---- |
+| C3 corpus, 41 PDFs with known titles (rules tuned here) | 25          | 2       | 1     | 13   |
+| 24 arXiv PDFs, untouched while tuning                   | 24          | 0       | 0     | 0    |
+| The same 24, layout only (metadata ignored)             | 16          | 4       | 3     | 1    |
+
+On the C3 PDFs with known DOIs (40), the search found the right DOI for 16 and a wrong one for none. Known limits: a
+bilingual paper's first title may be the one not registered; the layout rule can run a title into an author line set
+in the same large type; a TeX ligature or split glyph survives into the title (#158); OCR'd scans and cover sheets in
+body type (NBER's, a repository's) get no title. Re-adding bytes the library already holds does not add a title yet.
+
 ### A source's standing (`standing.ts`, #59)
 
 When `library.add` confirms a DOI (as the source's `doi`, never a `doi-unverified` one, which may be another work's),

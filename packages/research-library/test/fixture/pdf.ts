@@ -6,8 +6,15 @@ export interface Drawn {
   readonly text: string
 }
 
-/** A minimal PDF with a text layer in Helvetica, one US Letter page per array, so tests need no binary fixtures. */
-export function makePdf(pages: readonly (readonly Drawn[])[], mediaBox = [0, 0, 612, 792]): Uint8Array {
+/**
+ * A minimal PDF with a text layer in Helvetica, one US Letter page per array, so tests need no binary fixtures. `info`
+ * gives it a document information dictionary, such as `{ Title: "..." }`.
+ */
+export function makePdf(
+  pages: readonly (readonly Drawn[])[],
+  mediaBox = [0, 0, 612, 792],
+  info?: Readonly<Record<string, string>>,
+): Uint8Array {
   const objects: string[] = []
   const add = (body: string) => objects.push(body)
   const font = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
@@ -23,6 +30,14 @@ export function makePdf(pages: readonly (readonly Drawn[])[], mediaBox = [0, 0, 
   })
   objects[parent - 1] = `<< /Type /Pages /Kids [${kids.map((kid) => `${kid} 0 R`).join(" ")}] /Count ${kids.length} >>`
   const catalog = add(`<< /Type /Catalog /Pages ${parent} 0 R >>`)
+  const infoObject =
+    info === undefined
+      ? undefined
+      : add(
+          `<< ${Object.entries(info)
+            .map(([key, value]) => `/${key} (${value.replace(/([()\\])/g, "\\$1")})`)
+            .join(" ")} >>`,
+        )
   let out = "%PDF-1.4\n"
   const offsets = objects.map((body, index) => {
     const offset = out.length
@@ -32,7 +47,8 @@ export function makePdf(pages: readonly (readonly Drawn[])[], mediaBox = [0, 0, 
   const xref = out.length
   out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
   out += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")
-  out += `trailer\n<< /Size ${objects.length + 1} /Root ${catalog} 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  const infoRef = infoObject === undefined ? "" : ` /Info ${infoObject} 0 R`
+  out += `trailer\n<< /Size ${objects.length + 1} /Root ${catalog} 0 R${infoRef} >>\nstartxref\n${xref}\n%%EOF\n`
   return new TextEncoder().encode(out)
 }
 

@@ -15,6 +15,7 @@ import { Render } from "./render.js"
 import { Resolve } from "./resolve.js"
 import { Card } from "./card.js"
 import { Standing } from "./standing.js"
+import { Title } from "./title.js"
 import { Tree } from "./tree.js"
 
 export interface Input {
@@ -44,6 +45,11 @@ export interface Options extends Receipt.Actor {
   readonly attestation?: { readonly level: "tty" | "tui-gesture" | "unattested"; readonly surface: string }
   /** False skips looking up whether the work was retracted, corrected or drew an expression of concern (#59). */
   readonly standing?: false
+  /**
+   * False never asks Crossref for the record of a PDF that came with no citation and no DOI, by the title read from
+   * the PDF (#159). Its record is used only when the copy carries its title, an author and its year.
+   */
+  readonly titleSearch?: false
   /**
    * Reads PDF pages that have no text layer; false never runs OCR. Unless given, the installed Tesseract, or else the
    * one this package carries (`Ocr.engine`).
@@ -129,7 +135,28 @@ interface Draft {
   readonly openalex?: Standing.Answer
   /** What Crossref and OpenAlex answered about the DOI's standing and card. Recorded only if the DOI is confirmed. */
   readonly standing?: Card.Asked
+  /** The title read from a PDF that came with no citation, and Crossref's answer when it was asked by that title. */
+  readonly proposed?: Proposed
   readonly notes: readonly string[]
+}
+
+interface Proposed {
+  readonly considered: Title.Considered
+  readonly search?: Searched
+}
+
+/** A Crossref search by a PDF's title: what was asked, its answer, and how each record it named compared. */
+interface Searched {
+  readonly query: string
+  readonly response?: Uint8Array
+  readonly error?: string
+  readonly tried: readonly {
+    readonly doi: string
+    readonly verdict: Match.Verdict
+    readonly author: Match.Result
+    readonly year: Match.Result
+  }[]
+  readonly taken?: { readonly doi: string; readonly cited: Cited }
 }
 
 interface Claimed {
@@ -339,7 +366,8 @@ async function commit(store: Store.Store, input: Input, options: Options, starte
       ],
     }
   }
-  const revisions = build(store, input, options, draft, await extract(draft, options))
+  const extraction = await extract(draft, options)
+  const revisions = build(store, input, options, await proposeTitle(draft, extraction, options), extraction)
   const output = {
     status: revisions.status,
     source: ResearchRecord.refOf(revisions.source),
@@ -935,8 +963,13 @@ function build(store: Store.Store, input: Input, options: Options, draft: Draft,
   const response = service === undefined ? undefined : store.admit(service.response).digest
   const landing = draft.landing === undefined ? undefined : store.admit(draft.landing.response).digest
   const copyBlob = draft.copy === undefined ? undefined : store.admit(draft.copy.bytes).digest
+  const proposedTitle = draft.proposed?.considered.proposal?.title
   const fields = {
     ...(copyBlob === undefined ? {} : originate(draft.page, { by: "file", copy: copyBlob })),
+    // Read from the PDF itself; a landing page's or a registry's title, when there is one, replaces it below.
+    ...(copyBlob === undefined || proposedTitle === undefined
+      ? {}
+      : originate({ title: proposedTitle }, { by: "file", copy: copyBlob })),
     ...(landing === undefined || draft.landing === undefined
       ? {}
       : originate(draft.landing.fields, { by: "service", service: "landing-page", response: landing })),
@@ -952,7 +985,14 @@ function build(store: Store.Store, input: Input, options: Options, draft: Draft,
   const metadata = input.title === undefined ? [] : [title(store, options, source, input.title)]
   const built = assemble(store, options, draft, extraction, source, copyBlob)
   const standing = standingOf(store, options, draft, source)
-  const extra = { all: standing?.revisions ?? [], notes: standing?.notes ?? [] }
+  const read =
+    draft.proposed === undefined
+      ? undefined
+      : titled(store, options, draft.proposed, [source, built.copy, built.representation])
+  const extra = {
+    all: [...(read === undefined ? [] : [read.artifact]), ...(standing?.revisions ?? [])],
+    notes: [...(read?.notes ?? []), ...(standing?.notes ?? [])],
+  }
   const withStanding = standing === undefined ? {} : { standing }
   if (checked === undefined)
     return {
@@ -1314,6 +1354,126 @@ async function crossref(doi: string, options: Options) {
   if (fetched === undefined) return undefined
   const work = Metadata.crossref(new TextDecoder().decode(fetched.bytes))
   return work === undefined ? undefined : { work, response: fetched.bytes }
+}
+
+/**
+ * A PDF that came with no title from a page or a registry gets one read from itself (#159). With no DOI given, Crossref
+ * is asked by that title, and a record it names is used only when the copy's opening carries the record's title, one
+ * of its authors and its year: the check a given DOI gets (#55), with the year required, never against the guess.
+ */
+async function proposeTitle(draft: Draft, extraction: Extraction | undefined, options: Options): Promise<Draft> {
+  if (draft.copy?.mediaType !== Extract.PDF_MIME || hasTitle(draft)) return draft
+  const metadata = await Pdf.metadata(draft.copy.bytes).catch(() => ({}))
+  const considered = Title.propose(metadata, extraction?.blocks ?? [])
+  const proposal = considered.proposal
+  const doi =
+    draft.claimed !== undefined || draft.identifiers.some((each) => each.scheme === "doi" || each.scheme === UNVERIFIED)
+  if (proposal === undefined || doi || options.titleSearch === false || extraction === undefined)
+    return { ...draft, proposed: { considered } }
+  const search = await searchByTitle(proposal.title, extraction, options)
+  return {
+    ...draft,
+    proposed: { considered, search },
+    ...(search.taken === undefined ? {} : { claimed: { doi: search.taken.doi, lookup: search.taken.cited } }),
+  }
+}
+
+/** Whether a page, a landing page or a registry already gave the work a title. */
+function hasTitle(draft: Draft) {
+  return [draft.page.title, draft.landing?.fields.title, draft.service?.fields.title].some(
+    (value) => typeof value === "string" && value.trim() !== "",
+  )
+}
+
+async function searchByTitle(query: string, extraction: Extraction, options: Options): Promise<Searched> {
+  const base = (options.crossref ?? CROSSREF).replace(/\/+$/, "")
+  const url = `${base}?query.bibliographic=${encodeURIComponent(query)}&rows=${Title.RULES.searchRows}`
+  const fetched = await Fetch.get(url, { ...options, maxBytes: 2 * 1024 * 1024 }).catch((error: unknown) => ({
+    error: message(error),
+  }))
+  if ("error" in fetched) return { query, error: fetched.error, tried: [] }
+  const tried: { doi: string; verdict: Match.Verdict; author: Match.Result; year: Match.Result }[] = []
+  for (const item of Metadata.crossrefItems(new TextDecoder().decode(fetched.bytes))) {
+    const doi = stringField(item.fields.DOI)
+    if (doi === undefined) continue
+    // Compared with the copy's text alone: the title read from the PDF is what was asked, so it proves nothing.
+    const compared = compareCopy(doi, item.fields, { fields: {} }, extraction)
+    const result = (field: Match.Field) => compared.fields.find((each) => each.field === field)?.result ?? "unchecked"
+    const author = result("author")
+    const year = result("year")
+    tried.push({ doi, verdict: compared.verdict, author, year })
+    // A year missing from the text proves nothing for a given DOI, but a search names reprints and book chapters of
+    // the same title by the same author: the copy must carry the record's year too.
+    if (compared.verdict !== "match" || author !== "match" || year !== "match") continue
+    // The record is fetched on its own, so the source cites the same answer a given DOI's would.
+    const found = await crossref(doi, options).catch(() => undefined)
+    if (found === undefined) continue
+    const cited = { name: "crossref", type: found.work.type, fields: found.work.fields, response: found.response }
+    return { query, response: fetched.bytes, tried, taken: { doi, cited } }
+  }
+  return { query, response: fetched.bytes, tried }
+}
+
+/** What was read for a PDF's title and why, as a program artifact over the source, its copy and its text. */
+function titled(
+  store: Store.Store,
+  options: Options,
+  proposed: Proposed,
+  over: readonly (ResearchRecord.Revision | undefined)[],
+) {
+  const { considered, search } = proposed
+  const proposal = considered.proposal
+  const output = {
+    ...(proposal === undefined ? {} : { title: proposal.title, method: proposal.method }),
+    candidates: considered.candidates,
+    ...(search === undefined
+      ? {}
+      : {
+          search: {
+            query: search.query,
+            ...(search.response === undefined ? {} : { response: store.admit(search.response).digest }),
+            ...(search.error === undefined ? {} : { error: search.error }),
+            tried: search.tried,
+            ...(search.taken === undefined ? {} : { taken: search.taken.doi }),
+          },
+        }),
+    rules: Title.RULES,
+  }
+  const artifact = Receipt.program(store, options, "artifact", {
+    inputs: over
+      .filter((revision) => revision !== undefined)
+      .map(ResearchRecord.refOf)
+      .toSorted(Ref.compare),
+    output: {
+      digest: store.admit(new TextEncoder().encode(Canonical.json(output))).digest,
+      schema: Title.SCHEMA,
+      mediaType: "application/json",
+    },
+    transformation: Title.TRANSFORMATION,
+  })
+  return { artifact, notes: titleNotes(proposed) }
+}
+
+function titleNotes({ considered, search }: Proposed) {
+  const proposal = considered.proposal
+  const read =
+    proposal === undefined
+      ? "the PDF came with no title, and none could be read from it: its metadata names none that its text carries, and no line stands out in size"
+      : proposal.method === "layout"
+        ? `the PDF came with no title, so "${proposal.title}" was taken from the largest type on its first page`
+        : `the PDF came with no title, so "${proposal.title}" was read from its ${proposal.method === "xmp" ? "XMP metadata" : "document information"}, which its text also carries`
+  if (search === undefined) return [read]
+  if (search.error !== undefined)
+    return [read, `Crossref could not be asked for the work by its title: ${search.error}`]
+  if (search.taken !== undefined)
+    return [
+      read,
+      `Crossref's record ${search.taken.doi} names a title, an author and a year the copy carries, so its citation is used`,
+    ]
+  return [
+    read,
+    "Crossref names no record whose title, author and year the copy carries, so the title read from the PDF stands",
+  ]
 }
 
 function originate(fields: Metadata.Fields, origin: unknown) {

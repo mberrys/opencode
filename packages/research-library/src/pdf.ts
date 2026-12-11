@@ -146,6 +146,28 @@ export async function blocks(bytes: Uint8Array, options: Options = {}): Promise<
 }
 
 /**
+ * The title a PDF's metadata gives: its Info dictionary's `Title` and its XMP packet's `dc:title`, each as written.
+ * Either may be a program's default or a stale template's, so it is a candidate to check, never the title itself.
+ */
+export async function metadata(bytes: Uint8Array): Promise<{ readonly info?: string; readonly xmp?: string }> {
+  const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs")
+  globalThis.pdfjsWorker ??= await import("pdfjs-dist/legacy/build/pdf.worker.mjs")
+  const task = getDocument({ data: new Uint8Array(bytes), disableFontFace: true, useSystemFonts: false, verbosity: 0 })
+  try {
+    const document = await task.promise
+    const found = await document.getMetadata()
+    const info = (found.info as { Title?: unknown } | undefined)?.Title
+    const xmp = found.metadata?.get("dc:title")
+    return {
+      ...(typeof info === "string" && info.trim() !== "" ? { info } : {}),
+      ...(typeof xmp === "string" && xmp.trim() !== "" ? { xmp } : {}),
+    }
+  } finally {
+    await task.destroy()
+  }
+}
+
+/**
  * Reads the scans on the given pages with the engine, a few pages at once, and puts each page's lines in its slot.
  * `scanned` is the pages that carry a scan (or one that cannot be read whole); `read` those the engine read.
  *

@@ -12,7 +12,7 @@ import { Pdf } from "../src/pdf.js"
 import { Polite } from "../src/polite.js"
 import { Receipt } from "../src/receipt.js"
 import { Workspace } from "../src/workspace.js"
-import { PAPER as PDF_PAPER } from "./fixture/pdf.js"
+import { makePdf, PAPER as PDF_PAPER } from "./fixture/pdf.js"
 
 // Every admission and commit flushes to disk, which is slow on Windows.
 setDefaultTimeout(30_000)
@@ -59,6 +59,28 @@ const OTHER = {
   type: "journal-article",
 }
 
+/** A PDF with no citation anywhere: a title in large type, its author and year, and a paragraph (#159). */
+const front = (title: readonly string[]) => [
+  ...title.map((line, index) => ({ size: 20, x: 72, y: 700 - index * 24, text: line })),
+  { size: 11, x: 72, y: 640, text: "Bruce Western" },
+  { size: 11, x: 72, y: 626, text: "Social Forces, 2011" },
+  { size: 11, x: 72, y: 600, text: "Union decline explains about a fifth of the rise in wage inequality since the" },
+  { size: 11, x: 72, y: 586, text: "nineteen seventies. The rest comes from changes in the returns to education." },
+  { size: 11, x: 72, y: 572, text: "Membership fell fastest in the private sector, among men without a degree." },
+]
+const TITLED = makePdf([front(["Union decline and", "wage inequality"])])
+const SIBLING = makePdf([front(["Bargaining power in", "postwar labour markets"])])
+// Its title is set in body type, so only the document information can give it.
+const INFO = makePdf(
+  [front(["Union decline and", "wage inequality"]).map((line) => (line.size === 20 ? { ...line, size: 11 } : line))],
+  undefined,
+  { Title: "Union decline and wage inequality" },
+)
+const TEMPLATE = makePdf([front(["Union decline and", "wage inequality"])], undefined, {
+  Title: "Microsoft Word - draft3_final.docx",
+})
+const searched: string[] = []
+
 // A real local server stands in for the web and for Crossref, so redirects and body limits go through real HTTP.
 const server = Bun.serve({
   port: 0,
@@ -66,6 +88,8 @@ const server = Bun.serve({
   fetch(request) {
     const url = new URL(request.url)
     const html = (body: string) => new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } })
+    const pdf = (body: Uint8Array) =>
+      new Response(new Blob([body as Uint8Array<ArrayBuffer>]), { headers: { "content-type": "application/pdf" } })
     const redirect = (to: string) => new Response(null, { status: 302, headers: { location: to } })
     if (url.pathname === "/paper") return html(HTML)
     if (url.pathname === "/note")
@@ -74,6 +98,16 @@ const server = Bun.serve({
     if (url.pathname === "/away") return redirect("http://localhost:1/elsewhere")
     if (url.pathname === "/loop") return redirect("/loop")
     if (url.pathname === "/big") return new Response("x".repeat(4096), { headers: { "content-type": "text/plain" } })
+    // Crossref's search by title (#159): the work and a sibling by the same author, or only the sibling.
+    if (url.pathname === "/works" && url.searchParams.has("query.bibliographic")) {
+      const query = url.searchParams.get("query.bibliographic")!
+      searched.push(query)
+      return Response.json({ message: { items: query.includes("wage inequality") ? [OTHER, WORK] : [OTHER] } })
+    }
+    if (url.pathname === "/pdf/titled") return pdf(TITLED)
+    if (url.pathname === "/pdf/sibling") return pdf(SIBLING)
+    if (url.pathname === "/pdf/info") return pdf(INFO)
+    if (url.pathname === "/pdf/template") return pdf(TEMPLATE)
     if (url.pathname === "/works/10.1093%2Fsf%2Fsoaa001") return Response.json({ message: WORK })
     if (url.pathname === "/works/10.1093%2Fsf%2Fbare")
       return Response.json({ message: { ...WORK, abstract: undefined } })
@@ -129,6 +163,8 @@ const agent = (overrides: Partial<Add.Options> = {}): Add.Options => ({
   render: false,
   // Whether Tesseract is installed must not change what a test sees; OCR has its own tests.
   ocr: false,
+  // Crossref is searched by a PDF's title only where a test asks for it (#159).
+  titleSearch: false,
   allow: (url) => {
     asked.push(url.href)
     return url.origin === origin
@@ -286,7 +322,10 @@ describe("adding an own file", () => {
     const lib = library()
     const added = await Add.add(lib.store, { file: file(lib.directory, "paper.pdf", PDF_PAPER) }, agent())
     expect(added.status).toBe("added")
-    expect(added.notes).toEqual(["6 running header, footer and page-number lines were left out"])
+    expect(added.notes).toEqual([
+      "6 running header, footer and page-number lines were left out",
+      'the PDF came with no title, so "Union decline and wage inequality" was taken from the largest type on its first page',
+    ])
     const representation = lib.store.graph().get(added.representation!, "representation")
     expect(representation.body.extractor).toEqual({ id: Pdf.ID, version: Pdf.VERSION })
     expect(representation.body.ocr).toBe(false)
@@ -550,7 +589,11 @@ describe("a DOI given with a copy (#55)", () => {
     expect(added.doi).toMatchObject({ verdict: "mismatch", needsReview: true, fields: ["title"] })
     const source = lib.store.graph().get(added.source, "source")
     expect(source.body.identifiers).toEqual([{ scheme: "doi-unverified", value: "10.1093/sf/other" }])
-    expect(source.body.fields.title).toBeUndefined()
+    // The title is the one read from the PDF itself (#159), never the DOI's.
+    expect(source.body.fields.title).toMatchObject({
+      value: "Union decline and wage inequality",
+      origin: { by: "file" },
+    })
     expect(added.notes.at(-1)).toContain("does not match the copy (title)")
     // The DOI's citation is kept in the verdict itself, so it can be checked again from the record alone.
     expect(verdictOf(lib, added).claimed.title).toBe("Unions and the welfare state in rich democracies")
@@ -682,6 +725,111 @@ describe("a DOI given with a copy (#55)", () => {
     const again = await Add.add(lib.store, { url: `${origin}/paper`, doi: "10.1093/sf/other" }, agent())
     expect(again.status).toBe("existing")
     expect(again.doi?.verdict).toBe("mismatch")
+  })
+})
+
+describe("a PDF with no citation (#159)", () => {
+  /** What library.pdf-title@1 recorded over the source. */
+  const titleRead = (lib: ReturnType<typeof library>, added: Add.Added) => {
+    const graph = lib.store.graph()
+    const found = graph
+      .ofKind("artifact")
+      .map((entry) => entry.revision)
+      .find(
+        (revision) =>
+          revision.kind === "artifact" &&
+          revision.body.transformation === "library.pdf-title@1" &&
+          revision.body.inputs.some((input) => input.objectId === added.source.objectId),
+      )
+    if (found?.kind !== "artifact") throw new Error("no title artifact")
+    return JSON.parse(new TextDecoder().decode(lib.store.readBlob(found.body.output.digest as Canonical.Digest)))
+  }
+
+  test("a bare PDF URL gets the title its largest type gives, from the copy, with how it was read", async () => {
+    const lib = library()
+    const added = await Add.add(lib.store, { url: `${origin}/pdf/titled` }, agent())
+    expect(added.status).toBe("added")
+    const graph = lib.store.graph()
+    const source = graph.get(added.source, "source")
+    const copy = graph.get(added.copy!, "copy")
+    expect(source.body.fields.title).toEqual({
+      value: "Union decline and wage inequality",
+      origin: { by: "file", copy: copy.body.blob },
+    })
+    const read = titleRead(lib, added)
+    expect(read).toMatchObject({ title: "Union decline and wage inequality", method: "layout" })
+    expect(read.search).toBeUndefined()
+    expect(added.notes).toContain(
+      'the PDF came with no title, so "Union decline and wage inequality" was taken from the largest type on its first page',
+    )
+    expect(lib.store.verify().ok).toBe(true)
+  })
+
+  test("a metadata title is taken when the text carries it, and a program's default never is", async () => {
+    const lib = library()
+    const info = await Add.add(lib.store, { url: `${origin}/pdf/info` }, agent())
+    expect(titleRead(lib, info)).toMatchObject({ title: "Union decline and wage inequality", method: "info" })
+    const template = await Add.add(lib.store, { url: `${origin}/pdf/template` }, agent())
+    const read = titleRead(lib, template)
+    expect(read).toMatchObject({ title: "Union decline and wage inequality", method: "layout" })
+    expect(read.candidates[0]).toEqual({
+      method: "info",
+      value: "Microsoft Word - draft3_final.docx",
+      outcome: "left: it is a file name",
+    })
+  })
+
+  test("Crossref's record found by the title is used only when the copy carries its title, author and year", async () => {
+    const lib = library()
+    searched.splice(0)
+    const added = await Add.add(lib.store, { url: `${origin}/pdf/titled` }, agent({ titleSearch: undefined }))
+    expect(searched).toEqual(["Union decline and wage inequality"])
+    const source = lib.store.graph().get(added.source, "source")
+    // The sibling paper by the same author came first; its title is not in the copy, so the work's record is taken.
+    expect(source.body.identifiers).toContainEqual({ scheme: "doi", value: "10.1093/sf/soaa001" })
+    expect(source.body.fields.title).toMatchObject({ origin: { by: "service", service: "crossref" } })
+    expect(source.body.fields["container-title"]).toMatchObject({ value: "Social Forces" })
+    expect(added.doi).toMatchObject({ doi: "10.1093/sf/soaa001", verdict: "match", needsReview: false })
+    const read = titleRead(lib, added)
+    expect(read.search).toMatchObject({ query: "Union decline and wage inequality", taken: "10.1093/sf/soaa001" })
+    expect(read.search.tried.map((each: { doi: string }) => each.doi)).toEqual([
+      "10.1093/sf/other",
+      "10.1093/sf/soaa001",
+    ])
+    expect(read.search.tried[0].verdict).not.toBe("match")
+    expect(lib.store.verify().ok).toBe(true)
+  })
+
+  test("with no record the copy carries, the title read from the PDF stands and no DOI is stored", async () => {
+    const lib = library()
+    const added = await Add.add(lib.store, { url: `${origin}/pdf/sibling` }, agent({ titleSearch: undefined }))
+    const source = lib.store.graph().get(added.source, "source")
+    expect(source.body.identifiers.filter((each) => each.scheme !== "url")).toEqual([])
+    expect(source.body.fields.title).toMatchObject({
+      value: "Bargaining power in postwar labour markets",
+      origin: { by: "file" },
+    })
+    expect(added.doi).toBeUndefined()
+    expect(added.notes).toContain(
+      "Crossref names no record whose title, author and year the copy carries, so the title read from the PDF stands",
+    )
+  })
+
+  test("a DOI given with the PDF is never searched for, and a page's own title is kept", async () => {
+    const lib = library()
+    searched.splice(0)
+    await Add.add(
+      lib.store,
+      { url: `${origin}/pdf/titled`, doi: "10.1093/sf/soaa001" },
+      agent({ titleSearch: undefined }),
+    )
+    const page = await Add.add(lib.store, { url: `${origin}/paper` }, agent({ titleSearch: undefined }))
+    expect(searched).toEqual([])
+    expect(lib.store.graph().get(page.source, "source").body.fields.title?.value).toBe(
+      "Union decline and wage inequality",
+    )
+    // Only a PDF with no title from a page or a registry is read for one.
+    expect(() => titleRead(lib, page)).toThrow("no title artifact")
   })
 })
 
