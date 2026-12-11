@@ -83,6 +83,10 @@ const server = Bun.serve({
     // Short titles (#150): fewer content words than Match.RULES.mainTitleWords.
     if (url.pathname === "/works/10.1093%2Fsf%2Fshort")
       return Response.json({ message: { ...WORK, title: ["Union decline"], DOI: "10.1093/sf/short" } })
+    if (url.pathname === "/works/10.1093%2Fsf%2Fundated")
+      return Response.json({
+        message: { ...WORK, title: ["Union decline"], DOI: "10.1093/sf/undated", issued: undefined },
+      })
     if (url.pathname === "/works/10.1093%2Fsf%2Fabsent")
       return Response.json({ message: { ...WORK, title: ["Wage gaps"], DOI: "10.1093/sf/absent" } })
     // A DOI DataCite registered (Zenodo's, arXiv's): Crossref does not know it.
@@ -629,9 +633,44 @@ describe("a DOI given with a copy (#55)", () => {
     expect(added.doi).toMatchObject({ verdict: "unchecked", needsReview: true })
     const note = added.notes.at(-1)!
     expect(note).toContain("its title has fewer than 3 content words")
-    expect(note).toContain("must also name its authors and year, and it does not name its authors or its year")
+    expect(note).toContain(
+      "must also name its authors and year, and it does not name its authors, and it does not name its year",
+    )
     expect(note).not.toContain("the copy has no title or text")
     expect(verdictOf(lib, added).fields.find((item: Match.Checked) => item.field === "title")?.short).toBe("found")
+  })
+
+  test("a short title names only what the copy's opening lacks, or that the DOI gives no year (#150)", async () => {
+    const opening = (year: string) =>
+      [
+        "Social Forces, " + year,
+        "",
+        "Bruce Western",
+        "",
+        "Union decline. A fifth of the rise in wage inequality.",
+      ].join("\n")
+    const lib = library()
+    const noYear = await Add.add(
+      lib.store,
+      {
+        file: file(lib.directory, "no-year.md", opening("").replace("Social Forces, ", "Social Forces")),
+        doi: "10.1093/sf/short",
+      },
+      agent(),
+    )
+    expect(noYear.doi).toMatchObject({ verdict: "unchecked" })
+    expect(noYear.notes.at(-1)).toContain("and it does not name its year")
+    expect(noYear.notes.at(-1)).not.toContain("does not name its authors")
+    // A DOI whose record has no year: the note blames the record, not the copy.
+    const other = library()
+    const undated = await Add.add(
+      other.store,
+      { file: file(other.directory, "undated.md", opening("2011")), doi: "10.1093/sf/undated" },
+      agent(),
+    )
+    expect(undated.doi).toMatchObject({ verdict: "unchecked" })
+    expect(undated.notes.at(-1)).toContain("and the DOI's record gives no year to look for")
+    expect(undated.notes.at(-1)).not.toContain("it does not name")
   })
 
   test("a short title missing from the copy says so, not that the copy has no text (#150)", async () => {

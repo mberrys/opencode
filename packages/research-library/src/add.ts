@@ -1188,16 +1188,22 @@ function noteOf(checked: Checked, fields: readonly string[], kept: string | unde
   if (checked.verdict === "mismatch")
     return `the DOI ${doi} does not match the copy (${failed}): one of them is another work. Its citation was not used, the DOI is kept as ${UNVERIFIED}, and the source needs review`
   const short = checked.compared?.fields.find((item) => item.field === "title")?.short
-  // Name what the copy lacked: the DOI's authors, its year, or both (a field the DOI does not give counts as lacking).
-  const lacking = (["author", "year"] as const)
-    .filter((field) => !checked.compared?.fields.some((item) => item.field === field && item.result === "match"))
-    .map((field) => (field === "author" ? "its authors" : "its year"))
-    .join(" or ")
+  // Why the authors and the year were not both found: the copy lacks one, names another year (a year that disagrees
+  // alone does not make a mismatch), or the DOI's record gives none to look for, which no copy could fix.
+  const gaps = (["author", "year"] as const).flatMap((field) => {
+    const name = field === "author" ? "its authors" : "its year"
+    const item = checked.compared?.fields.find((candidate) => candidate.field === field)
+    if (item === undefined) return [`the DOI's record gives no ${field === "author" ? "authors" : "year"} to look for`]
+    if (item.result === "match") return []
+    if (item.result === "mismatch") return [`the copy names another year than the DOI's`]
+    return [`it does not name ${name}`]
+  })
+  const lacking = gaps.join(", and ")
   const why =
     lookup !== "unknown" && "error" in lookup
       ? lookup.error
       : short === "found"
-        ? `its title has fewer than ${Match.RULES.mainTitleWords} content words, so the copy's opening must also name its authors and year, and it does not name ${lacking}`
+        ? `its title has fewer than ${Match.RULES.mainTitleWords} content words, so the copy's opening must also name its authors and year, and ${lacking}`
         : short === "missing"
           ? `its title has fewer than ${Match.RULES.mainTitleWords} content words and is not in the copy's opening`
           : "the copy has no title or text to compare"
