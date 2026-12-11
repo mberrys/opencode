@@ -451,6 +451,18 @@ describe("platforms known by their URLs", () => {
     ])
   })
 
+  test("a tag's ampersand entities are decoded once, never twice", () => {
+    const found = (content: string) =>
+      Resolve.candidates(
+        `<head><meta name="citation_pdf_url" content="${content}"></head>`,
+        new URL("https://x.example/article"),
+      ).map((each) => each.url.href)
+    for (const amp of ["&amp;", "&#38;", "&#038;", "&#x26;", "&#X26;"])
+      expect(found(`https://x.example/a.pdf?a=1${amp}b=2`)).toEqual(["https://x.example/a.pdf?a=1&b=2"])
+    // `&amp;#38;` is the text `&#38;`: its `#` starts the fragment. Decoding it again read it as `&` (CodeQL alert 112).
+    expect(found("https://x.example/a.pdf?a=1&amp;#38;b=2")).toEqual(["https://x.example/a.pdf?a=1&#38;b=2"])
+  })
+
   test("a page that describes no work keeps its own text: its links to .pdf files are references, not its full text", () => {
     const base = new URL("https://wiki.example/wiki/OCR")
     const article = `<head><title>OCR</title></head><body><p>Text.</p><a href="https://charts.example/U2440.pdf">Unicode chart</a></body>`
