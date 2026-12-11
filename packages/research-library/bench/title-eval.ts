@@ -47,7 +47,7 @@ for (let i = 0; i < args.length; i += 2) {
     const file = path.join(args[i]!, row[at("file")]!)
     if (!fs.existsSync(file)) continue
     // Markup in a manifest title (`<i>`) is not part of it; placeholder titles are no truth to score against.
-    const truth = row[at("title")]!.replace(/<[^>]+>/g, "")
+    const truth = row[at("title")]!.replace(/<[^>]*>/g, "").replace(/[<>]/g, "")
     if (/^(article|review)$/i.test(truth) || /\(pages \d+-\d+\)$/.test(truth)) continue
     const bytes = new Uint8Array(fs.readFileSync(file))
     const [meta, read] = await Promise.all([Pdf.metadata(bytes).catch(() => ({})), Pdf.blocks(bytes)])
