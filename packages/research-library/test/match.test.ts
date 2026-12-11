@@ -181,6 +181,14 @@ describe("a DOI's citation against a copy's opening text", () => {
     })
     expect(scattered.verdict).toBe("unchecked")
     expect(scattered.fields.find((item) => item.field === "title")?.short).toBe("missing")
+    // Inside another word is not the phrase: "Art" is not in "Party", even with the author and year beside it.
+    const inside = Match.compare(
+      "10.22439/fs.v0i5.1403",
+      { ...short, title: "Art", author: [{ family: "Smith", given: "Jo" }], issued: { "date-parts": [[2020]] } },
+      { fields: {}, text: "Party organization Smith 2020" },
+    )
+    expect(inside.verdict).toBe("unchecked")
+    expect(inside.fields.find((item) => item.field === "title")?.short).toBe("missing")
   })
 
   test("a surname missing from the text proves nothing", () => {

@@ -84,7 +84,8 @@ export const proxied = () =>
  * read, so an address in one is treated as proxied: it goes unpinned, as every host did before.
  */
 export function bypassed(url: URL) {
-  const list = env("NO_PROXY", "no_proxy")
+  // Bun reads a nonempty lowercase `no_proxy` first, so routing and this check follow the same list.
+  const list = env("no_proxy", "NO_PROXY")
   if (list === undefined) return false
   const host = url.hostname
     .replace(/^\[|\]$/g, "")
@@ -124,7 +125,7 @@ export const viaProxy = (url: URL) => proxied() && !bypassed(url)
  * True when some fetches skip pinning in this process: a proxy is set and `NO_PROXY` does not send every host direct.
  * An unattended run says so, since DNS rebinding protection is then the proxy's to give.
  */
-export const rebindingOff = () => proxied() && !entries(env("NO_PROXY", "no_proxy") ?? "").includes("*")
+export const rebindingOff = () => proxied() && !entries(env("no_proxy", "NO_PROXY") ?? "").includes("*")
 
 /** Runs `work` with its fetches pinned to the addresses they checked. */
 export function run<T>(guard: Guard, work: () => Promise<T>): Promise<T> {

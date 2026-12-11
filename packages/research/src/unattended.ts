@@ -275,7 +275,8 @@ export const install = Effect.fn("ResearchUnattended.install")(function* (
           // The cap counts works asked for, added or not: the request is what a host sees.
           const run = yield* runOrRoot(event.sessionID)
           const limit = yield* Effect.sync(() => adds(store(), run.run))
-          const used = added.get(run.key) ?? 0
+          // The count lives in this process; a run resumed after a restart starts from the adds its record holds.
+          const used = Math.max(added.get(run.key) ?? 0, yield* Effect.sync(() => recordedAdds(store(), run.run)))
           if (used + works.length > limit)
             return yield* refuse(
               [`${used + works.length} of ${limit}`],
@@ -368,6 +369,20 @@ export function seen(store: Store.Reader, doi: string, extra: ReadonlySet<string
     if (named.includes(wanted)) return true
   }
   return Find.mentions(store, wanted)
+}
+
+/** The library adds a run's record holds: one library.add receipt for each work it asked for and the library took. */
+export function recordedAdds(store: Store.Reader, run: string) {
+  if (run === "none") return 0
+  return store
+    .graph()
+    .inRun(run)
+    .filter(
+      (entry) =>
+        entry.revision.kind === "receipt" &&
+        entry.revision.body.step.kind === "tool" &&
+        entry.revision.body.step.tool === "library.add",
+    ).length
 }
 
 /**

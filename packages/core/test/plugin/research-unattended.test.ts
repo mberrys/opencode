@@ -617,6 +617,13 @@ describe("an unattended research run", () => {
       // for only so many, and the refusal past the cap is kept as a denial. Before a protocol, the cap is the deep run's.
       const limit = Unattended.adds({ graph: () => ({ inRun: () => [] }) } as never, "none")
       expect(limit).toBe(192)
+      // A run resumed after a restart counts from the adds its record holds, not from zero.
+      const receipt = (tool: string) => ({ revision: { kind: "receipt", body: { step: { kind: "tool", tool } } } })
+      const held = {
+        graph: () => ({ inRun: () => [receipt("library.add"), receipt("library.add"), receipt("library.find")] }),
+      } as never
+      expect(Unattended.recordedAdds(held, "run_1")).toBe(2)
+      expect(Unattended.recordedAdds(held, "none")).toBe(0)
       const many = (session: string, count: number, from: number) =>
         hooks
           .trigger("tool", "execute.before", {

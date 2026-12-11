@@ -146,8 +146,18 @@ function titleInText(claimed: string, text: readonly string[]): Result {
  * supervised") is one word in the text and two in the citation.
  */
 function phrase(wanted: readonly string[], text: readonly string[]) {
+  if (wanted.length === 0) return false
   if (` ${text.join(" ")} `.includes(` ${wanted.join(" ")} `)) return true
-  return text.join("").includes(wanted.join(""))
+  // Joined, the run must still start and end on the text's word boundaries: "art" is not in "party".
+  const target = wanted.join("")
+  for (let start = 0; start < text.length; start++) {
+    let joined = ""
+    for (let end = start; end < text.length && joined.length < target.length; end++) {
+      joined += text[end]
+      if (joined === target) return true
+    }
+  }
+  return false
 }
 
 function authors(

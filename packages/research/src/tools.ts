@@ -1163,7 +1163,9 @@ export const install = Effect.fn("ResearchTools.install")(function* (
             output: result,
             content:
               result.protocol === undefined
-                ? "no protocol yet: write one with research_protocol"
+                ? ["no protocol yet: write one with research_protocol", result.rebinding === "off" ? REBINDING_OFF : ""]
+                    .filter((line) => line !== "")
+                    .join("\n")
                 : [
                     `${result.question}: ${result.claims} claims, ${result.gaps} gaps`,
                     `asked ${result.account.asked.length}: ${result.account.answered.length} answered, ${result.account.disclosed.length} disclosed, ${result.account.missing.length} neither`,
