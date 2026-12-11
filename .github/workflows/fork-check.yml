@@ -22,7 +22,8 @@ permissions:
 jobs:
   check:
     name: lint, typecheck and changed-package tests
-    if: ${{ github.repository != 'anomalyco/opencode' && !github.event.pull_request.draft }}
+    # Drafts run too: auto-queue marks a draft ready once its checks pass.
+    if: ${{ github.repository != 'anomalyco/opencode' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
