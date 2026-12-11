@@ -11,13 +11,13 @@ works on one site still wait their turn, and one failing does not stop the rest.
 source, a copy of the bytes, and the text extracted from them, as far as each could be had. Identical bytes resolve to
 the source that already holds them.
 
-| Result          | Meaning                                                                       |
-| --------------- | ----------------------------------------------------------------------------- |
-| `added`         | Full-text copy and its text.                                                  |
-| `abstract-only` | Only the abstract could be had.                                               |
-| `metadata-only` | No copy could be had; the citation is kept.                                   |
-| `no-text`       | The copy is stored but has no text: a scanned PDF that OCR could not read.    |
-| `existing`      | These bytes were already in the library.                                      |
+| Result          | Meaning                                                                    |
+| --------------- | -------------------------------------------------------------------------- |
+| `added`         | Full-text copy and its text.                                               |
+| `abstract-only` | Only the abstract could be had.                                            |
+| `metadata-only` | No copy could be had; the citation is kept.                                |
+| `no-text`       | The copy is stored but has no text: a scanned PDF that OCR could not read. |
+| `existing`      | These bytes were already in the library.                                   |
 
 A work held only as an abstract or without text is fetched again on a later add, since a fuller copy may now exist.
 
@@ -91,11 +91,11 @@ answer and each record's result, and the thresholds (`Title.RULES`).
 
 Measured with `bench/title-eval.ts` and `bench/title-search-eval.ts` (Dec 2026):
 
-| Set                                                     | Title right | Partial | Wrong | None |
-| ------------------------------------------------------- | ----------- | ------- | ----- | ---- |
-| C3 corpus, 41 PDFs with known titles (rules tuned here) | 25          | 2       | 1     | 13   |
-| 24 arXiv PDFs, untouched while tuning                   | 24          | 0       | 0     | 0    |
-| The same 24, layout only (metadata ignored)             | 16          | 4       | 3     | 1    |
+| Set                                                                                 | Title right | Partial | Wrong | None |
+| ----------------------------------------------------------------------------------- | ----------- | ------- | ----- | ---- |
+| C3 corpus, 41 PDFs with known titles (rules tuned here, and on 24 other arXiv PDFs) | 25          | 2       | 1     | 13   |
+| 24 arXiv PDFs, untouched while tuning                                               | 24          | 0       | 0     | 0    |
+| The same 24, layout only (metadata ignored)                                         | 16          | 4       | 3     | 1    |
 
 On the C3 PDFs with known DOIs (40), the search found the right DOI for 16 and a wrong one for none. Known limits: a
 bilingual paper's first title may be the one not registered; the layout rule can run a title into an author line set
