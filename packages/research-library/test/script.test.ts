@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import { CodeMode, Tool } from "@opencode/codemode"
 import { Canonical } from "@opencode/research-record"
 import { Replay, Store } from "@opencode/research-store"
@@ -200,6 +201,33 @@ return await Promise.all([chain("a"), chain("b")])`,
     keep(other, { ...logged, code: logged.code.replace('address: "b"', 'address: "c"') })
     const answer = await replay(other)
     expect(answer.entries[0].status).toBe("mismatch")
+  })
+
+  test("a missing call output file is a mismatch that names it, even when the program would catch the failure", async () => {
+    const store = open()
+    const directory = made.at(-1)!
+    // The program's result is the same whether the read succeeds or fails, so only the file check can catch it.
+    const logged = await run(`let done = "no"
+try { await tools.library.read({ address: "b" }); done = "yes" } catch { done = "yes" }
+return done`)
+    const written = keep(store, logged)
+    const step = store.graph().get(written.receipt, "receipt").body.step
+    if (step.kind !== "script" || !("digest" in step.calls[0].output)) throw new Error("no logged output")
+    const output = step.calls[0].output.digest
+    store.close()
+    opened.splice(opened.indexOf(store), 1)
+    const db = new Database(path.join(directory, ".research", "record.db"))
+    db.query("DELETE FROM blobs WHERE digest = ?").run(output)
+    db.close()
+
+    const reader = Store.openReadOnly(directory)
+    try {
+      const entry = (await Replay.runAsync(reader, { script: Script.replay })).entries[0]
+      expect(entry.status).toBe("mismatch")
+      expect(entry.detail).toContain("cannot be read")
+    } finally {
+      reader.close()
+    }
   })
 
   test("a script that reads the clock, calls an extension or searches the catalog is unverifiable, never a pass", async () => {
