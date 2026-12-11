@@ -137,7 +137,15 @@ describe("quoting and claiming", () => {
 
   test("an address past the end of its paragraph is refused, not quoted from its first sentence", async () => {
     const lib = await project()
-    expect(() => Evidence.quote(lib.store, call(), { address: `${lib.short}:1/p1/s9` })).toThrow("no sentence at")
+    expect(() => Evidence.quote(lib.store, call(), { address: `${lib.short}:1/p1/s9` })).toThrow(
+      /no sentence at .*: paragraph p1 holds sentences s\d+ to \d+/,
+    )
+    expect(() => Evidence.quote(lib.store, call(), { address: `${lib.short}:1/p99/s1` })).toThrow(
+      /section 1 holds paragraphs p\d+ to \d+/,
+    )
+    expect(() => Evidence.quote(lib.store, call(), { address: `${lib.short}:99/p1/s1` })).toThrow(
+      "the text has no section 99",
+    )
   })
 
   test("an agent may claim only from a fragment its own session cut", async () => {
