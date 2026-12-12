@@ -1320,7 +1320,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("round-trips an advisor consultation, whose advice is encrypted", () =>
     Effect.gen(function* () {
-      const compatible = LanguageModel.make({
+      const compatible = languageModel({
         id: "custom-model",
         provider: "custom-anthropic",
         api: Api.http({
