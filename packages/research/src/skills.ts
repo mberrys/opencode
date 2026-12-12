@@ -57,6 +57,13 @@ const unquote = (value: string) => {
   return text
 }
 
+/**
+ * `text` with every CRLF or lone CR line ending as LF. A checkout with `core.autocrlf` turns a skill's files to CRLF,
+ * and a skill's pin hashes its text, so the same skill must read the same on every platform: parse and pin the
+ * normalized text, never the bytes the checkout happened to write.
+ */
+export const lf = (text: string) => text.replace(/\r\n?/g, "\n")
+
 /** A `key: value` line split at its first colon, or `undefined` when the key does not match `name`. No backtracking. */
 function pair(line: string, name: RegExp): readonly [string, string, string] | undefined {
   const colon = line.indexOf(":")
@@ -79,7 +86,7 @@ export function parse(folder: string, files: Readonly<Record<string, string>>): 
   for (const path of Object.keys(files))
     if (path !== "SKILL.md" && !/^references\/[A-Za-z0-9._-]+\.md$/.test(path))
       fail(`${path} is not SKILL.md or a references/*.md file; a method skill holds text only`)
-  const text = files["SKILL.md"] ?? fail("it has no SKILL.md")
+  const text = lf(files["SKILL.md"] ?? fail("it has no SKILL.md"))
   const match = /^---\n([\s\S]*?)\n---\n\n?/.exec(text) ?? fail("SKILL.md does not open with --- frontmatter ---")
   const top = new Map<string, string>()
   const meta = new Map<string, string>()
@@ -117,7 +124,7 @@ export function parse(folder: string, files: Readonly<Record<string, string>>): 
     Object.keys(files)
       .filter((path) => path !== "SKILL.md")
       .toSorted()
-      .map((path) => [path, files[path].replace(/\n$/, "")]),
+      .map((path) => [path, lf(files[path]).replace(/\n$/, "")]),
   )
   return {
     id: folder,

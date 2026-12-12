@@ -23,6 +23,7 @@ import {
   skills,
   sources,
 } from "../src/skills.js"
+import { FILES } from "../src/skill-files.js"
 import { Tools } from "../src/tools.js"
 
 /** The pins every receipt carried before the skills moved to SKILL.md files (#176): moving them changes none. */
@@ -103,6 +104,24 @@ describe("the skill registry", () => {
       body: "# Method\n\nDo the thing.",
       references: { "references/terms.md": "# Terms" },
     })
+  })
+
+  test("reads a Windows checkout's CRLF files as the same skills, under the same pins", () => {
+    const crlf = (text: string) => text.replace(/\r?\n/g, "\r\n")
+    for (const entry of FILES) {
+      const files = Object.fromEntries(Object.entries(entry.files).map(([path, text]) => [path, crlf(text)]))
+      expect(Object.values(files)[0]).toContain("\r\n")
+      const skill = parse(entry.folder, files)
+      expect(skill).toEqual(find(entry.folder)!)
+      const digest = BEFORE[entry.folder as keyof typeof BEFORE]
+      if (digest === undefined) continue
+      const pin = Skill.prepare({ name: skill.id, files: { "SKILL.md": skill.body, ...skill.references } }).pin
+      expect(pin).toEqual({ name: skill.id, digest })
+    }
+    const front = 'name: map-it\ndescription: "Map it."\nmetadata:\n  research/roles: research'
+    const lone = parse("map-it", { "SKILL.md": file(front).replace(/\n/g, "\r") })
+    expect(lone).toEqual(parse("map-it", { "SKILL.md": file(front) }))
+    expect(lone.body).not.toContain("\r")
   })
 
   test("refuses a skill that tries to add tools or holds anything but text", () => {
