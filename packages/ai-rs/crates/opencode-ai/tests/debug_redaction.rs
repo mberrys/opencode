@@ -21,14 +21,8 @@ fn compiled_request_debug_does_not_print_the_api_key() {
         .compile_request(&Request::prompt(model, "hi"))
         .expect("compiles");
     let debug = format!("{compiled:?}");
-    assert!(
-        !debug.contains("SECRET123"),
-        "Debug leaked the key"
-    );
-    assert!(
-        debug.contains("<redacted>"),
-        "Debug should show <redacted>"
-    );
+    assert!(!debug.contains("SECRET123"), "Debug leaked the key");
+    assert!(debug.contains("<redacted>"), "Debug should show <redacted>");
 }
 
 #[test]
@@ -171,9 +165,6 @@ fn http_options_and_provider_debug_redact_headers_and_query_keys() {
     let model = provider.build().model("gpt-5.4");
     let model_debug = format!("{model:?}");
     for needle in ["builder-SECRET1", "builder-SECRET2", "builder-SECRET3"] {
-        assert!(
-            !model_debug.contains(needle),
-            "Model Debug leaked {needle}"
-        );
+        assert!(!model_debug.contains(needle), "Model Debug leaked {needle}");
     }
 }

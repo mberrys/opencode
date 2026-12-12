@@ -786,7 +786,9 @@ test("needs 19 rows at 60 columns to show the field and submit", async () => {
   expect(frame).toMatch(/submit/i)
 
   await using short = await renderOAuth({ paste: true, notice: GOOGLE_NOTICE, newDesigns: true, width: 60, height: 18 })
-  const clipped = await short.app.waitForFrame((frame) => frame.includes("Redirect URL") && frame.includes("human review"))
+  const clipped = await short.app.waitForFrame(
+    (frame) => frame.includes("Redirect URL") && frame.includes("human review"),
+  )
   expect(clipped).not.toMatch(/submit/i)
 })
 

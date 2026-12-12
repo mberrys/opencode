@@ -35,7 +35,9 @@ function hostSettings(specifier: string): Record<string, unknown> {
   return {}
 }
 
-function attempt<A>(fn: () => A): { readonly ok: true; readonly value: A } | { readonly ok: false; readonly error: string } {
+function attempt<A>(
+  fn: () => A,
+): { readonly ok: true; readonly value: A } | { readonly ok: false; readonly error: string } {
   try {
     return { ok: true, value: fn() }
   } catch (error) {
@@ -142,7 +144,6 @@ async function probeAuthKind(
 const UNSAFE_JS_CHAR_MAP: Readonly<Record<string, string>> = {
   "<": "\\u003C",
   ">": "\\u003E",
-  "/": "\\u002F",
   "\b": "\\b",
   "\f": "\\f",
   "\n": "\\n",
@@ -154,7 +155,7 @@ const UNSAFE_JS_CHAR_MAP: Readonly<Record<string, string>> = {
 }
 
 function escapeUnsafeChars(str: string): string {
-  return str.replace(/[<>/\b\f\n\r\t\0\u2028\u2029]/g, (char) => UNSAFE_JS_CHAR_MAP[char] ?? char)
+  return str.replace(/[<>\b\f\n\r\t\0\u2028\u2029]/g, (char) => UNSAFE_JS_CHAR_MAP[char] ?? char)
 }
 
 function format(rows: readonly GeneratedSpec[]): string {
@@ -191,7 +192,9 @@ export async function check(): Promise<readonly string[]> {
     .text()
     .catch(() => undefined)
   if (actual === expected) return []
-  return ["packages/core/src/provider-packages.generated.ts is out of date; run `bun run --cwd packages/core script/provider-packages.ts`"]
+  return [
+    "packages/core/src/provider-packages.generated.ts is out of date; run `bun run --cwd packages/core script/provider-packages.ts`",
+  ]
 }
 
 if (import.meta.main) {
