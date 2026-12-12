@@ -1664,7 +1664,7 @@ const OpenItem = Schema.Struct({
 
 const StatusOutput = Schema.Struct({
   protocol: Schema.optional(Schema.String),
-  /** Each search provider the run's receipts show answering, with its searches and works (#173). */
+  /** Each search provider the run's receipts show answering, with its searches and works. */
   searched: Schema.Array(
     Schema.Struct({ provider: Provider, name: Schema.String, calls: Schema.Number, works: Schema.Number }),
   ),
@@ -1677,7 +1677,7 @@ const StatusOutput = Schema.Struct({
   question: Schema.optional(Schema.String),
   claims: Schema.Number,
   gaps: Schema.Number,
-  /** The run's screening counts under its protocol (#171), as a PRISMA 2020 flow diagram reports them. */
+  /** The run's screening counts under its protocol, as a PRISMA 2020 flow diagram reports them. */
   screening: Schema.optional(ScreenCounts),
   open: Schema.Array(OpenItem),
   unfinished: Schema.Array(OpenItem),

@@ -759,7 +759,7 @@ export function status(graph: Graph.Graph, run: string, now = new Date(), usage?
     open: budget.over ? bare : [...owed, ...bare],
     unfinished: budget.over ? owed : [],
     budget,
-    // The PRISMA-style counts under the run's protocol (#171): added, included, excluded, unsure and unscreened.
+    // The PRISMA-style counts under the run's protocol: added, included, excluded, unsure and unscreened.
     ...(protocol === undefined ? {} : { screening: Screening.counts(graph, run)! }),
   }
 }
@@ -1044,7 +1044,7 @@ export async function check(store: Store.Store, run: string | undefined) {
 export function replay(store: Store.Reader, run: string | undefined) {
   return Replay.runAsync(store, {
     script: Replay.engines(Compute.replay, Script.replay),
-    // A search reads its stored answers again (#173): the works it recorded must be the ones they list.
+    // A search reads its stored answers again: the works it recorded must be the ones they list.
     recheck: Searched.recheck,
     rerun: (tool, version, input) =>
       Integrity.rerun(store)(tool, version, input) ?? Ratings.rerun(store)(tool, version, input),

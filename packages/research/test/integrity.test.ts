@@ -334,7 +334,7 @@ describe("the integrity check before an answer", () => {
     ).not.toThrow()
   })
 
-  test("names only the databases whose answers the run's receipts hold (version 7, #173)", async () => {
+  test("names only the databases whose answers the run's receipts hold (version 7)", async () => {
     expect(Integrity.VERSION).toBe("8")
     const lib = await run()
     // A library_find receipt as the tool writes it: Europe PMC answered, ClinicalTrials.gov did not.
@@ -401,7 +401,7 @@ describe("the integrity check before an answer", () => {
     ])
   })
 
-  test("reads every database a method sentence lists, and replays older versions with the cut they ran (#181)", async () => {
+  test("reads every database a method sentence lists, and replays older versions with the cut they ran", async () => {
     // A comma list, "and", "or", the Oxford comma, dotted names and a passive list: every item is read.
     const lists: [string, string[]][] = [
       ["We searched PubMed, Scopus and OpenAlex.", ["PubMed", "Scopus", "OpenAlex"]],

@@ -64,7 +64,7 @@ answer lists the checks it passed. Only
 the lead starts a run: `research_protocol` has its own permission, which the reader, critic and writer are not given,
 and it refuses a session that works in its parent's run.
 
-Screening (#171) checks each source a run added against the eligibility criteria its protocol fixed before the first
+Screening checks each source a run added against the eligibility criteria its protocol fixed before the first
 search, as a systematic review does (PRISMA 2020, Page et al., BMJ 2021, doi:10.1136/bmj.n71). `library_screen` takes up
 to 50 sources the run added and a call, include, exclude or unsure, with a reason (an exclusion must give one), and
 writes one `screening` judgment per source against the protocol, in one commit. It refuses a run with no protocol, a
@@ -185,7 +185,7 @@ Research agents compact at about 400k tokens of context (see [orchestrator.md](o
 
 ### Search providers
 
-`library_find` searches one or more providers (#173):
+`library_find` searches one or more providers:
 
 | Provider          | What it indexes                                                                       |
 | ----------------- | ------------------------------------------------------------------------------------- |

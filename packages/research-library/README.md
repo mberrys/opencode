@@ -246,7 +246,7 @@ so adding a work never changes an address already written down. A sentence's add
 `Find.warm` decodes every text in the background when a record opens, so the first search is as fast as later ones.
 `bench/scale.ts` checks search and grep over 1,000 works and 10 million words.
 
-## Searching providers (`Search`, `Searched`, `Trial`, #173)
+## Searching providers (`Search`, `Searched`, `Trial`)
 
 `Search.find` asks one provider, or in `auto` the chain OpenAlex, Crossref, Semantic Scholar; `Search.findAll` asks
 several at once and keeps each one's answer, one failing not stopping the rest. Providers: `openalex`, `crossref`,

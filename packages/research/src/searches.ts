@@ -15,7 +15,7 @@ export interface Tally {
 }
 
 /**
- * The providers `receipts` show answering a search (#173), from each `library.find` receipt's stored output, in the
+ * The providers `receipts` show answering a search, from each `library.find` receipt's stored output, in the
  * order of `Search.PROVIDERS`. A provider asked but not answering is not counted: a method sentence names only the
  * databases whose answers the record holds. A Code Mode program's searches are counted from the find receipts its
  * calls wrote, never twice from its script receipt.

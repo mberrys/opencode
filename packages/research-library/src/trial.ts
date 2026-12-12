@@ -7,7 +7,7 @@ import type { Metadata } from "./metadata.js"
 import { Search } from "./search.js"
 
 /**
- * A ClinicalTrials.gov registration as a source (#173). A registration is not a paper: it is a dataset (CSL type
+ * A ClinicalTrials.gov registration as a source. A registration is not a paper: it is a dataset (CSL type
  * `dataset`) whose copy is the registry's own record, its JSON exactly as served, and whose text is that record's
  * fields laid out as sections (summary, design, interventions, outcomes, eligibility), so a quote cites the registry's
  * words by address like any other text. Trials matter because a search of journals alone misses unpublished and

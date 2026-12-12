@@ -7,7 +7,7 @@ import { Receipt } from "./receipt.js"
 import { Search } from "./search.js"
 
 /**
- * How a search is kept in the record (#173), so that a recheck needs no network and the method can name every
+ * How a search is kept in the record, so that a recheck needs no network and the method can name every
  * database a run searched.
  *
  * Each provider's raw answer is stored as a blob, written as a program `artifact` with no inputs (as a skill's files

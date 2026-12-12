@@ -39,13 +39,13 @@ import { Searches } from "./searches.js"
  * reports): a name none of the cited sources' authors bears passes when the claim's quotes contain it and the sentence
  * says the finding is reported ("as reported in", "according to", "cited by"). Version 5 receipts replay as version 5.
  *
- * Version 7 lets the method check read which databases the run searched (#173): library_find can search OpenAlex,
+ * Version 7 lets the method check read which databases the run searched: library_find can search OpenAlex,
  * Crossref, Semantic Scholar, Europe PMC and ClinicalTrials.gov, one or several per call, and its receipts store each
  * provider's answer. A sentence that says the run searched one of them passes only when a receipt shows that
  * provider answering; naming any other database is still a finding. Version 6 receipts replay as version 6, where
  * only OpenAlex counted as searched.
  *
- * Version 7 also reads every database a method sentence lists (#181). Earlier versions cut the list at the first comma
+ * Version 7 also reads every database a method sentence lists. Earlier versions cut the list at the first comma
  * or full stop, so "we searched PubMed, Scopus and OpenAlex" checked only PubMed and ClinicalTrials.gov arrived as
  * "ClinicalTrials". From version 7 the list runs to a clause boundary (`;`, `:`, a full stop that ends the sentence, a
  * comma before a new clause) and is split at commas, "and", "or" and the Oxford comma; a passive list ("PubMed and
@@ -551,7 +551,7 @@ const SEARCHED =
 const PASSIVE = /((?:[A-Z][\w-]*\s?){1,4})\s+(?:was|were)\s+searched\b/g
 
 /**
- * Version 7 on (#181): the same opening, but the list runs past commas and dotted names ("ClinicalTrials.gov") to a
+ * Version 7 on: the same opening, but the list runs past commas and dotted names ("ClinicalTrials.gov") to a
  * clause boundary. A comma ends it only before a new clause, which `CLAUSE` decides. A list never opens with a
  * preposition, so "searched in May" names no database.
  */
@@ -575,7 +575,7 @@ const PASSIVE_REACH = 240
 
 /**
  * The databases a sentence says the run searched, as written. Version 6 and earlier cut each list at the first comma
- * or full stop, as they ran; version 7 on reads the whole list (#181).
+ * or full stop, as they ran; version 7 on reads the whole list.
  */
 export function searchedNames(text: string, version: Version = VERSION): string[] {
   const flat = spaced(text)

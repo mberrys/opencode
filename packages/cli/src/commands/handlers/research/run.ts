@@ -120,7 +120,7 @@ export default Runtime.handler(
         const receipts = new Set(
           runs.flatMap((item) => Evidence.denials(reader, item.run).map((denial) => denial.receipt)),
         )
-        // Each run's screening counts under its protocol (#171), the numbers a PRISMA-style flow reports.
+        // Each run's screening counts under its protocol, the numbers a PRISMA-style flow reports.
         const screening = runs.flatMap((item) => {
           const counts = Screening.counts(reader.graph(), item.run)
           return counts === undefined || counts.added === 0 ? [] : [`run ${short(item.run)} ${Screening.line(counts)}`]

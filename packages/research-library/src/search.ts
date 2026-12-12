@@ -19,7 +19,7 @@ import { Fetch } from "./fetch.js"
  */
 
 /**
- * The providers a search can ask (#173). The first three are general scholarly indexes and form the `auto` chain
+ * The providers a search can ask. The first three are general scholarly indexes and form the `auto` chain
  * (`SOURCES`). Europe PMC indexes the life sciences (PubMed, PMC, preprints, patents and guidelines), and
  * ClinicalTrials.gov registers trials, which journal indexes miss when a trial is unpublished or still running. No
  * single database retrieves every included reference of a review (Bramer et al. 2017, doi:10.1186/s13643-017-0644-y),

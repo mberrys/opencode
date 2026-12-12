@@ -6,7 +6,7 @@ import type { Store } from "@opencode/research-store"
 import { Integrity } from "./integrity.js"
 
 /**
- * Screening (#171): each source a run added is checked against the eligibility criteria its protocol fixed before the
+ * Screening: each source a run added is checked against the eligibility criteria its protocol fixed before the
  * first search, and the call is recorded as a `screening` judgment on the source and the protocol. The counts at each
  * stage are what a PRISMA 2020 flow diagram reports (Page et al., BMJ 2021;372:n71, doi:10.1136/bmj.n71): records
  * identified, screened, excluded with reasons, and included. Without them a run cannot honestly be called a systematic
