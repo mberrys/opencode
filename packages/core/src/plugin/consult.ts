@@ -108,7 +108,7 @@ export function advisorFor(
 }
 
 export const DESCRIPTION = [
-  "Ask a stronger reviewer model for advice. It takes no required input: your whole conversation so far (the task, every tool call and result, what you have written) is forwarded to it, and its advice comes back as this tool's result.",
+  "Ask a stronger reviewer model for advice. It takes no required input: your conversation up to your previous step (the task, earlier tool calls and results, what you wrote in earlier steps) is forwarded to it, and its advice comes back as this tool's result. It does not see the step you call it from: put anything from this step that it needs in `question`.",
   "Call it before substantive work: after orienting (finding files, fetching a source, listing what is there), and before you write, edit, or commit to an interpretation or an approach.",
   "Also call it when you believe the task is done (save the result first), when you are stuck (recurring errors, results that do not fit), and before changing approach.",
   "On short tasks where the next step follows directly from the output you just read, you do not need to keep calling it; it helps most before the approach settles.",
@@ -120,7 +120,7 @@ const Input = Schema.Struct({
   question: Schema.optional(
     Schema.String.annotate({
       description:
-        "Optional, one or two sentences: a specific question or a conflict to settle. The advisor already sees the whole conversation, so do not restate it.",
+        "Optional, one or two sentences: a specific question or a conflict to settle. The advisor sees the conversation up to your previous step, so do not restate that; include anything from this step it needs.",
     }),
   ),
 })
@@ -186,10 +186,14 @@ export const Plugin = define({
           break
         }
         chain.push(current)
-        const parent = yield* ctx.session.get({ sessionID: Session.ID.make(current) }).pipe(
-          Effect.map((session) => session.parentID),
-          Effect.orElseSucceed(() => undefined),
+        const looked = yield* ctx.session.get({ sessionID: Session.ID.make(current) }).pipe(
+          Effect.map((session) => ({ ok: true as const, parent: session.parentID })),
+          Effect.orElseSucceed(() => ({ ok: false as const, parent: undefined })),
         )
+        // A failed lookup is not "no parent": counting against this session now is the best guess, but it is not
+        // cached, so the next call walks the tree again and finds the real root.
+        if (!looked.ok) return current
+        const parent = looked.parent
         if (parent === undefined || chain.includes(String(parent))) break
         current = String(parent)
       }
@@ -278,6 +282,11 @@ export const Plugin = define({
                 Effect.catch((error) => Effect.succeed(failure(error))),
                 Effect.ensuring(Effect.sync(() => pending.delete(sessionID))),
               )
+            if (answer === "model_not_found") {
+              // The configured advisor model does not resolve: nothing was sent or billed, so the slot is returned.
+              perRun.set(run, Math.max(0, (perRun.get(run) ?? 1) - 1))
+              return result(answer, unavailable(answer), false, perRun.get(run) ?? 0)
+            }
             if (typeof answer === "string") return result(answer, unavailable(answer), false, used + 1)
             const text = answer.text.trim()
             if (text === "") return result("unavailable", unavailable("unavailable"), false, used + 1)

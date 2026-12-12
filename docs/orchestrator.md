@@ -59,17 +59,18 @@ conversation and returns short advice. Two systems do this, and they never run o
   - **Research agents on Anthropic:** `research`, `reader` and `critic`, plus the orchestrator when the `research`
     flag makes it the lead researcher. They use the same advisor model as the native tool. The native tool returns
     Opus 5.5's advice encrypted, so the record could not keep it, and research needs the record to show what the
-    advisor said (Michael, 2026-12-08). The writer's tools are sealed, so it gets no advisor.
+    advisor said. The writer's tools are sealed, so it gets no advisor.
   - **Providers other than Anthropic,** with the outside advisor set for that provider.
 
 Because the harness-run advisor goes through `session.generate`:
 
-- It reads the session's whole context: system prompt, tools, every turn and tool result.
+- It reads the session's context up to the calling agent's previous step: system prompt, tools, earlier turns and tool
+  results. The step that calls it is not finished yet, so it is not included; anything from that step goes in `question`.
 - Its usage counts toward the session's totals, priced at the advisor's rates.
 - Its HTTP call passes the session's hooks, so a research run keeps the request and the advice on the record.
 
 The two systems are to merge once the native tool leaves beta or reaches more platforms, because its built-in advisor
-caching makes repeat consults much cheaper (studio-berry/research-assistant#146).
+caching makes repeat consults much cheaper.
 
 ### Settings
 

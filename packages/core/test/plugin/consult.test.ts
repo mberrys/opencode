@@ -328,10 +328,11 @@ describe("ConsultPlugin", () => {
       ])
       yield* step(context, ref("mistral", "mistral-medium-3"))
       const missing = yield* call(tool, {}, "msg_a")
-      expect(missing.output).toMatchObject({ ok: false, code: "model_not_found", used: 1 })
+      // A model that does not resolve was never billed, so it does not use up one of the run's consults.
+      expect(missing.output).toMatchObject({ ok: false, code: "model_not_found", used: 0 })
       expect(missing.content).toBe("Advisor unavailable (model_not_found). Continue without advice.")
-      expect((yield* call(tool, {}, "msg_b")).output.code).toBe("unavailable")
-      expect((yield* call(tool, {}, "msg_c")).output.code).toBe("unavailable")
+      expect((yield* call(tool, {}, "msg_b")).output).toMatchObject({ code: "unavailable", used: 1 })
+      expect((yield* call(tool, {}, "msg_c")).output).toMatchObject({ code: "unavailable", used: 2 })
     }),
   )
 
