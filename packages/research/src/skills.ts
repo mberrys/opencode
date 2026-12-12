@@ -57,6 +57,14 @@ const unquote = (value: string) => {
   return text
 }
 
+/** A `key: value` line split at its first colon, or `undefined` when the key does not match `name`. No backtracking. */
+function pair(line: string, name: RegExp): readonly [string, string, string] | undefined {
+  const colon = line.indexOf(":")
+  if (colon <= 0) return undefined
+  const key = line.slice(0, colon)
+  return name.test(key) ? [line, key, line.slice(colon + 1).trim()] : undefined
+}
+
 /**
  * Reads one skill folder's files into a `Method`, or throws saying what is wrong. The frontmatter is the Agent Skills
  * shape: `name` (the folder's name), `description`, an optional `license`, and `metadata`, where this harness reads
@@ -78,13 +86,13 @@ export function parse(folder: string, files: Readonly<Record<string, string>>): 
   let inMeta = false
   for (const line of match[1].split("\n")) {
     if (line.trim() === "") continue
-    const nested = /^ {2}([A-Za-z0-9/_-]+):\s*(.*)$/.exec(line)
-    if (nested !== null && inMeta) {
+    const nested = line.startsWith("  ") ? pair(line.slice(2), /^[A-Za-z0-9/_-]+$/) : undefined
+    if (nested !== undefined && inMeta) {
       if (!META.has(nested[1])) fail(`metadata key ${nested[1]} is not one this harness reads`)
       meta.set(nested[1], unquote(nested[2]))
       continue
     }
-    const key = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line) ?? fail(`cannot read the frontmatter line "${line}"`)
+    const key = pair(line, /^[A-Za-z0-9_-]+$/) ?? fail(`cannot read the frontmatter line "${line}"`)
     if (!TOP.has(key[1]))
       fail(
         key[1] === "allowed-tools"
