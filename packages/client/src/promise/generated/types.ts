@@ -3107,7 +3107,9 @@ export type ConfigEntry =
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
           subagent_depth?: number
           model_tiers?: Array<string>
+          advisor?: { model?: string | false; outside?: string | Array<string> | false; max_per_run?: number }
           advisor_model?: string | false
+          consult_model?: string | Array<string> | false
           location_idle_timeout?: string | false
           machine_relays?: Array<string> | false
           policies?: Array<{
