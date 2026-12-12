@@ -68,14 +68,15 @@ export function line(tallies: readonly { readonly name: string; readonly calls: 
 
 /**
  * How an answer names each provider. Read over a sentence the method check cut at punctuation, so ClinicalTrials.gov
- * may arrive as "ClinicalTrials".
+ * may arrive as "ClinicalTrials". The registry is matched only as one word or with its domain, so the ordinary phrase
+ * "clinical trials" (as in "we searched for clinical trials in OpenAlex") never names it.
  */
 export const MENTION: Record<Search.Provider, RegExp> = {
   openalex: /\bopen\s?alex\b/i,
   crossref: /\bcross\s?ref\b/i,
   semanticscholar: /\bsemantic\s+scholar\b/i,
   europepmc: /\beurope\s?pmc\b/i,
-  clinicaltrials: /\bclinical\s?trials(?:\.gov)?\b/i,
+  clinicaltrials: /\bclinicaltrials(?:\.gov)?\b|\bclinical\s+trials\.gov\b/i,
 }
 
 /** The provider `name` refers to, if any. */
