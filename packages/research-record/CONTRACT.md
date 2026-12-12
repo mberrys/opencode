@@ -225,9 +225,7 @@ What a `claim-basis@2` snapshot promises, given the same facts (`verified`, `sho
 - The rule run on that graph returns the same basis and members.
 - An earlier snapshot among the members, under either rule, still checks there.
 
-The members are worked out from the selected claims, not from the snapshot, so the snapshot's own `output` artifact is not among them. A reader who loads the snapshot revision beside its members adds that artifact and what it refers to.
-
-One thing is outside the promise under either rule. When two agents amend the same field of one source in the same commit, `citation` takes whichever the graph was given last. A store keeps its order, but a reader who rebuilds a graph from members and sequences alone may see the other value.
+The members are worked out from the selected claims, not from the snapshot, so the snapshot's own `output` artifact is not among them. What travels with a snapshot revision (`Basis.carried`) is the snapshot, its members, and what the snapshot reaches under rules 1 and 2 at its fence: its output artifact, what that artifact refers to, and the head at the fence of each object met that is not a member. Under `claim-basis@2` that set loads as a graph, the snapshot checks there, and each selected claim reads the tier and flags its members give it. An exporter of a snapshot writes that set.
 
 The cost is size. One receipt brings everything written beside a basis revision, and an earlier snapshot used as an input brings its whole basis. On the frozen vectors the same output has 14 members under `claim-basis@1` and 17 under `claim-basis@2`.
 
