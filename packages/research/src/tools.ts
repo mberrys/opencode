@@ -25,7 +25,7 @@ import path from "node:path"
 import { Evidence } from "./evidence.js"
 import { GATE, local } from "./gate.js"
 import { Integrity } from "./integrity.js"
-import { sources } from "./skills.js"
+import { choose, chosen, DEFAULT, registry, sources } from "./skills.js"
 
 /**
  * A count the model passes. Models often send it as a string ("10"); in C8 that refused about 900 calls in 16 standard
@@ -49,6 +49,15 @@ const STOP_WAIT = Duration.seconds(10)
 
 /** The permission that starts a run, apart from the rest of `research`: only a lead is given it. */
 export const PROTOCOL = "research_protocol"
+
+/** How the protocol's `skills` reads to the lead: what it does and every skill there is to choose from. */
+const SKILLS = [
+  "The method skills this run works under, by id, chosen before the first search and pinned on every receipt. Leave it out for the defaults. Each skill goes to the agents of its roles.",
+  ...registry.map(
+    (skill) =>
+      `- ${skill.id} (${skill.roles.join(", ")}${skill.default ? "; default" : ""}${skill.required ? "; always included" : ""}): ${skill.description}`,
+  ),
+].join("\n")
 
 const failure = (error: unknown) =>
   error instanceof Tool.Error
@@ -107,8 +116,8 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     Effect.map(runOf(tool.sessionID), (run) => ({
       program: PROGRAM,
       key: keyOf(tool.id),
-      // The skills in the calling agent's instructions: every receipt the call writes pins them.
-      skills: sources(tool.agent),
+      // The skills in the calling agent's instructions, as its run chose them: every receipt the call writes pins them.
+      skills: sources(tool.agent, undefined, run === "none" ? DEFAULT : chosen(store(), run)),
       context: {
         run,
         session: tool.sessionID,
@@ -466,7 +475,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
                     {
                       program: PROGRAM,
                       key: `script:${event.id}`,
-                      skills: sources(event.agent),
+                      skills: sources(event.agent, undefined, chosen(store(), run)),
                       context: {
                         run,
                         session: event.sessionID,
@@ -1108,7 +1117,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     editor.add({
       name: "protocol",
       description:
-        "Start a run: the question, scope, sub-questions, criteria, plan and effort, written before searching. Only the lead starts a run; a reader, critic or writer works in its lead's run.",
+        "Start a run: the question, scope, sub-questions, criteria, plan, effort and method skills, written before searching. Only the lead starts a run; a reader, critic or writer works in its lead's run.",
       // Its own permission, so the subagents, whose rules allow the rest of `research`, never see it.
       options: { namespace: "research", permission: PROTOCOL },
       input: Schema.Struct({
@@ -1118,6 +1127,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
         criteria: Schema.Array(Schema.String),
         plan: Schema.String,
         effort: Schema.Literals(["fast", "standard", "deep"]),
+        skills: Schema.optional(Schema.Array(Schema.String)).annotate({ description: SKILLS }),
       }),
       output: ProtocolOutput,
       execute: (input, tool) =>
@@ -1133,7 +1143,10 @@ export const install = Effect.fn("ResearchTools.install")(function* (
           Effect.andThen(
             Effect.map(tokensOf(tool.sessionID), (now) => atPrompt.get(tool.sessionID) ?? Option.getOrUndefined(now)),
           ),
-          Effect.flatMap((before) => run(tool, (call) => Evidence.protocol(store(), call, input, before))),
+          // The choice is checked and written out in full, defaults included, so the receipt says what the run chose.
+          Effect.flatMap((before) =>
+            run(tool, (call) => Evidence.protocol(store(), call, { ...input, skills: choose(input.skills) }, before)),
+          ),
           // A prompt's figure starts one run: a second protocol from the same prompt starts from its own moment.
           Effect.tap(() => Effect.sync(() => atPrompt.delete(tool.sessionID))),
           Effect.map((result) => ({ output: result, content: `protocol ${result.protocol} starts ${result.run}` })),
