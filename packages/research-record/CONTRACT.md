@@ -73,6 +73,7 @@ Parsing refuses unknown fields, unsupported schemas, a voice the kind does not a
 
 - `Digest`: `sha256:<64 hex>` or `sha3-256:<64 hex>`, the project's algorithm. `Ref<K>`: an exact ref that must resolve to kind `K`.
 - `Blob`: `{ digest: Digest, schema: string | "none" }`, a stored file and the schema its bytes follow (`"none"` for opaque bytes such as a PDF). Blob schemas (search results, context manifests, structure trees, lens manifests) are frozen by the layer that owns them, not here, so they never force a new record schema.
+- A service answer that no source field cites, such as a search provider's answer (#173), is kept as a program `artifact` with no inputs whose output is the answer's blob and whose transformation names the service (`search.<provider>@1`); the receipt of the call that fetched it names it in `written`. Its bytes are then required like any artifact's, and the layer that wrote it cites it as `{ by: "service", service, response }`, the spelling of a source field's origin. This is a convention of the writing layer, not a revision: it uses only open names.
 - `LensPin`: `{ id, version, digest }`. `SkillPin`: `{ name, digest }`, where `digest` is `digest` of the skill's `{ path: blobDigest }` file map; the files are kept as blobs.
 - Non-empty lists refuse `[]`. Pin lists and ref lists are sorted and unique.
 - An `other` member of a closed union carries its content in a `reason`; no derivation ever branches on `other`.

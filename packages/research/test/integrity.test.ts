@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { Add, Find, Receipt, Standing } from "@opencode/research-library"
+import { Add, Find, Receipt, Search, Searched, Standing } from "@opencode/research-library"
 import { Polite } from "../../research-library/src/polite.js"
 import { Canonical, ResearchRecord } from "@opencode/research-record"
 import { Store } from "@opencode/research-store"
@@ -314,7 +314,9 @@ describe("the integrity check before an answer", () => {
       "method, sentence 1: the answer calls the run systematic, but its protocol states no inclusion criteria",
     )
     expect(refusedDraft.message).toContain("searched PubMed, but no tool here searches it")
-    expect(refusedDraft.message).toContain("searched OpenAlex, but the run has no such search receipt")
+    expect(refusedDraft.message).toContain(
+      "searched OpenAlex, but no receipt shows OpenAlex answering a search of this run",
+    )
     expect(refusedDraft.message).toContain("the answer says 3 studies, but the run added 0 sources")
     // "3" is the method check's count, not an invented number as well.
     expect(refusedDraft.message).not.toContain('"3"')
@@ -323,6 +325,73 @@ describe("the integrity check before an answer", () => {
     expect(() =>
       lib.compose([{ text: "A systematic review found density fell from 35% to 11%.", claim: lib.claimed.claim }]),
     ).not.toThrow()
+  })
+
+  test("names only the databases whose answers the run's receipts hold (version 7, #173)", async () => {
+    expect(Integrity.VERSION).toBe("7")
+    const lib = await run()
+    // A library_find receipt as the tool writes it: Europe PMC answered, ClinicalTrials.gov did not.
+    const searcher = call("session-reader", lib.started.run)
+    const answer = new TextEncoder().encode(
+      JSON.stringify({ resultList: { result: [{ title: "Union density.", pubYear: "2011" }] } }),
+    )
+    const result: Search.Result = {
+      works: Search.read("europepmc", answer),
+      source: "europepmc",
+      missed: [],
+      response: {
+        bytes: answer,
+        url: "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=unions",
+        mediaType: "application/json",
+      },
+    }
+    const kept = Searched.store(lib.store, searcher, [result])
+    Receipt.commit(
+      lib.store,
+      searcher,
+      Receipt.now(searcher),
+      Tools.stored(
+        Searched.TOOL,
+        { query: "unions", limit: 5, provider: ["europepmc", "clinicaltrials"] },
+        {
+          asked: ["europepmc", "clinicaltrials"],
+          searches: kept.entries,
+          missed: [{ source: "clinicaltrials", reason: "503" }],
+        },
+        Searched.OUTPUT_VERSION,
+      ),
+      kept.revisions,
+    )
+    const message = refused(() =>
+      lib.compose([
+        { text: "We searched Europe PMC and Crossref." },
+        { text: "We also searched ClinicalTrials.gov for registered trials." },
+      ]),
+    ).message
+    expect(message).not.toContain("searched Europe PMC")
+    // The check reads up to the first full stop, so the registry arrives as "ClinicalTrials"; it is still named whole.
+    expect(message).toContain("searched ClinicalTrials.gov, but no receipt shows ClinicalTrials.gov answering")
+    expect(message).toContain("searched Crossref, but no receipt shows Crossref answering")
+    expect(message).toContain("name only the searches the run made: Europe PMC (library_find), or the library")
+    expect(() => lib.compose([{ text: "We searched Europe PMC." }])).not.toThrow()
+
+    // Version 6, where only OpenAlex counted as searched, replays as it ran: Europe PMC is a database no tool searched.
+    const graph = lib.store.graph()
+    const v6 = Integrity.check(
+      lib.store,
+      graph,
+      {
+        run: lib.started.run,
+        asOfSeq: graph.lastSeq,
+        sentences: [{ text: "We searched Europe PMC.", claim: "none" }],
+        budgetOver: false,
+      },
+      "6",
+    )
+    const findings = v6.checks.find((item) => item.check === "method")!.findings
+    expect(findings.map((item) => item.detail)).toEqual([
+      "the answer says the run searched Europe PMC, but no tool here searches it (OpenAlex and the project's library only)",
+    ])
   })
 
   test("refuses evidence the critic has not judged as it stands, or judged thin, until a gap discloses the failed search", async () => {
@@ -754,7 +823,7 @@ describe("sources with a notice (#59)", () => {
     )
     const v5 = JSON.parse(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "5", bytes)!))
     expect(v5.checks.map((item: { check: string }) => item.check)).toEqual([...Integrity.CHECKS])
-    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "7", bytes)).toBeUndefined()
+    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "8", bytes)).toBeUndefined()
   })
 })
 
@@ -1036,8 +1105,7 @@ describe("second-hand reports (version 6)", () => {
     ])
   })
 
-  test("the verdict is version 6 by default; \"describe\" alone does not say a finding is reported", () => {
-    expect(Integrity.VERSION).toBe("6")
+  test('"describe" alone does not say a finding is reported', () => {
     expect(Attribution.reports("Ranehill et al. describe the original results.")).toBe(false)
     expect(Attribution.reports("as described by Barel et al.")).toBe(true)
   })

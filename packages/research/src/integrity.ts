@@ -1,11 +1,12 @@
 export * as Integrity from "./integrity.js"
 
 import { Canonical, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
-import { Standing } from "@opencode/research-library"
+import { Search, Standing } from "@opencode/research-library"
 import type { Store } from "@opencode/research-store"
 import { Attribution } from "./attribution.js"
 import { Critic } from "./critic.js"
 import { facts } from "./facts.js"
+import { Searches } from "./searches.js"
 
 /**
  * The integrity check an answer passes before it renders (board issue #63, slice A). Two checks the record decides
@@ -37,11 +38,17 @@ import { facts } from "./facts.js"
  * Version 6 relaxes it (Michael, 2026-12-07, after 34 of the 37 findings on C8's answers were honest second-hand
  * reports): a name none of the cited sources' authors bears passes when the claim's quotes contain it and the sentence
  * says the finding is reported ("as reported in", "according to", "cited by"). Version 5 receipts replay as version 5.
+ *
+ * Version 7 lets the method check read which databases the run searched (#173): library_find can search OpenAlex,
+ * Crossref, Semantic Scholar, Europe PMC and ClinicalTrials.gov, one or several per call, and its receipts store each
+ * provider's answer. A sentence that says the run searched one of them passes only when a receipt shows that
+ * provider answering; naming any other database is still a finding. Version 6 receipts replay as version 6, where
+ * only OpenAlex counted as searched.
  */
 
 export const TOOL = "research.integrity"
-export const VERSION = "6"
-export const VERSIONS = ["1", "2", "3", "4", "5", "6"] as const
+export const VERSION = "7"
+export const VERSIONS = ["1", "2", "3", "4", "5", "6", "7"] as const
 export type Version = (typeof VERSIONS)[number]
 export const SCHEMA = "research-integrity@1"
 export const TRANSFORMATION = "research.integrity@1"
@@ -157,7 +164,7 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input, ver
       findings: unique,
     }
   }
-  const method = methodFindings(graph, input, protocol, claims)
+  const method = methodFindings(graph, input, protocol, claims, Number(version) >= 7 ? store : undefined)
   const critic = input.critic ?? Critic.pin(store.algorithm).digest
   // Version 4 on: the critic, a model, judges whether evidence is thin. Earlier versions replay with the rule they ran.
   const judging = Number(version) >= 4
@@ -521,6 +528,8 @@ function methodFindings(
   input: Input,
   protocol: ResearchRecord.Revision<"protocol">,
   claims: Claims,
+  // Given from version 7 on: the providers are read from the find receipts' stored outputs.
+  providersFrom?: Store.Reader,
 ) {
   const at = input.asOfSeq
   const protocolRef = ResearchRecord.refOf(protocol)
@@ -532,6 +541,7 @@ function methodFindings(
   const added = addedIn(graph, input.run, at)
   const adds = ran(["library.add"]).map(ResearchRecord.refOf)
   const searches = ran(["library.find", "library.search", "library.grep"]).map(ResearchRecord.refOf)
+  const tallies = providersFrom === undefined ? undefined : Searches.tally(providersFrom, receipts)
   const screened = inRun(graph, input.run, at).flatMap((revision) =>
     revision.kind === "judgment" &&
     revision.body.type === "screening" &&
@@ -575,6 +585,33 @@ function methodFindings(
       const name = target.replace(/^(?:the|our|its|their)\s+/i, "").trim()
       if (name === "") continue
       const lower = name.toLowerCase()
+      const key = `searched:${lower.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`
+      if (tallies !== undefined) {
+        const provider = Searches.mentioned(name)
+        const backing =
+          provider !== undefined
+            ? (tallies.find((item) => item.provider === provider)?.receipts ?? [])
+            : LIBRARY.test(lower) || LIBRARY.test(target)
+              ? ran(["library.search", "library.grep"])
+              : /^[A-Z]/.test(name)
+                ? []
+                : ran(["library.find", "library.search", "library.grep"])
+        if (backing.length > 0) continue
+        const reached = tallies.map((item) => item.name)
+        findings.push({
+          key,
+          sentence: at1,
+          detail:
+            provider !== undefined
+              ? `the answer says the run searched ${Search.NAME[provider]}, but no receipt shows ${Search.NAME[provider]} answering a search of this run`
+              : /^[A-Z]/.test(name)
+                ? `the answer says the run searched ${name}, but no tool here searches it (library_find searches ${Search.PROVIDERS.map((each) => Search.NAME[each]).join(", ")}; library_search and library_grep the project's library)`
+                : `the answer says the run searched ${name}, but the run has no such search receipt`,
+          close: `name only the searches the run made: ${reached.length === 0 ? "" : `${reached.join(", ")} (library_find), or `}the library (library_search, library_grep)`,
+          rests: [protocolRef, ...searches],
+        })
+        continue
+      }
       const backing = /openalex/i.test(name)
         ? ran(["library.find"])
         : LIBRARY.test(lower) || LIBRARY.test(target)
@@ -584,7 +621,7 @@ function methodFindings(
             : ran(["library.find", "library.search", "library.grep"])
       if (backing.length > 0) continue
       findings.push({
-        key: `searched:${lower.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`,
+        key,
         sentence: at1,
         detail:
           /^[A-Z]/.test(name) && !/openalex/i.test(name)

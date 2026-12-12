@@ -6,7 +6,8 @@ The research harness's library: it acquires works into the research record and r
 
 ## Adding a work (`Add`)
 
-`library_add` takes a DOI, a URL or a file. `library_add_many` takes several DOIs or URLs and fetches them 6 at a time;
+`library_add` takes a DOI, a URL, a file or a ClinicalTrials.gov id (`trial`, see `trial.ts`). `library_add_many` takes
+several DOIs, URLs or trial ids and fetches them 6 at a time;
 works on one site still wait their turn, and one failing does not stop the rest. Each add commits, with its receipt, a
 source, a copy of the bytes, and the text extracted from them, as far as each could be had. Identical bytes resolve to
 the source that already holds them.
@@ -244,6 +245,22 @@ so adding a work never changes an address already written down. A sentence's add
 
 `Find.warm` decodes every text in the background when a record opens, so the first search is as fast as later ones.
 `bench/scale.ts` checks search and grep over 1,000 works and 10 million words.
+
+## Searching providers (`Search`, `Searched`, `Trial`, #173)
+
+`Search.find` asks one provider, or in `auto` the chain OpenAlex, Crossref, Semantic Scholar; `Search.findAll` asks
+several at once and keeps each one's answer, one failing not stopping the rest. Providers: `openalex`, `crossref`,
+`semanticscholar`, `europepmc`, `clinicaltrials` (`Search.PROVIDERS`). Every result carries the raw answer it was read
+from, and `Search.read(provider, bytes)` reads an answer exactly as a search does.
+
+`Searched.store` writes each answer as a program `artifact` (no inputs, transformation `search.<provider>@1`, blob
+schema `search-response-body@1`), reusing the artifact already written for the same bytes, and gives the output entries
+of `library.find-output@3`, each with its origin `{ by: "service", service, response }`. `Searched.recheck` is the
+replay hook (`Replay.Options.recheck`) that reads the stored answers again and compares the recorded works, with no
+network. `Searched.providers` reads which providers a find receipt shows answering, for versions 1 to 3.
+
+`Trial.read` turns a ClinicalTrials.gov API v2 study into citation fields and text blocks; `Add` uses it for `trial`.
+The Europe PMC and ClinicalTrials.gov shapes follow their documentation and await a live check.
 
 ## Computing (`Compute`)
 
