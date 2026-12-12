@@ -176,6 +176,9 @@ The rubric is pinned like a skill (`Rating.source()`: `SKILL.md` and `rubric.jso
 package records the cited sources' ratings when an answer is composed (`research.rating@1`, a `research.rating` receipt
 that pins the rubric and that replay reruns), and the answer names that artifact among its inputs.
 
+Rubric v1 is frozen (2026-12-11): its code, parameters and 30 rated cases are pinned, and any change to a rating fails
+the freeze test until it is made v2. See [FREEZE.md](FREEZE.md).
+
 ### Finding the full text (`resolve.ts`)
 
 A URL may be a paper's landing page. The PDF is found from, in order: the page's citation tags (OJS, Highwire, Atypon,
@@ -219,6 +222,8 @@ most 5), and bodies are capped at 50 MiB.
 - The extractor's version names pdf.js too, since another pdf.js can lay the same bytes out differently.
 - The structure tree (`research-tree@1`) is built once per copy and extractor version and stored, so nothing later
   depends on re-running extraction.
+- Extractor `3+pdfjs-6.4.299` is frozen (2026-12-11): `pdf.ts`, `ocr.ts` and the pdf.js version are pinned, so a
+  heuristic change fails the freeze test until `VERSION` is bumped. See [FREEZE.md](FREEZE.md).
 
 Known limits: reading order follows the PDF's content stream, which is wrong for some two-column layouts and tables;
 sentence splitting leaves abbreviations for later; and quote boxes are whole lines.

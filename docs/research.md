@@ -80,7 +80,9 @@ answer and date it came from, or `unknown` with the reason. Rubric v1, the draft
 cited source's grade, and `opencode research show <source>` prints both. Readers and the critic are told to weigh sources
 by their cards, never by memory, and the critic weighs a detractor by its grade. When the writer composes, the cited
 sources' ratings are recorded under the pinned rubric, and the answer marks a claim whose sources are all grade C or D
-("grey sources only") and shows each source's grade in its references.
+("grey sources only") and shows each source's grade in its references. Rubric v1 and PDF extractor
+`3+pdfjs-6.4.299` are frozen, so results measured with them stay comparable; changing either means a new version
+([packages/research-library/FREEZE.md](../packages/research-library/FREEZE.md)).
 
 Every Code Mode program a run's agents execute is kept as a script receipt: its code, each tool call it made in start
 order with its input and what came back, and its result. `opencode research replay` runs it again in Code Mode's
