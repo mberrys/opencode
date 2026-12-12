@@ -9,6 +9,7 @@ import { Config } from "../../config.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
+import { OrchestratorPlugin } from "../../plugin/orchestrator.js"
 import { Session } from "../../session.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
@@ -36,7 +37,7 @@ export const Input = Schema.Struct({
   prompt: Schema.String.annotate({ description: "The task for the subagent to perform" }),
   model: Schema.optionalKey(Schema.String).annotate({
     description:
-      'NEVER set this unless the user explicitly asks for a particular model or variant. It must be a chat model; image and decision models can\'t run subagents. The value is written as "providerID/modelID", or "providerID/modelID#variant" to include a variant. Do not guess the ID: look the model up with the models tool, filtering to your own provider first.',
+      'NEVER set this unless the user explicitly asks for a particular model or variant. It must be a chat model; image and decision models can\'t run subagents. The value is written as "providerID/modelID", or "providerID/modelID#variant" to include a variant, or "small" for the configured small model. Do not guess the ID: look the model up with the models tool, filtering to your own provider first.',
   }),
   sessionID: Schema.optionalKey(SessionSchema.ID).annotate({
     description: "Send a follow-up to an existing subagent, running or finished. Omit to start a new one.",
@@ -67,7 +68,14 @@ export const Plugin = {
     const models = yield* Model.Service
     const subagents = yield* SubagentJob.Service
 
-    const resolveModel = (input: string) => resolveModelRef(models, input)
+    // Fork-only: "small" names the small tier (`experimental.small_model`), as `experimental.agent_tiers` does.
+    const resolveModel = (input: string) =>
+      input === OrchestratorPlugin.SMALL_TIER
+        ? Effect.flatMap(config.entries(), (entries) => {
+            const ref = OrchestratorPlugin.small(Config.latest(entries, "experimental")?.small_model)
+            return resolveModelRef(models, `${ref.providerID}/${ref.id}`)
+          })
+        : resolveModelRef(models, input)
 
     yield* ctx.tool
       .transform((editor) =>
