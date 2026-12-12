@@ -1,7 +1,7 @@
 export * as Evidence from "./evidence.js"
 
 import { Canonical, Fragment, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
-import { Compute, Find, Rating, Receipt, Script, Standing, Tree, Workspace } from "@opencode/research-library"
+import { Compute, Find, Rating, Receipt, Script, Searched, Standing, Tree, Workspace } from "@opencode/research-library"
 import { Replay, type Store } from "@opencode/research-store"
 import { Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
@@ -10,6 +10,7 @@ import { Critic } from "./critic.js"
 import { cutIn, facts } from "./facts.js"
 import { Integrity } from "./integrity.js"
 import { Ratings } from "./ratings.js"
+import { Screening } from "./screening.js"
 
 /** One tool call: who acts, in which context, and the call's idempotency key. */
 export type Call = Receipt.Actor
@@ -758,6 +759,8 @@ export function status(graph: Graph.Graph, run: string, now = new Date(), usage?
     open: budget.over ? bare : [...owed, ...bare],
     unfinished: budget.over ? owed : [],
     budget,
+    // The PRISMA-style counts under the run's protocol: added, included, excluded, unsure and unscreened.
+    ...(protocol === undefined ? {} : { screening: Screening.counts(graph, run)! }),
   }
 }
 
@@ -1041,6 +1044,8 @@ export async function check(store: Store.Store, run: string | undefined) {
 export function replay(store: Store.Reader, run: string | undefined) {
   return Replay.runAsync(store, {
     script: Replay.engines(Compute.replay, Script.replay),
+    // A search reads its stored answers again: the works it recorded must be the ones they list.
+    recheck: Searched.recheck,
     rerun: (tool, version, input) =>
       Integrity.rerun(store)(tool, version, input) ?? Ratings.rerun(store)(tool, version, input),
     ...(run === undefined ? {} : { run }),
