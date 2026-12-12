@@ -76,7 +76,7 @@ export default Runtime.handler(
         runNonInteractive(
           {
             server,
-            // The lean arm (Freehand A/B) sends the question alone: how to work is the lead's to decide.
+            // The lean arm sends the question alone: how to work is the lead's to decide.
             message: [
               [
                 "Research this question:",

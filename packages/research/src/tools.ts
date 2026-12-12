@@ -28,7 +28,7 @@ import { Integrity } from "./integrity.js"
 import { sources } from "./skills.js"
 
 /**
- * A count the model passes. Models often send it as a string ("10"); in C8 that refused about 900 calls in 16 standard
+ * A count the model passes. Models often send it as a string ("10"); in an evaluation run that refused about 900 calls in 16 standard
  * runs, each one a retry against the call budget, so a numeric string is read as its number.
  */
 export const Count = Schema.Union([Schema.Number, Schema.NumberFromString.check(Schema.isFinite())])

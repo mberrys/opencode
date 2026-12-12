@@ -436,17 +436,17 @@ export function gap(
 
 /**
  * One setting sets every budget, and it is written into the protocol so two runs can be compared. The deep setting is
- * the run the layer gates were sized for (board #21, #27): 8 sub-questions with 12 sources each, read in full text, in
- * up to 3 loop passes, inside 60 minutes, 500 model calls and 60 million input tokens (Michael, 2026-12-06: every input
+ * the run the deep setting was sized for (#21, #27): 8 sub-questions with 12 sources each, read in full text, in
+ * up to 3 loop passes, inside 60 minutes, 500 model calls and 60 million input tokens (every input
  * token counts, cache reads included, and the 25M first set left a deep run 4 of its 8 sub-questions).
- * The standard setting is 260 model calls and 13M input tokens (Michael, 2026-12-07; 200 and 10M could not fit four
- * readers and their critics before the wrap-up in C8).
+ * The standard setting is 260 model calls and 13M input tokens (200 and 10M could not fit four
+ * readers and their critics before the wrap-up in an evaluation run).
  *
  * `reserve` is the share of each limit kept for the wrap-up: once a run has used the rest of any limit, it stops
  * researching (no searching, no readers, no critics; running readers and critics are stopped) and the lead and writer
  * compose the answer from what the run holds. At the limit itself, every model call of the run is stopped.
  *
- * `critic` is the share of each sub-question's slice of the budget kept for its critic (C8: at standard effort 15 of 16
+ * `critic` is the share of each sub-question's slice of the budget kept for its critic (evaluation: at standard effort 15 of 16
  * runs reached the wrap-up with readers, and only 11 of 54 sub-questions got the critic's judgment). See `spent`.
  */
 export function budgets(effort: Effort) {
@@ -493,7 +493,7 @@ export const RESERVE = 0.1
 /**
  * The share of each sub-question's slice of the budget (each limit less the wrap-up reserve, split evenly over the
  * sub-questions) kept for the critic's pass on it: at standard effort 21 model calls and about 1M input tokens. An
- * estimate (the deep gate run spent 48% of its calls on critics, C8's standard runs 6 to 27% while being cut short),
+ * estimate (a deep live run spent 48% of its calls on critics, the evaluation's standard runs 6 to 27% while being cut short),
  * to be measured again on the next live runs.
  */
 export const CRITIC_SHARE = 0.35
@@ -1550,7 +1550,7 @@ export function claimsOf(graph: Graph.Graph, run: string) {
 
 /** The run's protocol: the newest protocol revision written under that run. */
 /**
- * A sub-question is named by its id alone. The refusal lists the ids: in C8 a reader that was briefed with a
+ * A sub-question is named by its id alone. The refusal lists the ids: in an evaluation run a reader that was briefed with a
  * sub-question's text passed that text, "Q3", "sq2" or "1" dozens of times, and the refusal never told it what to pass.
  */
 function known(protocol: NonNullable<ReturnType<typeof protocolOf>>, subquestion: string) {

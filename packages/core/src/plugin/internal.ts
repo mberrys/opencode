@@ -209,7 +209,7 @@ export type InternalPlugin = Plugin<Requirements | Scope.Scope>
 
 /**
  * With the research flag on, a research agent's session compacts automatically when its context reaches 400k tokens,
- * not near the top of the window (Michael, 2026-12-04). Other agents, such as a coding session's, keep core's default.
+ * not near the top of the window. Other agents, such as a coding session's, keep core's default.
  * It is a fixed count, whatever the window, and the user's own `compaction.buffer` still applies: a smaller window,
  * or a larger buffer, compacts sooner.
  */

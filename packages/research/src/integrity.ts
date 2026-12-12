@@ -30,11 +30,11 @@ import { facts } from "./facts.js"
  * Version 4 hands thin evidence to a model: the critic's `thin-evidence` judgment on each sub-question replaces the
  * abstract-or-secondary rule, which earlier receipts still replay with. The verdict lists the judgments it passed on.
  *
- * Version 5 adds a sixth, without a model (C8 run C1-Q2-r1, where quotes from a 2024 paper were attributed to "Ranehill
+ * Version 5 adds a sixth, without a model (an evaluation run, where quotes from a 2024 paper were attributed to "Ranehill
  * et al."): a sentence that names an author or a year as a citation must match the stored metadata of the sources its
  * claim's quotes come from. Version 4 receipts replay as version 4.
  *
- * Version 6 relaxes it (Michael, 2026-12-07, after 34 of the 37 findings on C8's answers were honest second-hand
+ * Version 6 relaxes it (after 34 of the 37 findings on the evaluation's answers were honest second-hand
  * reports): a name none of the cited sources' authors bears passes when the claim's quotes contain it and the sentence
  * says the finding is reported ("as reported in", "according to", "cited by"). Version 5 receipts replay as version 5.
  */

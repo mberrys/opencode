@@ -88,7 +88,7 @@ export function rules(directory: string): Permission.Rule[] {
 }
 
 /**
- * The default models, on the Anthropic API (Michael, 2026-12-04): Sonnet 5.5 for the lead, which plans and checks, and
+ * The default models, on the Anthropic API: Sonnet 5.5 for the lead, which plans and checks, and
  * Haiku 5.5 for the subagents, which read and write. Core's orchestrator tiers (`experimental.model_tiers`) replace these
  * when it loads, and an agent's `model` in a config file overrides both.
  */

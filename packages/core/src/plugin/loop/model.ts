@@ -162,7 +162,7 @@ export const State = Schema.Struct({
   proposals: Schema.Array(Proposal),
   /**
    * `metric` (the default) runs the experiment tree; `objective` has no number to move and runs until a reviewer finds
-   * the goal met from evidence, as upstream's `/goal` did before loop mode superseded it (Michael, 2026-12-05).
+   * the goal met from evidence, as upstream's `/goal` did before loop mode superseded it.
    */
   kind: Schema.optionalKey(Schema.Literals(["metric", "objective"])),
   /** Objective loops: continuations sent since the loop started or was last resumed. */
@@ -526,7 +526,7 @@ export function pinned(content: string) {
 const MEASURE_PATH =
   /(?:^|[\s`'"(/])[\w./-]*(?:tests?|specs?|evals?|heldout|held-out|holdout|benchmarks?)[\w./-]*\.(?:py|ts|tsx|js|mjs|json|jsonl|ya?ml|toml|csv|sh)\b/i
 
-/** Why a proposal is refused, or undefined. The guards Michael asked for when linking loops to skill edits (2026-12-05). */
+/** Why a proposal is refused, or undefined. The guards for linking loops to skill edits. */
 export function proposalBlocker(
   loop: State,
   input: { readonly skill: string; readonly content: string; readonly evidence: ReadonlyArray<string> },
