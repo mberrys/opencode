@@ -607,7 +607,16 @@ const lowerMessages = Effect.fnUntraced(function* (
     request.model.compatibility?.requireReasoning ??
     (request.model.compatibility?.reasoningField !== undefined ||
       request.model.provider === "deepseek" ||
-      request.model.api.baseURL?.toLowerCase().includes("deepseek.com") ||
+      (() => {
+        const baseURL = request.model.api.baseURL
+        if (!baseURL) return false
+        try {
+          const hostname = new URL(baseURL).hostname.toLowerCase()
+          return hostname === "deepseek.com" || hostname.endsWith(".deepseek.com")
+        } catch {
+          return false
+        }
+      })() ||
       modelID.includes("deepseek"))
   const reasoningField = request.model.compatibility?.reasoningField
   const mistral = ["mistral", "devstral", "codestral", "pixtral", "mixtral"].some((family) => modelID.includes(family))

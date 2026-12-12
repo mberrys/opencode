@@ -634,7 +634,9 @@ test("catalog updates match a fresh catalog", () => {
         for (const [name, hidden] of marked) {
           const line = rendered
             .split("\n")
-            .find((item) => new RegExp(`^ {0,2}- ${name.replace(/\./g, "\\.")}( |$)`).test(item))
+            .find((item) =>
+              new RegExp(`^ {0,2}- ${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( |$)`).test(item),
+            )
           expect({ context, name, hidden: / \(more: search\)$/.test(line ?? "") }).toEqual({
             context,
             name,

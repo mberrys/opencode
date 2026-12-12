@@ -679,7 +679,7 @@ fn claude_agent_is_listed_under_anthropic() {
     let accounts = kit.wait_for("Connected accounts");
     for label in ["Claude Agent", "personal"] {
         let line = accounts.lines().find(|line| line.contains(label)).unwrap_or_default();
-        assert!(line.contains('▪'), "{accounts}");
+        assert!(line.contains('▪'), "expected connected-account marker for listed label");
     }
     kit.app.press("return");
     let methods = kit.wait_for("Connect Anthropic");

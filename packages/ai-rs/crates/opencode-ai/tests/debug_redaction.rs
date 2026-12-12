@@ -23,11 +23,11 @@ fn compiled_request_debug_does_not_print_the_api_key() {
     let debug = format!("{compiled:?}");
     assert!(
         !debug.contains("SECRET123"),
-        "Debug leaked the key: {debug}"
+        "Debug leaked the key"
     );
     assert!(
         debug.contains("<redacted>"),
-        "Debug should show <redacted>: {debug}"
+        "Debug should show <redacted>"
     );
 }
 
@@ -150,7 +150,7 @@ fn http_options_and_provider_debug_redact_headers_and_query_keys() {
     for needle in ["opts-SECRET1", "opts-SECRET2", "opts-SECRET3"] {
         assert!(
             !opts_debug.contains(needle),
-            "HttpOptions Debug leaked {needle}: {opts_debug}"
+            "HttpOptions Debug leaked {needle}"
         );
     }
     assert!(opts_debug.contains("trace-123"));
@@ -164,7 +164,7 @@ fn http_options_and_provider_debug_redact_headers_and_query_keys() {
     for needle in ["builder-SECRET1", "builder-SECRET2", "builder-SECRET3"] {
         assert!(
             !builder_debug.contains(needle),
-            "OpenAiBuilder Debug leaked {needle}: {builder_debug}"
+            "OpenAiBuilder Debug leaked {needle}"
         );
     }
 
@@ -173,7 +173,7 @@ fn http_options_and_provider_debug_redact_headers_and_query_keys() {
     for needle in ["builder-SECRET1", "builder-SECRET2", "builder-SECRET3"] {
         assert!(
             !model_debug.contains(needle),
-            "Model Debug leaked {needle}: {model_debug}"
+            "Model Debug leaked {needle}"
         );
     }
 }

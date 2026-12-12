@@ -829,7 +829,16 @@ test("caps the long Google authorize link at two rows while the prompt stays who
 
       expectFullNotice(frame)
       const rows = frame.split("\n")
-      const first = rows.findIndex((line) => line.includes("https://accounts.google.com"))
+      const first = rows.findIndex((line) => {
+        const candidates = line.match(/https?:\/\/\S+/g) ?? []
+        return candidates.some((candidate) => {
+          try {
+            return new URL(candidate).hostname === "accounts.google.com"
+          } catch {
+            return false
+          }
+        })
+      })
       // The link keeps two rows, and the second carries an ellipsis because the URL is longer.
       expect(rows[first + 1]).toContain("…")
       expect(rows[first + 2]?.trim()).toBe("")
