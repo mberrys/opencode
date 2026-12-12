@@ -41,15 +41,62 @@ export interface Answer {
 type Body = Extract<ResearchRecord.Body<"judgment">, { type: "review" }>
 type Acceptance = Extract<ResearchRecord.Body<"decision">, { type: "review-acceptance" }>
 
+/** Region and vendor prefixes some providers put before a model id, such as Bedrock's `us.anthropic.claude-...`. */
+const PREFIXES = new Set([
+  "us",
+  "eu",
+  "apac",
+  "global",
+  "anthropic",
+  "amazon",
+  "meta",
+  "mistral",
+  "cohere",
+  "deepseek",
+  "ai21",
+])
+
+/** Model families by the leading word of their ids. OpenAI's `gpt` and `o<digit>` models are one family. */
+const FAMILIES: Record<string, string> = {
+  claude: "claude",
+  gpt: "openai",
+  o: "openai",
+  gemini: "gemini",
+  gemma: "gemini",
+  llama: "llama",
+  mistral: "mistral",
+  mixtral: "mistral",
+  codestral: "mistral",
+  qwen: "qwen",
+  qwq: "qwen",
+  deepseek: "deepseek",
+  mimo: "mimo",
+  hy: "hy",
+  hunyuan: "hy",
+  glm: "glm",
+  kimi: "kimi",
+  grok: "grok",
+  minimax: "minimax",
+  command: "command",
+  nova: "nova",
+  phi: "phi",
+}
+
 /**
  * A model's family, from its id: the leading word of the model id without its provider, such as `claude` for
  * `anthropic/claude-haiku-5-5`, `mimo` for `opencode-go/mimo-v2.6-flash` and `deepseek` for `deepseek-v4.1-flash`. A
- * provider that resells other makers' models (OpenCode Go, a gateway) is not a family, so the provider is dropped.
+ * provider that resells other makers' models (OpenCode Go, a gateway, Bedrock) is not a family, so the provider, a
+ * gateway's vendor path (`openrouter/anthropic/claude-...`) and region or vendor prefixes (`us.anthropic.claude-...`)
+ * are dropped. A leading word this table does not know is `unknown`, so two unknown models are never called one family
+ * or two.
  */
 export function family(model: string) {
   if (model === UNKNOWN) return UNKNOWN
-  const id = model.slice(model.indexOf("/") + 1).toLowerCase()
-  return /^[a-z]+/.exec(id)?.[0] ?? UNKNOWN
+  let id = model.toLowerCase().split("/").at(-1) ?? ""
+  for (let dot = id.indexOf("."); dot > 0 && PREFIXES.has(id.slice(0, dot)); dot = id.indexOf("."))
+    id = id.slice(dot + 1)
+  const word = /^o(?=\d)/.test(id) ? "o" : (/^[a-z]+/.exec(id)?.[0] ?? "")
+  return FAMILIES[word] ?? UNKNOWN
 }
 
 /** True when the record shows both models and they share a family; false when it shows they differ. */
@@ -60,11 +107,23 @@ export function sameFamily(models: Body["models"]): boolean | undefined {
   return reviewer === writer
 }
 
-/** The model a session's newest kept model call went to, as `providerID/modelID`, or `unknown`. */
-export function modelOf(graph: Graph.Graph, session: string) {
+/**
+ * The model a session's newest kept model call went to, as `providerID/modelID`, or `unknown`. With `agent`, only calls
+ * that agent made count, so a title or compaction call kept under the session does not name the model; with `through`,
+ * only calls at or before that sequence number, so a call made after the answer was written does not either.
+ */
+export function modelOf(
+  graph: Graph.Graph,
+  session: string,
+  options: { readonly agent?: string; readonly through?: number } = {},
+) {
   const calls = graph.inSession(session).flatMap((entry) => {
-    const step = entry.revision.kind === "receipt" ? entry.revision.body.step : undefined
-    return step?.kind === "model" ? [`${step.provider}/${step.model}`] : []
+    const revision = entry.revision
+    if (revision.kind !== "receipt" || revision.body.step.kind !== "model") return []
+    if (options.through !== undefined && entry.seq > options.through) return []
+    if (options.agent !== undefined && (revision.context === "none" || revision.context.initiator.id !== options.agent))
+      return []
+    return [`${revision.body.step.provider}/${revision.body.step.model}`]
   })
   return calls.at(-1) ?? UNKNOWN
 }
@@ -82,9 +141,12 @@ export function calls(graph: Graph.Graph, run: string) {
     ).length
 }
 
-/** The review share of a run's limits, from its protocol's budgets: absent for a protocol written before reviews. */
+/**
+ * The review share of a run's limits, from its protocol's budgets. A protocol written before reviews names no share and
+ * takes `SHARE`, so a reviewer sent on an older run is still capped; one that sets 0 or less turns the cap off.
+ */
 export function share(budgets: Readonly<Record<string, unknown>>) {
-  const fraction = budgets.review
+  const fraction = budgets.review === undefined ? SHARE : budgets.review
   if (typeof fraction !== "number" || fraction <= 0) return undefined
   const of = (key: string) => {
     const limit = budgets[key]
@@ -164,13 +226,18 @@ export function record(
     if (issue === "" || change === "") throw new Error(`${where}: say what is wrong and what change you recommend`)
     return { sentence: finding.sentence, issue, basis: ResearchRecord.refOf(basis), change }
   })
-  const writer = answer.receipt.context === "none" ? UNKNOWN : modelOf(graph, answer.receipt.context.session)
+  const context = answer.receipt.context
+  const through = graph
+    .inSession(context === "none" ? "" : context.session)
+    .find((entry) => entry.revision.objectId === answer.receipt.objectId)?.seq
+  const writer =
+    context === "none" ? UNKNOWN : modelOf(graph, context.session, { agent: context.initiator.id, through })
   const body: Body = {
     type: "review",
     reason: held,
     answer: ResearchRecord.refOf(answer.artifact),
     focus: input.focus,
-    models: { reviewer: modelOf(graph, call.context.session), writer },
+    models: { reviewer: modelOf(graph, call.context.session, { agent: ID }), writer },
     findings: findings as unknown as Body["findings"],
   }
   const judgment = ResearchRecord.create(

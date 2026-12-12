@@ -279,6 +279,19 @@ describe("model families", () => {
     expect(Review.family("opencode-go/hy4-flash")).toBe("hy")
     expect(Review.family("opencode-go/deepseek-v4.1-flash")).toBe("deepseek")
     expect(Review.family("unknown")).toBe("unknown")
+    // Provider, gateway and region prefixes are not families.
+    expect(Review.family("amazon-bedrock/anthropic.claude-sonnet-5-5")).toBe("claude")
+    expect(Review.family("amazon-bedrock/us.anthropic.claude-haiku-5-5")).toBe("claude")
+    expect(Review.family("openrouter/anthropic/claude-sonnet-5-5")).toBe("claude")
+    expect(Review.family("openai/o4-mini")).toBe(Review.family("openai/gpt-5"))
+    // A model the table does not know is unknown, never a guess.
+    expect(Review.family("someprovider/zeta-1")).toBe("unknown")
+    expect(
+      Review.sameFamily({
+        reviewer: "amazon-bedrock/us.anthropic.claude-haiku-5-5",
+        writer: "anthropic/claude-haiku-5-5",
+      }),
+    ).toBe(true)
   })
 })
 
@@ -292,9 +305,10 @@ describe("the review's share of the budget", () => {
     expect(Evidence.budget(run.store.graph(), run.started.run).modelCalls.wrapUp).toBe(54)
   })
 
-  test("is absent for a protocol written before reviews", () => {
+  test("is the default share for a protocol written before reviews, so a reviewer on an older run is still capped", () => {
     const { review: _, ...before } = Evidence.budgets("fast")
-    expect(Review.share(before)).toBeUndefined()
+    expect(Review.share(before)).toEqual({ fraction: Review.SHARE, calls: 6, tokens: 200_000 })
+    expect(Review.share({ ...before, review: 0 })).toBeUndefined()
   })
 
   test("counts the run's reviewer calls the record kept", async () => {
