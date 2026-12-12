@@ -25,6 +25,7 @@ import path from "node:path"
 import { Evidence } from "./evidence.js"
 import { GATE, local } from "./gate.js"
 import { Integrity } from "./integrity.js"
+import { Screening } from "./screening.js"
 import { sources } from "./skills.js"
 
 /**
@@ -259,7 +260,8 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     )
   const SPENDS = new Set(["reader", "critic"])
   // Looking up a cited source's standing spends no model call, and the lead must do it before the writer composes.
-  const FREE = new Set(["library_standing", "library_card"])
+  // Screening records a judgment on sources the run already holds, like a claim or a gap: it spends nothing either.
+  const FREE = new Set(["library_standing", "library_card", "library_screen"])
   const spends = (event: { readonly tool: string; readonly input: unknown }) =>
     (event.tool.startsWith("library_") && !FREE.has(event.tool)) ||
     (event.tool === "subagent" &&
@@ -918,6 +920,35 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     })
 
     editor.add({
+      name: "screen",
+      description: `Screen sources this run added against the protocol's eligibility criteria: include, exclude or unsure, with the reason (an exclusion names the criterion it fails). Writes one screening judgment per source; screening a source again revises its judgment. At most ${Screening.BATCH} sources per call. Returns the run's counts: added, included, excluded, unsure and unscreened. An answer may call the run a systematic review only once every source it added is included or excluded.`,
+      options: { namespace: "library", permission: "library" },
+      input: Schema.Struct({
+        sources: Schema.Array(Schema.String).annotate({
+          description: "The sources, by short address (ab12) or object id, each added in this run.",
+        }),
+        call: Schema.Literals(["include", "exclude", "unsure"]),
+        reason: Schema.optional(Schema.String).annotate({
+          description: "Why, against the protocol's criteria. Required to exclude.",
+        }),
+      }),
+      output: ScreenOutput,
+      execute: (input, tool) =>
+        run(tool, (call) => Screening.screen(store(), call, input)).pipe(
+          Effect.map((result) => ({
+            output: result,
+            content: [
+              `${input.call}: ${result.screened.map((item) => item.source).join(", ")}${result.changed === result.screened.length ? "" : ` (${result.screened.length - result.changed} already so)`}`,
+              result.counts === undefined ? "" : Screening.line(result.counts),
+              `receipt ${result.receipt}`,
+            ]
+              .filter((line) => line !== "")
+              .join("\n"),
+          })),
+        ),
+    })
+
+    editor.add({
       name: "quote",
       description:
         "Cut a quote by address: the addressed sentence and, with sentences, the ones after it in its paragraph. Returns the fragment id a claim cites.",
@@ -1196,7 +1227,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     editor.add({
       name: "status",
       description:
-        "What this run still owes: sub-questions with neither a claim nor a gap, claims the critic has not passed over, and claims with no evidence. In an unattended run, also what was denied because nobody was present to approve it. Also sub-questions whose evidence the critic has not judged enough or thin, and the integrity check's verdict on the last draft composed (invented numbers, misdescribed method, thin evidence), and what the run has spent against its budget: minutes, model calls and input tokens (fresh, cache read and cache write apart). Once the budget is spent, what is left is listed as unfinished, and the answer discloses it.",
+        "What this run still owes: sub-questions with neither a claim nor a gap, claims the critic has not passed over, and claims with no evidence. In an unattended run, also what was denied because nobody was present to approve it. Also sub-questions whose evidence the critic has not judged enough or thin, the screening counts under the protocol (sources added, included, excluded, unsure and unscreened), and the integrity check's verdict on the last draft composed (invented numbers, misdescribed method, thin evidence), and what the run has spent against its budget: minutes, model calls and input tokens (fresh, cache read and cache write apart). Once the budget is spent, what is left is listed as unfinished, and the answer discloses it.",
       options: { namespace: "research", permission: "research" },
       input: Schema.Struct({}),
       output: StatusOutput,
@@ -1231,6 +1262,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
                 : [
                     `${result.question}: ${result.claims} claims, ${result.gaps} gaps`,
                     `asked ${result.account.asked.length}: ${result.account.answered.length} answered, ${result.account.disclosed.length} disclosed, ${result.account.missing.length} neither`,
+                    result.screening === undefined ? "" : Screening.line(result.screening),
                     ...result.open.map((item) => `- ${item.detail}. To close: ${item.close}.`),
                     result.open.length === 0 ? "nothing is open" : "",
                     ...(result.unfinished.length === 0
@@ -1426,6 +1458,21 @@ const CitesOutput = Schema.Struct({
   note: Schema.String,
 })
 
+const ScreenCounts = Schema.Struct({
+  added: Schema.Number,
+  included: Schema.Number,
+  excluded: Schema.Number,
+  unsure: Schema.Number,
+  unscreened: Schema.Number,
+})
+
+const ScreenOutput = Schema.Struct({
+  screened: Schema.Array(Schema.Struct({ source: Schema.String, judgment: Schema.String })),
+  changed: Schema.Number,
+  counts: Schema.optional(ScreenCounts),
+  receipt: Schema.String,
+})
+
 const QuoteOutput = Schema.Struct({
   fragment: Schema.String,
   address: Schema.String,
@@ -1538,6 +1585,8 @@ const StatusOutput = Schema.Struct({
   question: Schema.optional(Schema.String),
   claims: Schema.Number,
   gaps: Schema.Number,
+  /** The run's screening counts under its protocol (#171), as a PRISMA 2020 flow diagram reports them. */
+  screening: Schema.optional(ScreenCounts),
   open: Schema.Array(OpenItem),
   unfinished: Schema.Array(OpenItem),
   budget: Schema.Struct({

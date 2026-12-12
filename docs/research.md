@@ -64,6 +64,16 @@ answer lists the checks it passed. Only
 the lead starts a run: `research_protocol` has its own permission, which the reader, critic and writer are not given,
 and it refuses a session that works in its parent's run.
 
+Screening (#171) checks each source a run added against the eligibility criteria its protocol fixed before the first
+search, as a systematic review does (PRISMA 2020, Page et al., BMJ 2021, doi:10.1136/bmj.n71). `library_screen` takes up
+to 50 sources the run added and a call, include, exclude or unsure, with a reason (an exclusion must give one), and
+writes one `screening` judgment per source against the protocol, in one commit. It refuses a run with no protocol, a
+protocol that states no criteria, and a source the run did not add. Screening a source again revises its judgment, so
+the record keeps every earlier call. `research_status` and `opencode research run` report the counts a PRISMA-style flow
+needs: sources added, included, excluded, unsure and unscreened. From integrity version 7 an answer may call the run a
+systematic review only once every source it added is included or excluded (a source left unsure is undecided), and the
+verdict names the screening judgments it passed on; version 6 verdicts replay as version 6.
+
 Whether a source was retracted, corrected, or drew an expression of concern is looked up, without a model, when
 `library_add` confirms its DOI, and again on demand with `library_standing`: Crossref's update metadata (`updated-by`,
 which carries Retraction Watch's data) and OpenAlex's `is_retracted`. Each service's answer is stored as it arrived, as

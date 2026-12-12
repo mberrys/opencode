@@ -754,7 +754,7 @@ describe("sources with a notice (#59)", () => {
     )
     const v5 = JSON.parse(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "5", bytes)!))
     expect(v5.checks.map((item: { check: string }) => item.check)).toEqual([...Integrity.CHECKS])
-    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "7", bytes)).toBeUndefined()
+    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "8", bytes)).toBeUndefined()
   })
 })
 
@@ -1036,8 +1036,8 @@ describe("second-hand reports (version 6)", () => {
     ])
   })
 
-  test("the verdict is version 6 by default; \"describe\" alone does not say a finding is reported", () => {
-    expect(Integrity.VERSION).toBe("6")
+  test("the verdict is version 7 by default; \"describe\" alone does not say a finding is reported", () => {
+    expect(Integrity.VERSION).toBe("7")
     expect(Attribution.reports("Ranehill et al. describe the original results.")).toBe(false)
     expect(Attribution.reports("as described by Barel et al.")).toBe(true)
   })

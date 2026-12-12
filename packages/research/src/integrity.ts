@@ -37,11 +37,17 @@ import { facts } from "./facts.js"
  * Version 6 relaxes it (Michael, 2026-12-07, after 34 of the 37 findings on C8's answers were honest second-hand
  * reports): a name none of the cited sources' authors bears passes when the claim's quotes contain it and the sentence
  * says the finding is reported ("as reported in", "according to", "cited by"). Version 5 receipts replay as version 5.
+ *
+ * Version 7 (#171, screening): a sentence calling the run a systematic review passes only when every source the run
+ * added has a screening judgment under its protocol whose head makes a decision, include or exclude. A source left
+ * `unsure` is still undecided, so it counts as unscreened (PRISMA 2020, item 8: the selection process decides on each
+ * record). A passing sentence lists the screening judgments it passed on in the verdict's `screened`, so the verdict
+ * names what it read. Version 6 receipts replay as version 6.
  */
 
 export const TOOL = "research.integrity"
-export const VERSION = "6"
-export const VERSIONS = ["1", "2", "3", "4", "5", "6"] as const
+export const VERSION = "7"
+export const VERSIONS = ["1", "2", "3", "4", "5", "6", "7"] as const
 export type Version = (typeof VERSIONS)[number]
 export const SCHEMA = "research-integrity@1"
 export const TRANSFORMATION = "research.integrity@1"
@@ -110,6 +116,11 @@ export interface Verdict {
    * from (none when it was never looked up), so the verdict names everything it read.
    */
   readonly standing?: readonly StandingRead[]
+  /**
+   * Version 7: the screening judgments a sentence calling the run a systematic review passed on, one entry per such
+   * sentence, numbered from 1. Absent when no such sentence passed.
+   */
+  readonly screened?: readonly { readonly sentence: number; readonly judgments: readonly Ref.Exact[] }[]
 }
 
 export interface StandingRead {
@@ -157,7 +168,7 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input, ver
       findings: unique,
     }
   }
-  const method = methodFindings(graph, input, protocol, claims)
+  const method = methodFindings(graph, input, protocol, claims, Number(version) >= 7)
   const critic = input.critic ?? Critic.pin(store.algorithm).digest
   // Version 4 on: the critic, a model, judges whether evidence is thin. Earlier versions replay with the rule they ran.
   const judging = Number(version) >= 4
@@ -193,6 +204,7 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input, ver
     disclosed: [...thin.disclosed, ...standing.disclosed],
     standing: standing.read,
     ...(judging ? { judged: thin.judged } : {}),
+    ...(method.screened.length === 0 ? {} : { screened: method.screened }),
   }
 }
 
@@ -245,6 +257,7 @@ export function read(store: Store.Reader, graph: Graph.Graph, artifact: Research
     checks,
     disclosed: verdict.disclosed,
     judged: verdict.judged ?? [],
+    screened: verdict.screened ?? [],
   }
 }
 
@@ -282,6 +295,7 @@ export function inputs(verdict: Verdict) {
     ...verdict.disclosed.flatMap((item) => (item.by === "budget" ? [] : [item.by])),
     ...(verdict.judged ?? []).map((item) => item.judgment),
     ...(verdict.standing ?? []).flatMap((item) => item.read),
+    ...(verdict.screened ?? []).flatMap((item) => item.judgments),
   ]
   return [...new Map(refs.map((ref) => [Ref.key(ref), ref])).values()].toSorted(Ref.compare)
 }
@@ -521,6 +535,8 @@ function methodFindings(
   input: Input,
   protocol: ResearchRecord.Revision<"protocol">,
   claims: Claims,
+  /** Version 7: only a decision (include or exclude) screens a source, and a passing sentence names its judgments. */
+  decided = false,
 ) {
   const at = input.asOfSeq
   const protocolRef = ResearchRecord.refOf(protocol)
@@ -536,10 +552,11 @@ function methodFindings(
     revision.kind === "judgment" &&
     revision.body.type === "screening" &&
     revision.body.protocol.objectId === protocol.objectId
-      ? [{ ref: ResearchRecord.refOf(revision), source: revision.body.source.objectId }]
+      ? [{ ref: ResearchRecord.refOf(revision), source: revision.body.source.objectId, call: revision.body.call }]
       : [],
   )
   const findings: Draft[] = []
+  const passed: { sentence: number; judgments: Ref.Exact[] }[] = []
   // The positions of counts the method check owns, so the number check does not read them again.
   const counted = new Map<number, number[]>()
   input.sentences.forEach((sentence, index) => {
@@ -549,8 +566,21 @@ function methodFindings(
     const at1 = index + 1
 
     if (SYSTEMATIC.test(text) && !NEGATED.test(text)) {
-      const unscreened = added.filter((source) => !screened.some((item) => item.source === source))
+      const unscreened = added.filter(
+        (source) => !screened.some((item) => item.source === source && (!decided || item.call !== "unsure")),
+      )
+      const undecided = decided
+        ? unscreened.filter((source) => screened.some((item) => item.source === source)).length
+        : 0
       const ok = protocol.body.criteria.length > 0 && added.length > 0 && unscreened.length === 0
+      if (ok && decided)
+        passed.push({
+          sentence: at1,
+          judgments: screened
+            .filter((item) => added.includes(item.source))
+            .map((item) => item.ref)
+            .toSorted(Ref.compare),
+        })
       if (!ok)
         findings.push({
           key: "systematic",
@@ -560,7 +590,7 @@ function methodFindings(
               ? "the answer calls the run systematic, but its protocol states no inclusion criteria"
               : added.length === 0
                 ? "the answer calls the run systematic, but the run added no sources"
-                : `the answer calls the run systematic, but ${unscreened.length} of the ${added.length} sources it added were never screened against the protocol`,
+                : `the answer calls the run systematic, but ${unscreened.length} of the ${added.length} sources it added were never screened against the protocol${undecided === 0 ? "" : ` (${undecided} left unsure)`}`,
           close: "describe what the run did (a search and a reading of the sources it holds), not a systematic review",
           rests: [protocolRef, ...screened.map((item) => item.ref), ...adds],
         })
@@ -617,7 +647,7 @@ function methodFindings(
       })
     }
   })
-  return { findings, counted }
+  return { findings, counted, screened: passed }
 }
 
 /** Where a sentence about the run counts studies or sources: the method check reads those, not the number check. */
@@ -1225,6 +1255,11 @@ function inRun(graph: Graph.Graph, run: string, asOfSeq: number) {
     .map((entry) => entry.revision)
 }
 
+/** The run's protocol at the fence: the newest protocol revision written under it. */
+export function protocolAt(graph: Graph.Graph, run: string, asOfSeq: number) {
+  return protocolOf(graph, run, asOfSeq)
+}
+
 function protocolOf(graph: Graph.Graph, run: string, asOfSeq: number) {
   return inRun(graph, run, asOfSeq).findLast(
     (revision): revision is ResearchRecord.Revision<"protocol"> => revision.kind === "protocol",
@@ -1250,8 +1285,8 @@ export function sourcesOf(graph: Graph.Graph, claim: Ref.Exact, asOfSeq: number,
   return [...found.values()]
 }
 
-/** The source objects `library.add` wrote in the run. */
-function addedIn(graph: Graph.Graph, run: string, asOfSeq: number) {
+/** The source objects `library.add` wrote in the run: what screening has to cover. */
+export function addedIn(graph: Graph.Graph, run: string, asOfSeq: number) {
   const ids = new Set<string>()
   for (const revision of inRun(graph, run, asOfSeq)) {
     if (revision.kind !== "receipt" || revision.body.outcome.status !== "ok") continue
