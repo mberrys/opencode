@@ -5,7 +5,7 @@ import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { ServerConnection } from "../../../services/server-connection"
 import { waitForPlugins } from "../../../services/plugin-startup"
-import { Arm } from "@opencode/research/arm"
+import { Api } from "@opencode/research/api"
 import { Evidence } from "@opencode/research/evidence"
 import { Pinned } from "@opencode/research-library"
 import { UNATTENDED } from "@opencode/schema/session-metadata"
@@ -13,12 +13,6 @@ import { open, runsSince, short } from "./shared"
 import { Preflight } from "./preflight"
 
 const AGENT_WAIT = Duration.seconds(30)
-
-const PROMPT = [
-  "Assess what the sources support; a sub-question they support only in part, or not at all, is a finding too.",
-  "Scope it first and write the protocol with research_protocol, then send one reader per sub-question.",
-  "Quote before you claim, record every gap, and once answered plus disclosed equals asked, send the writer with the claim ids to compose the answer.",
-]
 
 export default Runtime.handler(
   Commands.commands.research.commands.run,
@@ -76,16 +70,7 @@ export default Runtime.handler(
         runNonInteractive(
           {
             server,
-            // The lean arm (Freehand A/B) sends the question alone: how to work is the lead's to decide.
-            message: [
-              [
-                "Research this question:",
-                "",
-                input.question.join(" "),
-                "",
-                ...(Arm.current() === "lean" ? Arm.LEAN_RUN : PROMPT),
-              ].join("\n"),
-            ],
+            message: [Api.prompt(input.question.join(" "))],
             continue: false,
             session: undefined,
             fork: false,
