@@ -100,8 +100,9 @@ export function rules(directory: string): Permission.Rule[] {
 }
 
 /**
- * The default models, on the Anthropic API (Michael, 2026-12-04): Sonnet 5.5 for the lead, which plans and checks, and
- * Haiku 5.5 for the subagents, which read and write, and the small tier for the critic and reviewer. Core's orchestrator tiers (`experimental.model_tiers`) replace these
+ * The default models, on the Anthropic API: Sonnet 5.5 for the lead, which plans and checks, Haiku 5.5 for the
+ * subagents, which read and write, and the small tier for the critic and reviewer. Core's orchestrator tiers
+ * (`experimental.model_tiers`) replace these
  * when it loads, and an agent's `model` in a config file overrides both.
  */
 export const MODELS = {
@@ -109,14 +110,14 @@ export const MODELS = {
   subagent: { id: Model.ID.make("claude-haiku-5-5"), providerID: Provider.ID.make("anthropic") },
   /**
    * Core's small tier (`experimental.small_model`, MiMo 2.6 Flash by default): another family than the Claude tiers, for
-   * the agents that check their work, the critic and the reviewer (Michael, 2026-12-12). While its provider is not
+   * the agents that check their work, the critic and the reviewer. While its provider is not
    * connected, the subagent tool runs them on the lead's model instead, and the record's model receipts show which.
    */
   small: { id: Model.ID.make("mimo-v2.6-flash"), providerID: Provider.ID.make("opencode-go") },
 }
 
 /**
- * The orchestrator (core's fork-only default agent) is the lead researcher of issue #53: a research question in any
+ * The orchestrator (core's fork-only default agent) is the lead researcher: a research question in any
  * chat runs this team. The `research` agent stays for a session that should do nothing else.
  */
 export const LEAD = `When the user asks a research question, you are the lead researcher, and the reader, critic and writer are your team. Run it as follows.

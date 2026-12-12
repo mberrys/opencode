@@ -8,7 +8,7 @@ import { Critic } from "./critic.js"
 import { facts } from "./facts.js"
 
 /**
- * The integrity check an answer passes before it renders (board issue #63, slice A). Two checks the record decides
+ * The integrity check an answer passes before it renders. Two checks the record decides
  * without a model: an invented number (a figure no quote or computation result states) and a misdescribed method (the
  * answer says the run did something its receipts don't show). The third, thin evidence, is a model's call: the critic
  * judges whether each sub-question the draft answers rests on enough evidence, with an `integrity` judgment whose mode
@@ -20,21 +20,21 @@ import { facts } from "./facts.js"
  * finding blocks the answer until it is fixed or a researcher accepts it with an attested `integrity-acceptance`
  * decision, which stands only while the finding rests on the same revisions.
  *
- * Version 2 adds a fourth check (#59): a claim citing a source that was retracted, drew an expression of concern, or
+ * Version 2 adds a fourth check: a claim citing a source that was retracted, drew an expression of concern, or
  * carries a notice the rules cannot settle is a finding; a corrected source is disclosed. Version 1 receipts still
  * replay as version 1, with three checks.
  *
- * Version 3 adds a fifth (gate #27 run): a sentence citing a claim of tier `unsupported` is a finding, since the answer
+ * Version 3 adds a fifth: a sentence citing a claim of tier `unsupported` is a finding, since the answer
  * would present as support a claim no shown quote supports. Version 2 receipts replay as version 2.
  *
  * Version 4 hands thin evidence to a model: the critic's `thin-evidence` judgment on each sub-question replaces the
  * abstract-or-secondary rule, which earlier receipts still replay with. The verdict lists the judgments it passed on.
  *
- * Version 5 adds a sixth, without a model (C8 run C1-Q2-r1, where quotes from a 2024 paper were attributed to "Ranehill
+ * Version 5 adds a sixth, without a model (an evaluation run, where quotes from a 2024 paper were attributed to "Ranehill
  * et al."): a sentence that names an author or a year as a citation must match the stored metadata of the sources its
  * claim's quotes come from. Version 4 receipts replay as version 4.
  *
- * Version 6 relaxes it (Michael, 2026-12-07, after 34 of the 37 findings on C8's answers were honest second-hand
+ * Version 6 relaxes it (after 34 of the 37 findings on the evaluation's answers were honest second-hand
  * reports): a name none of the cited sources' authors bears passes when the claim's quotes contain it and the sentence
  * says the finding is reported ("as reported in", "according to", "cited by"). Version 5 receipts replay as version 5.
  */
@@ -1085,7 +1085,7 @@ function attributionFindings(graph: Graph.Graph, input: Input, claims: Claims, r
       if (problem === undefined) return []
       const sources = cited.map(Attribution.describe).join("; ")
       // Version 6 says whose words the quote is and how to credit them, so the writer can mend the sentence rather than
-      // drop the finding (#141: a writer dropped Ranehill from the answer altogether).
+      // drop the finding (a writer dropped Ranehill from the answer altogether).
       const reporter = cited.map(Attribution.short).join(" and ")
       const repair =
         !reported || problem.kind !== "author"
@@ -1115,7 +1115,7 @@ function attributionFindings(graph: Graph.Graph, input: Input, claims: Claims, r
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Source standing (#59)
+// Source standing
 
 /**
  * A claim citing a retracted source, one under an expression of concern, one only OpenAlex flags as retracted, or one

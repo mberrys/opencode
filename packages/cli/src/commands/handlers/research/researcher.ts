@@ -198,7 +198,7 @@ export function reviewFindings(store: Store.Reader, review: string) {
 }
 
 /**
- * Records the researcher's acceptance of one review finding (#174). Like an integrity acceptance it is written only when
+ * Records the researcher's acceptance of one review finding. Like an integrity acceptance it is written only when
  * confirmed at a terminal and needs a reason, and it holds only while the finding rests on the same revisions. Accepting
  * a finding changes nothing in the answer: the review is advisory, and the acceptance records that the researcher
  * agrees the change is needed.

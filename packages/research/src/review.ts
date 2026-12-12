@@ -5,7 +5,7 @@ import { Receipt } from "@opencode/research-library"
 import type { Store } from "@opencode/research-store"
 
 /**
- * The independent review of a composed answer (#174). The critic is adversarial, but it judges the evidence before an
+ * The independent review of a composed answer. The critic is adversarial, but it judges the evidence before an
  * answer exists, on the readers' tier. The reviewer reads the finished answer, its claims and its quotes, and nothing a
  * writer or reader noted, on a model of another family where one is connected (core's small tier). Two findings argue
  * for it: model errors are correlated, more so within a provider and architecture (Kim et al., "Correlated Errors in

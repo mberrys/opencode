@@ -30,7 +30,7 @@ import { Review } from "./review.js"
 import { sources } from "./skills.js"
 
 /**
- * A count the model passes. Models often send it as a string ("10"); in C8 that refused about 900 calls in 16 standard
+ * A count the model passes. Models often send it as a string ("10"); in an evaluation run that refused about 900 calls in 16 standard
  * runs, each one a retry against the call budget, so a numeric string is read as its number.
  */
 export const Count = Schema.Union([Schema.Number, Schema.NumberFromString.check(Schema.isFinite())])
@@ -356,7 +356,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     })
 
   // The writer cannot search or record a gap, so it cannot act on research_answer's refusal while a sub-question is
-  // neither answered nor disclosed (#22). The lead can: its call to send the writer is refused until answered plus
+  // neither answered nor disclosed. The lead can: its call to send the writer is refused until answered plus
   // disclosed equals asked, counted as research_answer counts it, with the run's usage (past the wrap-up point, what is
   // left is disclosed as unfinished).
   const sendsAgent = (event: { readonly tool: string; readonly input: unknown }, agent: string) =>
@@ -378,7 +378,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     })
 
   // A refused tool does not stop a model call already under way: a reader or critic sent before the wrap-up point keeps
-  // calling the model, and so does everyone once the limit itself is reached (gate #27: 15 calls ran past it). So the
+  // calling the model, and so does everyone once the limit itself is reached. So the
   // model call is stopped where it starts. Once a run is past the wrap-up point of its model calls or input tokens, a
   // reader's or critic's session is interrupted, and its lead hears that it was cancelled. Minutes start the wrap-up but
   // never interrupt. At the limit itself every session of the run is interrupted. Each session is stopped once per run and
@@ -474,7 +474,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
 
   /**
    * The run a session joined through its parent, when it wrote no protocol of its own: a subagent sent by a lead. Such a
-   * session never starts a run (#56 live check: a critic wrote a protocol and began a second run).
+   * session never starts a run (a critic wrote a protocol and began a second run).
    */
   const subagentRun = (sessionID: Session.ID) =>
     Effect.gen(function* () {
@@ -493,7 +493,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     })
 
   // Every Code Mode program a run's agents execute is kept as a script receipt: its code, each call it made with its
-  // input and what came back, and its result, so replay can run it again from the record with no live call (C6). A
+  // input and what came back, and its result, so replay can run it again from the record with no live call. A
   // program outside a research run is not kept. Keeping it never fails the call.
   yield* ctx.tool.hook("execute.after", (event) =>
     event.script === undefined
@@ -876,7 +876,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
             output: result,
             content: [
               ...result.sentences.map(passage),
-              // Never an empty answer: a reader took one for an unreadable work (#56 live check).
+              // Never an empty answer: a reader took one for an unreadable work.
               result.sentences.length === 0
                 ? `no sentences at or after ${result.address}; library_outline lists the sections that hold text`
                 : "",
@@ -1196,7 +1196,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
         run(tool, (call) => {
           const graph = store().graph()
           const listed = Evidence.claims(store(), graph, call.context.run, input)
-          // Each cited source's grade, from its card, so no agent weighs a source from memory (#59).
+          // Each cited source's grade, from its card, so no agent weighs a source from memory.
           const rated = new Map<string, string>()
           const gradesOf = (claim: string) =>
             Integrity.sourcesOf(graph, ResearchRecord.refOf(graph.latest(claim)!.revision), graph.lastSeq).map(
@@ -1391,7 +1391,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       execute: (input, tool) =>
         runOf(tool.sessionID).pipe(
           // In a run only the writer composes, so the answer is written by the one agent that never saw a reader's
-          // prose (#22). The lead, readers and critic hold the same `research` permission for claims and status.
+          // prose. The lead, readers and critic hold the same `research` permission for claims and status.
           Effect.tap((owner) =>
             owner !== "none" && tool.agent !== "writer"
               ? Effect.fail(

@@ -18,7 +18,7 @@ import { Tools } from "../src/tools.js"
 
 setDefaultTimeout(30_000)
 
-// The independent review (#174), on fixtures only: no model is called. Model calls are kept on the record as the
+// The independent review, on fixtures only: no model is called. Model calls are kept on the record as the
 // capture plugin keeps them, with a fake request and response, so the models a review names come from the record.
 
 const PAPER = [

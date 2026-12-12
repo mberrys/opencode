@@ -89,7 +89,7 @@ export function forReview(store: Store.Reader, stored: Stored): Review.Answer {
   return { ...stored, sentences: sentencesOf(store, stored) }
 }
 
-/** The answer's independent reviews (#174), each finding with the researcher's acceptance while it stands. */
+/** The answer's independent reviews, each finding with the researcher's acceptance while it stands. */
 function reviewsOf(graph: Graph.Graph, answer: Review.Answer) {
   const listed = Review.of(graph, answer)
   if (listed.length === 0) return {}

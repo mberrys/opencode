@@ -717,7 +717,7 @@ describe("the research agents' permissions", () => {
     }
     Agents.install(editor as never, "/work/project")
     expect(agents.has("orchestrator")).toBe(false)
-    // Another family than the Claude tiers checks their work (#174); core's tiers may swap it.
+    // Another family than the Claude tiers checks their work; core's tiers may swap it.
     expect(agents.get("critic")?.model).toEqual({ id: "mimo-v2.6-flash", providerID: "opencode-go" })
     expect(agents.get("reviewer")?.model).toEqual({ id: "mimo-v2.6-flash", providerID: "opencode-go" })
     expect(agents.get("research")?.model).toEqual({ id: "claude-sonnet-5-5", providerID: "anthropic" })
