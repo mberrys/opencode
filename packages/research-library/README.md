@@ -226,7 +226,7 @@ most 5), and bodies are capped at 50 MiB.
   over a ligature, as some typesetters do for every ligature ("fi ndings"), is not read as a word gap.
 - The structure tree (`research-tree@1`) is built once per copy and extractor version and stored, so nothing later
   depends on re-running extraction.
-- Extractor `3+pdfjs-6.4.299` is frozen (2026-12-11): `pdf.ts`, `ocr.ts` and the pdf.js version are pinned, so a
+- Extractor `4+pdfjs-6.4.299` is frozen (2026-12-12; version 3 reads the test corpus identically): `pdf.ts`, `ocr.ts` and the pdf.js version are pinned, so a
   heuristic change fails the freeze test until `VERSION` is bumped. See [FREEZE.md](FREEZE.md).
 
 Known limits: reading order follows the PDF's content stream, which is wrong for some two-column layouts and tables;

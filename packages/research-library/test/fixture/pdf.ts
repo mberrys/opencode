@@ -242,3 +242,18 @@ export function makeType3Pdf(lines: readonly { y: number; font: "text" | "math" 
   out += `trailer\n<< /Size ${objects.length + 1} /Root ${catalog} 0 R >>\nstartxref\n${xref}\n%%EOF\n`
   return new TextEncoder().encode(out)
 }
+
+/**
+ * A page drawn in Type 3 bitmap fonts as old dvips output draws them: OT1 ligature slots, a control character in a
+ * math font, and a space drawn back over a ligature. Frozen for the extractor (FREEZE.md), beside PAPER.
+ */
+export const TYPE3 = makeType3Pdf([
+  {
+    y: 700,
+    font: "text",
+    runs: ["we", 0.333, "\x0cnd", 0.333, "di\x0berential", 0.333, "employment", 0.333, "growth"],
+  },
+  { y: 686, font: "text", runs: ["e\x0ecient", 0.333, "sta\x0b", 0.333, "\x0crms", 0.333, "and", 0.333, "e\x0bect"] },
+  { y: 672, font: "math", runs: ["one", 0.333, "\x00", 0.333, "two"] },
+  { y: 658, font: "overdrawn", runs: ["the", 0.25, "\x01", "ndings", 0.25, "were", 0.25, "certi\x01", "cation"] },
+])
