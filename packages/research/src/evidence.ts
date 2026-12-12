@@ -949,6 +949,8 @@ export interface Listed {
   readonly subquestion?: string
   readonly by: string
   readonly tier: string
+  /** The flags that qualify the tier, as the answer renders them. */
+  readonly flags: readonly string[]
   readonly critic: "disputed" | "stands" | "none"
   readonly evidence: readonly {
     readonly evidence: string
@@ -987,12 +989,14 @@ export function claims(
     )
     .map((item) => {
       const ref = ResearchRecord.refOf(item)
+      const derived = Tier.derive({ graph, claim: ref, asOfSeq: graph.lastSeq, facts: known })
       return {
         claim: item.objectId,
         text: item.body.text,
         ...(item.body.addresses === "none" ? {} : { subquestion: item.body.addresses.subquestion }),
         by: item.author.id,
-        tier: Tier.derive({ graph, claim: ref, asOfSeq: graph.lastSeq, facts: known }).tier,
+        tier: derived.tier,
+        flags: derived.flags,
         critic: criticOf(graph, item),
         evidence: evidenceOf(graph, ref).flatMap((link): Listed["evidence"][number][] => {
           const shared = {
