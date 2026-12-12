@@ -34,7 +34,7 @@ export interface View {
   readonly denied?: readonly { readonly detail: string }[]
   /** The integrity check the answer passed before it was written (#63); absent for an answer written before it. */
   readonly integrity?: Integrity
-  /** Independent reviews of the answer (#174), oldest first; absent when none was recorded. Advisory only. */
+  /** Independent reviews of the answer, oldest first; absent when none was recorded. Advisory only. */
   readonly reviews?: readonly Review[]
 }
 

@@ -2,22 +2,22 @@
 
 The research record's wire contract. Pure: no I/O, no OpenCode imports. The store (`research-store`) persists it; `verify`, `replay` and `export` read it without a model or OpenCode.
 
-Sources: the foundation's Provenance section (record kinds, three voices, tiers), Ivory's `ivory-research@1` (hash method, exact refs, fragments, claim basis), and the 1.1 lens decision (board issue #6).
+Sources: the record kinds, three voices and tiers of the research design; Ivory's `ivory-research@1` (hash method, exact refs, fragments, claim basis); and the lens decision.
 
 ## Revisions
 
 A revision of `research-record@1` only adds a variant to a closed union (a judgment or decision type, a step, a refusal, a snapshot basis rule). Every revision written under an earlier revision still parses, with the same id, so no schema string changes. Changing an existing variant or field still needs a new schema. A reader that meets a variant it does not know refuses it as `unsupported-schema`, naming the revision it reads, and an export's `manifest.json` names the revision that wrote it (`contractRevision`).
 
-| Revision | Date       | Adds                                                                                                    |
-| -------- | ---------- | ------------------------------------------------------------------------------------------------------- |
-| 1        | 2026-11    | The contract as first frozen                                                                            |
-| 2        | 2026-12-06 | The `integrity` and `disputed-part` judgments and the `integrity-acceptance` decision (board issue #63) |
-| 3        | 2026-12-06 | A second hash algorithm, SHA3-256, beside SHA-256 (board issue #110; see Hash algorithm)                |
-| 4        | 2026-12-10 | The `claim-basis@2` snapshot basis rule, whose members load on their own (see Snapshot basis)           |
-| 5        | 2026-12-12 | The `review` judgment and the `review-acceptance` decision (board issue #174; see Review)               |
-| 6        | 2026-12-12 | The `doi-unverified` tier flag (see Tier)                                                               |
+| Revision | Date       | Adds                                                                                          |
+| -------- | ---------- | --------------------------------------------------------------------------------------------- |
+| 1        | 2026-11    | The contract as first frozen                                                                  |
+| 2        | 2026-12-06 | The `integrity` and `disputed-part` judgments and the `integrity-acceptance` decision         |
+| 3        | 2026-12-06 | A second hash algorithm, SHA3-256, beside SHA-256 (see Hash algorithm)                        |
+| 4        | 2026-12-10 | The `claim-basis@2` snapshot basis rule, whose members load on their own (see Snapshot basis) |
+| 5        | 2026-12-12 | The `review` judgment and the `review-acceptance` decision (see Review)                       |
+| 6        | 2026-12-12 | The `doi-unverified` tier flag (see Tier)                                                     |
 
-Revision 5 departs from issue #174's sketch in one name: the acceptance names the `answer` it was read against, where the sketch had `verdict` (an integrity acceptance's verdict is a program artifact; a review's subject is the answer itself).
+Revision 5 departs from its first sketch in one name: the acceptance names the `answer` it was read against, where the sketch had `verdict` (an integrity acceptance's verdict is a program artifact; a review's subject is the answer itself).
 
 Revision 6 changes derivation and adds no variant. A claim reading a copy of a source whose DOI was not confirmed now carries the `doi-unverified` flag, which a revision 5 reader cannot show, so an export names revision 6 and such a reader knows it may be missing a flag. No snapshot rule changes: under `claim-basis@2` every revision of a reached source at the fence is a member, so the head the flag reads is already in a snapshot; under `claim-basis@1` it may not be, as for the effective citation.
 
@@ -37,11 +37,11 @@ Kept from Ivory unchanged.
 A digest names its algorithm before the colon. The registry is closed: `sha256` (SHA-256, FIPS 180-4) and `sha3-256` (SHA3-256, FIPS 202). Both are in Node's `crypto` and Python's `hashlib`, so outside verifiers need no package.
 
 - A project uses one algorithm, fixed when its record is created. SHA-256 is the default; a project created with `sha3-256` (the store's `algorithm` option) hashes everything with it.
-- `LEGACY_ALGORITHM` (always `sha256`) is what anything made before a record could name its algorithm is read as: a record without `hash_algorithm`, a manifest without `algorithm`. Only `DEFAULT_ALGORITHM`, the algorithm of new projects, may change (board issue #144).
+- `LEGACY_ALGORITHM` (always `sha256`) is what anything made before a record could name its algorithm is read as: a record without `hash_algorithm`, a manifest without `algorithm`. Only `DEFAULT_ALGORITHM`, the algorithm of new projects, may change.
 - Every digest in a project names that algorithm: revision ids, blob digests, the exact refs and parent a revision names, a decision's derived object id, an integrity acceptance's `rests`, skill and lens pins, the works a `lens-works-missing` refusal names, and the commit chain from its genesis. A revision that names two algorithms is refused (`algorithm-mismatch`), and so is a graph whose revisions use two. A graph carries its algorithm (`graph.algorithm`): the store builds every graph with its record's, so it is known before the first commit and a first revision of the other algorithm is refused too. Like body shapes, this rule is the TypeScript parser's: the Python verifier and `verify.mjs` check each id, and `verify.mjs` each cited file, in the bundle's algorithm, not the other digests a body names.
 - A digest is checked with the algorithm it names: `parse` recomputes a revision id with its own prefix, and a fragment's text is hashed with its representation digest's.
 - Not done: hashing everything twice (it would double every id), BLAKE3 (outside readers would need a third-party package), and signatures (the record has none; if added, use ML-DSA or SLH-DSA).
-- When to create new projects with `sha3-256`: when a published attack on SHA-256 crosses the thresholds board issue #110 lists, or NIST or NCSC guidance deprecates SHA-256. Existing projects keep their algorithm; their records stay verifiable.
+- When to create new projects with `sha3-256`: when a published attack on SHA-256 crosses published thresholds, or NIST or NCSC guidance deprecates SHA-256. Existing projects keep their algorithm; their records stay verifiable.
 
 A revision is these eight fields, and its id is their canonical digest:
 

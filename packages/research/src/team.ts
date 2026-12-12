@@ -27,7 +27,7 @@ export const WRITER_TOOLS: ReadonlySet<string> = new Set(["research_claims", "re
 
 /**
  * The only tools the reviewer may see or call: the stored answer, the claims it cites, and its review. It reads nothing
- * a writer or reader wrote outside the record, and no source beyond the quotes the claims carry (#174).
+ * a writer or reader wrote outside the record, and no source beyond the quotes the claims carry.
  */
 export const REVIEWER_TOOLS: ReadonlySet<string> = new Set(["research_view", "research_claims", "research_review"])
 
