@@ -135,22 +135,11 @@ export function screen(store: Store.Store, call: Receipt.Actor, input: Input) {
   return { ...result, counts: counts(store.graph(), call.context.run), receipt: written.receipt.objectId }
 }
 
-/** The head screening judgment on each source under the protocol, in the run, at the fence; keyed by source id. */
-export function judgments(graph: Graph.Graph, run: string, protocol: string, asOfSeq: number) {
-  const found = new Map<string, ScreeningJudgment>()
-  for (const entry of graph.inRun(run)) {
-    if (entry.seq > asOfSeq || !graph.isHead(entry, asOfSeq)) continue
-    const revision = entry.revision
-    if (revision.kind !== "judgment" || revision.body.type !== "screening") continue
-    if (revision.body.protocol.objectId !== protocol) continue
-    found.set(revision.body.source.objectId, revision as ScreeningJudgment)
-  }
-  return found
-}
+/** The head screening judgment on each source under the protocol, in the run, at the fence; keyed by source id. The
+ * integrity check reads the same function, so its verdict and these counts never disagree. */
+export const judgments = Integrity.screeningHeads
 
-export type ScreeningJudgment = ResearchRecord.Revision<"judgment"> & {
-  readonly body: Extract<ResearchRecord.Body<"judgment">, { type: "screening" }>
-}
+export type ScreeningJudgment = Integrity.ScreeningHead
 
 /**
  * The run's screening counts under its protocol: the numbers a PRISMA-style flow reports. A run has one protocol, so

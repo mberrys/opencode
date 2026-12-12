@@ -555,6 +555,8 @@ function methodFindings(
       ? [{ ref: ResearchRecord.refOf(revision), source: revision.body.source.objectId, call: revision.body.call }]
       : [],
   )
+  const heads = decided ? screeningHeads(graph, input.run, protocol.objectId, at) : new Map<string, ScreeningHead>()
+  const headRefs = [...heads.values()].map(ResearchRecord.refOf).toSorted(Ref.compare)
   const findings: Draft[] = []
   const passed: { sentence: number; judgments: Ref.Exact[] }[] = []
   // The positions of counts the method check owns, so the number check does not read them again.
@@ -566,19 +568,26 @@ function methodFindings(
     const at1 = index + 1
 
     if (SYSTEMATIC.test(text) && !NEGATED.test(text)) {
-      const unscreened = added.filter(
-        (source) => !screened.some((item) => item.source === source && (!decided || item.call !== "unsure")),
-      )
-      const undecided = decided
-        ? unscreened.filter((source) => screened.some((item) => item.source === source)).length
-        : 0
-      const ok = protocol.body.criteria.length > 0 && added.length > 0 && unscreened.length === 0
+      // Version 7 reads one head judgment per source (the rule the screening counts use); earlier versions read every
+      // screening revision in the run, as they ran.
+      const unscreened = decided
+        ? added.filter((source) => {
+            const head = heads.get(source)
+            return head === undefined || head.body.call === "unsure"
+          })
+        : added.filter((source) => !screened.some((item) => item.source === source))
+      const undecided = decided ? added.filter((source) => heads.get(source)?.body.call === "unsure").length : 0
+      const included = decided ? added.filter((source) => heads.get(source)?.body.call === "include").length : 0
+      const ok =
+        protocol.body.criteria.length > 0 && added.length > 0 && unscreened.length === 0 && (!decided || included > 0)
       if (ok && decided)
         passed.push({
           sentence: at1,
-          judgments: screened
-            .filter((item) => added.includes(item.source))
-            .map((item) => item.ref)
+          judgments: added
+            .flatMap((source) => {
+              const head = heads.get(source)
+              return head === undefined ? [] : [ResearchRecord.refOf(head)]
+            })
             .toSorted(Ref.compare),
         })
       if (!ok)
@@ -590,9 +599,11 @@ function methodFindings(
               ? "the answer calls the run systematic, but its protocol states no inclusion criteria"
               : added.length === 0
                 ? "the answer calls the run systematic, but the run added no sources"
-                : `the answer calls the run systematic, but ${unscreened.length} of the ${added.length} sources it added were never screened against the protocol${undecided === 0 ? "" : ` (${undecided} left unsure)`}`,
+                : unscreened.length === 0
+                  ? `the answer calls the run systematic, but screening included none of the ${added.length} sources it added`
+                  : `the answer calls the run systematic, but ${unscreened.length} of the ${added.length} sources it added were never screened against the protocol${undecided === 0 ? "" : ` (${undecided} left unsure)`}`,
           close: "describe what the run did (a search and a reading of the sources it holds), not a systematic review",
-          rests: [protocolRef, ...screened.map((item) => item.ref), ...adds],
+          rests: [protocolRef, ...(decided ? headRefs : screened.map((item) => item.ref)), ...adds],
         })
     }
 
@@ -647,6 +658,30 @@ function methodFindings(
       })
     }
   })
+  // Version 7: a sentence resting on a source that screening excluded, or left unsure, cites what the protocol's
+  // criteria did not admit. The judgment is the program's record, so the finding names it.
+  if (decided)
+    input.sentences.forEach((_, index) => {
+      const claim = claims[index]
+      if (claim === undefined) return
+      for (const source of sourcesOf(graph, ResearchRecord.refOf(claim), at)) {
+        const head = heads.get(source.objectId)
+        if (head === undefined || head.body.call === "include") continue
+        findings.push({
+          key: `screened-out:${claim.objectId}:${source.objectId}`,
+          sentence: index + 1,
+          detail:
+            head.body.call === "exclude"
+              ? `the sentence rests on a source that screening excluded against the protocol (${head.body.reason})`
+              : "the sentence rests on a source that screening left unsure against the protocol",
+          close:
+            head.body.call === "exclude"
+              ? "drop the sentence, or screen the source again if the exclusion was wrong"
+              : "screen the source (include or exclude) before the answer rests on it",
+          rests: [protocolRef, ResearchRecord.refOf(head), ResearchRecord.refOf(claim)],
+        })
+      }
+    })
   return { findings, counted, screened: passed }
 }
 
@@ -1283,6 +1318,23 @@ export function sourcesOf(graph: Graph.Graph, claim: Ref.Exact, asOfSeq: number,
       found.set(source.objectId, source)
     }
   return [...found.values()]
+}
+
+export type ScreeningHead = ResearchRecord.Revision<"judgment"> & {
+  readonly body: Extract<ResearchRecord.Body<"judgment">, { type: "screening" }>
+}
+
+/** The head screening judgment on each source under the protocol, in the run, at the fence; keyed by source id. */
+export function screeningHeads(graph: Graph.Graph, run: string, protocol: string, asOfSeq: number) {
+  const found = new Map<string, ScreeningHead>()
+  for (const entry of graph.inRun(run)) {
+    if (entry.seq > asOfSeq || !graph.isHead(entry, asOfSeq)) continue
+    const revision = entry.revision
+    if (revision.kind !== "judgment" || revision.body.type !== "screening") continue
+    if (revision.body.protocol.objectId !== protocol) continue
+    found.set(revision.body.source.objectId, revision as ScreeningHead)
+  }
+  return found
 }
 
 /** The source objects `library.add` wrote in the run: what screening has to cover. */

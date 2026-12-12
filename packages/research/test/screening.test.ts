@@ -241,4 +241,37 @@ describe("a systematic review passes integrity only when every added source is s
     expect(lib.method(v6).status).toBe("pass")
     expect(v6.screened).toBeUndefined()
   })
+
+  test("version 7 refuses a systematic review that included none of its sources; version 6 passes it as it ran", async () => {
+    const lib = await reviewed()
+    lib.screen({ sources: lib.shorts, call: "exclude", reason: "Not an empirical study." })
+    const findings = lib.method(lib.check()).findings
+    expect(findings.map((item) => item.detail)).toContain(
+      "the answer calls the run systematic, but screening included none of the 10 sources it added",
+    )
+    expect(lib.method(lib.check("6")).status).toBe("pass")
+  })
+
+  test("version 7 finds a sentence resting on a source screening excluded or left unsure", async () => {
+    const lib = await reviewed()
+    lib.screen({ sources: lib.shorts.slice(1), call: "include" })
+    lib.screen({ sources: [lib.shorts[0]], call: "exclude", reason: "Not an empirical study." })
+    const excluded = lib.method(lib.check())
+    expect(excluded.status).toBe("fail")
+    expect(excluded.findings.filter((item) => item.sentence === 2).map((item) => item.detail)).toEqual([
+      "the sentence rests on a source that screening excluded against the protocol (Not an empirical study.)",
+    ])
+    // The systematic sentence itself passes: every source has a decision and nine were included.
+    expect(excluded.findings.some((item) => item.sentence === 1)).toBe(false)
+    expect(lib.method(lib.check("6")).status).toBe("pass")
+
+    lib.screen({ sources: [lib.shorts[0]], call: "unsure" })
+    const unsure = lib.method(lib.check())
+    expect(unsure.findings.find((item) => item.sentence === 2)?.detail).toBe(
+      "the sentence rests on a source that screening left unsure against the protocol",
+    )
+
+    lib.screen({ sources: [lib.shorts[0]], call: "include" })
+    expect(lib.method(lib.check()).status).toBe("pass")
+  })
 })
