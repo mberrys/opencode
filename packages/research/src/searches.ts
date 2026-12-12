@@ -67,9 +67,9 @@ export function line(tallies: readonly { readonly name: string; readonly calls: 
 }
 
 /**
- * How an answer names each provider. Read over a sentence the method check cut at punctuation, so ClinicalTrials.gov
- * may arrive as "ClinicalTrials". The registry is matched only as one word or with its domain, so the ordinary phrase
- * "clinical trials" (as in "we searched for clinical trials in OpenAlex") never names it.
+ * How an answer names each provider, as the method check reads a name from a sentence: whole from version 7
+ * ("ClinicalTrials.gov"), while a name cut at a full stop ("ClinicalTrials") still matches. The registry is matched
+ * only as one word or with its domain, so the ordinary phrase "clinical trials" never names it.
  */
 export const MENTION: Record<Search.Provider, RegExp> = {
   openalex: /\bopen\s?alex\b/i,

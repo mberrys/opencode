@@ -44,6 +44,12 @@ import { Searches } from "./searches.js"
  * provider's answer. A sentence that says the run searched one of them passes only when a receipt shows that
  * provider answering; naming any other database is still a finding. Version 6 receipts replay as version 6, where
  * only OpenAlex counted as searched.
+ *
+ * Version 7 also reads every database a method sentence lists (#181). Earlier versions cut the list at the first comma
+ * or full stop, so "we searched PubMed, Scopus and OpenAlex" checked only PubMed and ClinicalTrials.gov arrived as
+ * "ClinicalTrials". From version 7 the list runs to a clause boundary (`;`, `:`, a full stop that ends the sentence, a
+ * comma before a new clause) and is split at commas, "and", "or" and the Oxford comma; a passive list ("PubMed and
+ * Scopus were searched") is read whole too. Version 6 and earlier replay with the cut they ran.
  */
 
 export const TOOL = "research.integrity"
@@ -164,7 +170,7 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input, ver
       findings: unique,
     }
   }
-  const method = methodFindings(graph, input, protocol, claims, Number(version) >= 7 ? store : undefined)
+  const method = methodFindings(graph, input, protocol, claims, version, Number(version) >= 7 ? store : undefined)
   const critic = input.critic ?? Critic.pin(store.algorithm).digest
   // Version 4 on: the critic, a model, judges whether evidence is thin. Earlier versions replay with the rule they ran.
   const judging = Number(version) >= 4
@@ -521,6 +527,55 @@ const RUN_COUNT =
 const SEARCHED =
   /\b(?:searched|searches? of|searching|queried|a query of|queries of)[ \n](.+?)(?=[ \n](?:for|with|using|on|in|to|from|between|which|that|and found|and identified|but)\b|[,.;:]|$)/gi
 const PASSIVE = /((?:[A-Z][\w-]*\s?){1,4})\s+(?:was|were)\s+searched\b/g
+
+/**
+ * Version 7 on (#181): the same opening, but the list runs past commas and dotted names ("ClinicalTrials.gov") to a
+ * clause boundary. A comma ends it only before a new clause, which `CLAUSE` decides. A list never opens with a
+ * preposition, so "searched in May" names no database.
+ */
+const SEARCHED_LIST =
+  /\b(?:searched|searches? of|searching|queried|a query of|queries of)[ \n](?!(?:for|with|using|on|in|to|from|between)\b)(.+?)(?=[ \n](?:for|with|using|on|in|to|from|between|which|that|and found|and identified|but)\b|[;:]|\.(?=[ \n"')\]]|$)|$)/gi
+/**
+ * What may follow a comma that ends a list of databases: a new clause or a qualifier, never another database. Case
+ * matters: a lower-case word ending in -ing or -ed ("limited to", "covering") is a participle, while "PubMed" is a name.
+ */
+const CLAUSE =
+  /, ?(?=(?:(?:and|or) )?(?:[a-z]+(?:ing|ed)\b|\d|(?:then|but|yet|so|thus|hence|which|who|whose|where|when|while|whereas|after|before|since|because|although|though|as|if|unless|until|we|i|it|its|they|this|these|those|there|each|all|both|none|most|some|many|only|again|also|too|respectively|e\.g\.|i\.e\.|etc)\b))/
+/**
+ * Version 7 on: a passive list, "PubMed, Scopus and OpenAlex were searched". Each item is up to four capitalised words
+ * (dots allowed, so "ClinicalTrials.gov"), joined by a comma, "and", "or" or the Oxford comma.
+ */
+const NAME = String.raw`[A-Z][\w.-]*(?: [A-Z][\w.-]*){0,3}`
+const PASSIVE_LIST = new RegExp(String.raw`(?:^|[^\w.-])(${NAME}(?:(?: ?, ?(?:(?:and|or) )?| (?:and|or) )${NAME})*) $`)
+const PASSIVE_VERB = / (?:was|were) searched\b/g
+/** How far before "were searched" a passive list is read, so a long run of names costs a bounded scan. */
+const PASSIVE_REACH = 240
+
+/**
+ * The databases a sentence says the run searched, as written. Version 6 and earlier cut each list at the first comma
+ * or full stop, as they ran; version 7 on reads the whole list (#181).
+ */
+export function searchedNames(text: string, version: Version = VERSION): string[] {
+  const flat = spaced(text)
+  if (Number(version) < 7)
+    return [
+      ...[...flat.matchAll(SEARCHED)].flatMap((match) => split(match[1])),
+      ...[...flat.matchAll(PASSIVE)].flatMap((match) => split(match[1])),
+    ]
+  return [
+    ...[...flat.matchAll(SEARCHED_LIST)].flatMap((match) => splitList(untilClause(match[1]))),
+    ...[...flat.matchAll(PASSIVE_VERB)].flatMap((verb) => {
+      const list = flat.slice(Math.max(0, verb.index - PASSIVE_REACH), verb.index + 1).match(PASSIVE_LIST)
+      return list === null ? [] : splitList(list[1])
+    }),
+  ]
+}
+
+/** The list up to the first comma that opens a new clause: "PubMed, Scopus, limited to English" is PubMed and Scopus. */
+function untilClause(list: string) {
+  const at = list.search(CLAUSE)
+  return at === -1 ? list : list.slice(0, at)
+}
 const LIBRARY = /\b(?:librar(?:y|ies)|collection|corpus|stored|held|texts|our sources|the sources|full texts?)\b/i
 
 function methodFindings(
@@ -528,6 +583,7 @@ function methodFindings(
   input: Input,
   protocol: ResearchRecord.Revision<"protocol">,
   claims: Claims,
+  version: Version,
   // Given from version 7 on: the providers are read from the find receipts' stored outputs.
   providersFrom?: Store.Reader,
 ) {
@@ -576,11 +632,7 @@ function methodFindings(
         })
     }
 
-    const flat = spaced(text)
-    const targets = [
-      ...[...flat.matchAll(SEARCHED)].flatMap((match) => split(match[1])),
-      ...[...flat.matchAll(PASSIVE)].flatMap((match) => split(match[1])),
-    ]
+    const targets = searchedNames(text, version)
     for (const target of targets) {
       const name = target.replace(/^(?:the|our|its|their)\s+/i, "").trim()
       if (name === "") continue
@@ -668,6 +720,18 @@ export function counts(text: string, claim: ResearchRecord.Revision<"claim"> | u
  */
 function spaced(text: string) {
   return text.replace(/\s+/g, (run) => (/[\n\r\u2028\u2029]/.test(run) ? "\n" : " "))
+}
+
+/**
+ * Version 7 on: split at a comma, "and", "or", "as well as", "&" or the Oxford comma (", and"), drop a leading
+ * "both" or "either", so "both PubMed and Scopus" is two names, and a trailing note in brackets ("Embase (via Ovid)").
+ */
+function splitList(list: string) {
+  return list
+    .replace(/\s+/g, " ")
+    .split(/ ?, ?(?:(?:and|or) )?| (?:and|or|as well as|&) /)
+    .map((item) => item.replace(/^(?:both|either) /i, "").replace(/ ?\([^()]*\)$/, ""))
+    .filter((item) => item.trim() !== "")
 }
 
 function split(list: string) {
