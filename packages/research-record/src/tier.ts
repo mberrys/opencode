@@ -39,6 +39,8 @@ export function derive(input: {
   readonly facts: Facts
 }): Derived {
   const graph = input.graph
+  // Any other kind would read as an unsupported claim with no flags, which says something the record does not.
+  graph.get(input.claim, "claim")
   if (graph.entry(input.claim).seq > input.asOfSeq)
     throw new ContractError("invalid-history", "the claim is later than the fence")
   const rulings = attested(graph, input.asOfSeq)
@@ -152,10 +154,11 @@ export interface Field {
 /**
  * A source's effective citation fields at a fence: the program's, overridden by attested researcher decisions, with
  * agent judgments filling only the fields neither has. Each field says whose it is, so an agent's never reads as
- * measured. Among amendments in one voice, the latest commit wins.
+ * measured. Among amendments in one voice, the latest commit wins, and within one commit the greater revision id: the
+ * result depends on the revisions and their sequences alone, not on the order the graph was given them in.
  */
 export function citation(graph: Graph.Graph, source: Ref.Exact, asOfSeq: number): Readonly<Record<string, Field>> {
-  const heads = referring(graph, source.objectId, asOfSeq)
+  const heads = inCommitOrder(graph, referring(graph, source.objectId, asOfSeq))
   const head = graph.latest(source.objectId, asOfSeq)?.revision
   const program = head?.kind === "source" ? head.body.fields : graph.get(source, "source").body.fields
   const amendments = (revisions: readonly ResearchRecord.Revision[], from: "researcher" | "agent") =>
@@ -176,8 +179,25 @@ export function citation(graph: Graph.Graph, source: Ref.Exact, asOfSeq: number)
     ...Object.fromEntries(
       Object.entries(program).map(([name, field]) => [name, { value: field.value, from: "program" as const }]),
     ),
-    ...Object.fromEntries(amendments(attested(graph, asOfSeq), "researcher")),
+    ...Object.fromEntries(amendments(inCommitOrder(graph, attested(graph, asOfSeq)), "researcher")),
   }
+}
+
+/**
+ * Revisions by commit sequence, then by revision id within a commit, so that a later entry wins a tie the same way
+ * for every reader. A store keeps its insertion order, but a graph rebuilt from revisions and sequences alone (an
+ * export, a snapshot's members) need not.
+ */
+function inCommitOrder<R extends ResearchRecord.Revision>(graph: Graph.Graph, revisions: readonly R[]): readonly R[] {
+  return revisions
+    .map((revision) => ({ revision, seq: graph.entry(ResearchRecord.refOf(revision)).seq }))
+    .toSorted((a, b) => a.seq - b.seq || compareIds(a.revision.revisionId, b.revision.revisionId))
+    .map((item) => item.revision)
+}
+
+/** Code unit order, the same in every locale. */
+function compareIds(a: string, b: string) {
+  return a < b ? -1 : a > b ? 1 : 0
 }
 
 /** The latest attested revision of each decision object at the fence, in commit order: the researcher's standing rulings. */

@@ -371,12 +371,16 @@ function check(graph: Graph, entry: Entry) {
   }
   if (revision.kind === "snapshot") {
     if (revision.body.asOfSeq >= entry.seq) history("a snapshot's fence is before its own commit")
-    const membership = Basis.claim(graph, { selected: revision.body.selected, asOfSeq: revision.body.asOfSeq })
+    const membership = Basis.claim(graph, {
+      selected: revision.body.selected,
+      asOfSeq: revision.body.asOfSeq,
+      rule: revision.body.basisRule,
+    })
     if (
       Canonical.json(membership.basis) !== Canonical.json(revision.body.members.basis) ||
       membership.members.length !== revision.body.members.closureCount
     )
-      invalid("a snapshot's basis and closure count are what claim-basis@1 computes at its fence")
+      invalid(`a snapshot's basis and closure count are what ${revision.body.basisRule} computes at its fence`)
   }
   if (revision.kind === "receipt" && revision.body.written.some((ref) => graph.entry(ref).seq !== entry.seq))
     invalid("a receipt names only revisions written in its own commit")

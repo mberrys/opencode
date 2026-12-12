@@ -81,7 +81,7 @@ cited source's grade, and `opencode research show <source>` prints both. Readers
 by their cards, never by memory, and the critic weighs a detractor by its grade. When the writer composes, the cited
 sources' ratings are recorded under the pinned rubric, and the answer marks a claim whose sources are all grade C or D
 ("grey sources only") and shows each source's grade in its references. Rubric v1 and PDF extractor
-`3+pdfjs-6.4.299` are frozen, so results measured with them stay comparable; changing either means a new version
+`4+pdfjs-6.4.299` are frozen, so results measured with them stay comparable; changing either means a new version
 ([packages/research-library/FREEZE.md](../packages/research-library/FREEZE.md)).
 
 Every Code Mode program a run's agents execute is kept as a script receipt: its code, each tool call it made in start
@@ -169,11 +169,36 @@ Research agents compact at about 400k tokens of context (see [orchestrator.md](o
 
 ## Tools
 
-| Namespace  | Tools                                                                                     |
-| ---------- | ----------------------------------------------------------------------------------------- |
-| `library`  | `find` (OpenAlex search), `add`, `add_many`, `outline`, `read`, `grep`, `search`, `cites` |
-| `evidence` | `quote`, `compute`, `claim`, `gap`, `dispute`, `stands`, `check`                          |
-| `research` | `protocol`, `claims`, `status`, `answer`                                                  |
+| Namespace  | Tools                                                                                             |
+| ---------- | ------------------------------------------------------------------------------------------------- |
+| `library`  | `find` (paper search, see below), `add`, `add_many`, `outline`, `read`, `grep`, `search`, `cites` |
+| `evidence` | `quote`, `compute`, `claim`, `gap`, `dispute`, `stands`, `check`                                  |
+| `research` | `protocol`, `claims`, `status`, `answer`                                                          |
+
+### Search sources
+
+`library_find` searches OpenAlex first. OpenAlex charges for search ($0.001 a query, out of $1 a day with a free
+`OPENALEX_API_KEY`, $0.10 without one, reset at 00:00 UTC); its single-work lookups, which `add`, cards and standing
+use, are free. When OpenAlex cannot answer (credit spent, down, or refused by the session's rules), search goes to
+Crossref, then Semantic Scholar. Once OpenAlex refuses for spent credit, search skips it until 00:00 UTC.
+
+To keep searches cheap: a search repeated within 24 hours (same source, query and size) is answered from the process's
+cache, and its receipt says when it was fetched (`cachedAt`); each source is asked only for the fields a result shows;
+Semantic Scholar's requests are spaced 1.1 s apart process-wide, as its key allows about one a second; and a 429 is
+retried once after the wait the server names (up to 30 s), otherwise it moves to the next source.
+
+| Variable                   | Effect                                                                                                                                |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENCODE_RESEARCH_SEARCH` | `auto` (default): the order above. `openalex`, `crossref` or `semanticscholar`: that source only, and an error when it cannot answer. |
+| `OPENALEX_API_KEY`         | OpenAlex's key, sent as a query parameter that never reaches a receipt.                                                               |
+| `S2_API_KEY`               | Semantic Scholar's key (`SEMANTIC_SCHOLAR_API_KEY` also read), sent only as a header to its API.                                      |
+| `CROSSREF_MAILTO`          | An address for Crossref's polite pool. None is sent without it.                                                                       |
+
+The indexes rank differently and hold different works: on eight union-decline queries, OpenAlex's and Crossref's top 20
+shared a tenth of their titles on average. So every `library.find` receipt (output `library.find-output@2`) records the
+source that answered and any that failed first. Pin the source (`OPENCODE_RESEARCH_SEARCH`) in experiments, and don't
+pool runs whose searches came from different sources. Pinned to `openalex`, the tool's description is the same text
+runs had before the other sources were added.
 
 A passage's address names a sentence, such as `ab12:1/p1/s2`. Every passage comes back with its address, and a quote is
 cut by it. See [packages/research-library/README.md](../packages/research-library/README.md) for how works are added.

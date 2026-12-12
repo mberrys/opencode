@@ -1,7 +1,7 @@
 export * as Evidence from "./evidence.js"
 
 import { Canonical, Fragment, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
-import { Compute, Rating, Receipt, Script, Standing, Tree, Workspace } from "@opencode/research-library"
+import { Compute, Find, Rating, Receipt, Script, Standing, Tree, Workspace } from "@opencode/research-library"
 import { Replay, type Store } from "@opencode/research-store"
 import { Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
@@ -38,6 +38,27 @@ export interface Quoted {
   readonly page?: number
 }
 
+/** What a text holds near an address that names no sentence, so the next address is read, not guessed. */
+function nearby(
+  tree: { readonly nodes: readonly { kind: string; section?: number; paragraph?: number; sentence?: number }[] },
+  position: { readonly section?: number; readonly paragraph?: number },
+) {
+  const sentences = tree.nodes.filter((node) => node.kind === "sentence")
+  if (position.section === undefined || position.paragraph === undefined)
+    return "an address names a section, a paragraph and a sentence, as short:section/pN/sN"
+  const span = (values: readonly number[]) =>
+    values.length === 0 ? "none" : `${Math.min(...values)} to ${Math.max(...values)}`
+  const inParagraph = sentences.filter(
+    (node) => node.section === position.section && node.paragraph === position.paragraph,
+  )
+  if (inParagraph.length > 0)
+    return `paragraph p${position.paragraph} holds sentences s${span(inParagraph.map((node) => node.sentence ?? 0))}`
+  const inSection = sentences.filter((node) => node.section === position.section)
+  if (inSection.length > 0)
+    return `section ${position.section} holds paragraphs p${span([...new Set(inSection.map((node) => node.paragraph ?? 0))])}; read it with library_read to find the sentence`
+  return `the text has no section ${position.section}; its sections are ${span([...new Set(sentences.map((node) => node.section ?? 0))])}`
+}
+
 /**
  * Cuts a fragment by address: from the addressed sentence, `sentences` sentences of its paragraph. The program finds
  * the bytes; no model ever locates a span. The quote is checked against the stored text before it is written.
@@ -52,12 +73,13 @@ export function quote(
   const position = Workspace.parseAddress(input.address)
   const entry = Workspace.find(graph, position.short)
   const located = entry === undefined ? undefined : Workspace.locate(store, graph, entry)
-  if (located === undefined) throw new Error(`nothing is stored under the address ${input.address}`)
+  if (located === undefined)
+    throw new Error(entry === undefined ? `nothing is stored under the address ${input.address}` : Find.noText(entry))
   const paragraph = located.tree.nodes.filter(
     (node) => node.kind === "sentence" && node.section === position.section && node.paragraph === position.paragraph,
   )
   const from = paragraph.findIndex((node) => (node.sentence ?? 0) >= (position.sentence ?? 0))
-  if (from === -1) throw new Error(`no sentence at ${input.address}`)
+  if (from === -1) throw new Error(`no sentence at ${input.address}: ${nearby(located.tree, position)}`)
   const chosen = paragraph.slice(from, from + Math.max(1, Math.min(input.sentences ?? 1, 20)))
   const bytes = Workspace.text(store, located)
   const start = chosen[0].start
@@ -804,7 +826,9 @@ function spent(
   }
   const past = (grace: (share: number) => number) =>
     (stops.modelCalls !== undefined && models.length >= stops.modelCalls + grace(critic!.calls!)) ||
-    (stops.inputTokens !== undefined && tokens !== undefined && tokens.used >= stops.inputTokens + grace(critic!.tokens!))
+    (stops.inputTokens !== undefined &&
+      tokens !== undefined &&
+      tokens.used >= stops.inputTokens + grace(critic!.tokens!))
   const over =
     (limit.minutes !== undefined && minutes >= wrapUp(limit.minutes)!) ||
     (limit.modelCalls !== undefined && models.length >= wrapUp(limit.modelCalls)!) ||
@@ -1017,7 +1041,8 @@ export async function check(store: Store.Store, run: string | undefined) {
 export function replay(store: Store.Reader, run: string | undefined) {
   return Replay.runAsync(store, {
     script: Replay.engines(Compute.replay, Script.replay),
-    rerun: (tool, version, input) => Integrity.rerun(store)(tool, version, input) ?? Ratings.rerun(store)(tool, version, input),
+    rerun: (tool, version, input) =>
+      Integrity.rerun(store)(tool, version, input) ?? Ratings.rerun(store)(tool, version, input),
     ...(run === undefined ? {} : { run }),
   })
 }
@@ -1364,7 +1389,11 @@ export function view(
       ...(shown(standing) ? { standing } : {}),
       ...(rating.get(objectId) === undefined
         ? {}
-        : { grade: rating.get(objectId)!.grade, use: rating.get(objectId)!.use, rating: Rating.line(rating.get(objectId)!) }),
+        : {
+            grade: rating.get(objectId)!.grade,
+            use: rating.get(objectId)!.use,
+            rating: Rating.line(rating.get(objectId)!),
+          }),
     }
   })
   const owed = status(graph, input.run, new Date(), input.usage, input.spent)
@@ -1611,7 +1640,10 @@ function citationOf(graph: Graph.Graph, source: Ref.Exact) {
           : `${authors[0]} et al.`
   const issued = fields.issued?.value as { "date-parts"?: number[][] } | undefined
   const year = issued?.["date-parts"]?.[0]?.[0]
-  const title = typeof fields.title?.value === "string" && fields.title.value.trim() !== "" ? fields.title.value.trim() : untitled(graph, source)
+  const title =
+    typeof fields.title?.value === "string" && fields.title.value.trim() !== ""
+      ? fields.title.value.trim()
+      : untitled(graph, source)
   const when = year === undefined ? "n.d." : String(year)
   if (who === undefined) return `${title.replace(/\.$/, "")} (${when}).`
   return `${who} (${when}). ${title}${/[.?!]$/.test(title) ? "" : "."}`

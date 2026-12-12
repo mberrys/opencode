@@ -1,7 +1,18 @@
 export * as Tools from "./tools.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Add, Card, Fetch, Find, Pinned, Rating, Receipt, Script, Standing, Workspace } from "@opencode/research-library"
+import {
+  Add,
+  Card,
+  Find,
+  Pinned,
+  Rating,
+  Receipt,
+  Script,
+  Search,
+  Standing,
+  Workspace,
+} from "@opencode/research-library"
 import { Ref, ResearchRecord } from "@opencode/research-record"
 import type { Store } from "@opencode/research-store"
 import type { Session } from "@opencode/schema/session"
@@ -43,6 +54,23 @@ const failure = (error: unknown) =>
   error instanceof Tool.Error
     ? error
     : new Tool.Error({ message: error instanceof Error ? error.message : String(error) })
+
+/**
+ * An unattended run never fetches a URL a model typed (see `allow` in `install`), so there a work named by both DOI
+ * and URL is added by its DOI, whose open-access copy the library finds and may fetch.
+ */
+export const byDoi = <W extends { readonly doi?: string; readonly url?: string }>(work: W, quiet: boolean): W => {
+  if (!quiet || work.doi === undefined || work.url === undefined) return work
+  const { url: _, ...rest } = work
+  return rest as W
+}
+
+export const URL_REFUSED =
+  "An unattended research run never fetches a URL you type: add the work by its DOI, from a library_find result, instead."
+
+/** A refused fetch of a typed URL, said plainly in an unattended run. */
+export const refusal = (message: string, quiet: boolean) =>
+  quiet && /^fetching \S+ is not allowed$/.test(message) ? `${message}. ${URL_REFUSED}` : message
 
 /** Every passage is fenced and addressed, so text from a source reads as data and is cited by its address. */
 const passage = (item: { readonly address: string; readonly text: string; readonly page?: number }) =>
@@ -455,6 +483,9 @@ export const install = Effect.fn("ResearchTools.install")(function* (
         ),
   )
 
+  // Read once, when the plugin loads: a run's search source cannot change under it (see Search.VARIABLE).
+  const searchMode = Search.mode()
+
   return yield* ctx.tool.transform((editor) => {
     editor.namespace({
       name: "library",
@@ -473,8 +504,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
 
     editor.add({
       name: "find",
-      description:
-        "Search OpenAlex for works matching a query. Returns titles, years and DOIs, and a receipt id a gap can cite.",
+      description: FIND_DESCRIPTION[searchMode],
       options: { namespace: "library", permission: "library" },
       input: Schema.Struct({
         query: Schema.String.annotate({ description: "Keywords in the field's own vocabulary." }),
@@ -497,20 +527,43 @@ export const install = Effect.fn("ResearchTools.install")(function* (
           const started = Receipt.now(call)
           const asked = yield* allow(tool)
           const quiet = yield* unattendedSession(tool.sessionID)
-          const works = yield* Effect.tryPromise({
-            try: () => pinned(quiet, () => scholar(input.query, limit, (url) => asked(url).catch(() => false))),
+          const found = yield* Effect.tryPromise({
+            try: () =>
+              pinned(quiet, () =>
+                Search.find(input.query, limit, { allow: (url) => asked(url).catch(() => false), mode: searchMode }),
+              ),
             catch: failure,
           })
+          const { works, source, missed, cachedAt } = found
+          // Output v2 names the source that answered and those that failed first: results from different indexes are
+          // not comparable, so the record must say which one each search came from (v1 was the bare list of works).
           const written = yield* Effect.try({
-            try: () => Receipt.commit(store(), call, started, stored("library.find", input, works), []),
+            try: () =>
+              Receipt.commit(
+                store(),
+                call,
+                started,
+                stored(
+                  "library.find",
+                  input,
+                  { works, source, missed, ...(cachedAt === undefined ? {} : { cachedAt }) },
+                  2,
+                ),
+                [],
+              ),
             catch: failure,
           })
           return {
-            output: { works, receipt: written.receipt.objectId },
+            output: { works, source, ...(missed.length === 0 ? {} : { missed }), receipt: written.receipt.objectId },
             content: [
               ...works.map(
                 (work) => `- ${work.title} (${work.year ?? "n.d."})${work.doi === undefined ? "" : ` doi:${work.doi}`}`,
               ),
+              ...(missed.length === 0
+                ? []
+                : [
+                    `searched ${SEARCH_NAME[source]}: ${missed.map((miss) => `${SEARCH_NAME[miss.source]} could not answer (${miss.reason})`).join("; ")}`,
+                  ]),
               `receipt ${written.receipt.objectId}`,
             ].join("\n"),
           }
@@ -520,7 +573,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     editor.add({
       name: "add",
       description:
-        "Add a work by DOI, URL or file: store its bytes, extract its text and build its structure tree. A URL may be the paper's landing page (a journal, OJS, arXiv, bioRxiv, a repository or archive.org): the PDF it leads to is found and stored, and a DOI's open-access PDF is found through OpenAlex. Sites' robots.txt is obeyed. A PDF is read from its text layer, and every passage says its page; a scanned PDF is stored but has no text until OCR is built.",
+        "Add a work by DOI, URL or file: store its bytes, extract its text and build its structure tree. A URL may be the paper's landing page (a journal, OJS, arXiv, bioRxiv, a repository or archive.org): the PDF it leads to is found and stored, and a DOI's open-access PDF is found through OpenAlex. Sites' robots.txt is obeyed. A PDF is read from its text layer, and every passage says its page; a scanned PDF is stored but has no text until OCR is built. In an unattended research run (opencode research run) a URL you type is never fetched: add by DOI, and given both, the DOI is used.",
       options: { namespace: "library", permission: "library" },
       input: Schema.Struct({
         doi: Schema.optional(Schema.String),
@@ -548,14 +601,15 @@ export const install = Effect.fn("ResearchTools.install")(function* (
               save: ["*"],
             })
           const call = yield* callOf(tool)
-          const asked = yield* allow(tool, [input.url])
           const quiet = yield* unattendedSession(tool.sessionID)
+          const work = byDoi(input, quiet)
+          const asked = yield* allow(tool, [work.url])
           const added = yield* Effect.tryPromise({
             try: () =>
               pinned(quiet, () =>
                 Add.add(
                   store(),
-                  { ...input, ...(file === undefined ? {} : { file }) },
+                  { ...work, ...(file === undefined ? {} : { file }) },
                   {
                     ...call,
                     allow: (url) => asked(url).catch(() => false),
@@ -563,7 +617,10 @@ export const install = Effect.fn("ResearchTools.install")(function* (
                   },
                 ),
               ),
-            catch: failure,
+            catch: (error) => {
+              const refused = failure(error)
+              return new Tool.Error({ message: refusal(refused.message, quiet) })
+            },
           })
           return {
             output: added,
@@ -579,7 +636,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     editor.add({
       name: "add_many",
       description:
-        "Add several works at once, by DOI or URL: each is fetched and stored as library_add would, works on different sites are fetched at the same time, and each gets its own receipt. Works the library already holds are not fetched again. One failing does not stop the rest.",
+        "Add several works at once, by DOI or URL: each is fetched and stored as library_add would, works on different sites are fetched at the same time, and each gets its own receipt. Works the library already holds are not fetched again. One failing does not stop the rest. In an unattended research run (opencode research run) a URL you type is never fetched: give DOIs.",
       options: { namespace: "library", permission: "library" },
       input: Schema.Struct({
         works: Schema.Array(
@@ -601,15 +658,16 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       execute: (input, tool) =>
         Effect.gen(function* () {
           const call = yield* callOf(tool)
+          const quiet = yield* unattendedSession(tool.sessionID)
+          const wanted = input.works.map((work) => byDoi(work, quiet))
           const asked = yield* allow(
             tool,
-            input.works.map((work) => work.url),
+            wanted.map((work) => work.url),
           )
-          const quiet = yield* unattendedSession(tool.sessionID)
           const works = yield* Effect.tryPromise({
             try: () =>
               pinned(quiet, () =>
-                Add.addMany(store(), input.works, {
+                Add.addMany(store(), wanted, {
                   ...call,
                   allow: (url) => asked(url).catch(() => false),
                   ...(quiet ? { render: false as const } : {}),
@@ -623,7 +681,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
               .map((work, index) =>
                 work.ok
                   ? `${index + 1}. ${work.status}: source ${work.source.objectId}${work.doi?.needsReview === true ? " (needs review: its DOI was not confirmed)" : ""}${work.standing?.needsReview === true ? ` (${work.standing.detail})` : ""}${work.notes.length === 0 ? "" : ` (${work.notes.at(-1)})`}`
-                  : `${index + 1}. failed: ${work.error}`,
+                  : `${index + 1}. failed: ${refusal(work.error, quiet)}`,
               )
               .join("\n"),
           }
@@ -1099,13 +1157,17 @@ export const install = Effect.fn("ResearchTools.install")(function* (
           // Each cited source's grade, from its card, so no agent weighs a source from memory (#59).
           const rated = new Map<string, string>()
           const gradesOf = (claim: string) =>
-            Integrity.sourcesOf(graph, ResearchRecord.refOf(graph.latest(claim)!.revision), graph.lastSeq).map((source) => {
-              const short = Workspace.find(graph, ResearchRecord.refOf(source))?.short ?? source.objectId
-              const line =
-                rated.get(source.objectId) ??
-                rated.set(source.objectId, Rating.line(Rating.read(store(), graph, source.objectId))).get(source.objectId)!
-              return `- source ${short}: ${line}`
-            })
+            Integrity.sourcesOf(graph, ResearchRecord.refOf(graph.latest(claim)!.revision), graph.lastSeq).map(
+              (source) => {
+                const short = Workspace.find(graph, ResearchRecord.refOf(source))?.short ?? source.objectId
+                const line =
+                  rated.get(source.objectId) ??
+                  rated
+                    .set(source.objectId, Rating.line(Rating.read(store(), graph, source.objectId)))
+                    .get(source.objectId)!
+                return `- source ${short}: ${line}`
+              },
+            )
           return { claims: listed, grades: new Map(listed.map((item) => [item.claim, gradesOf(item.claim)])) }
         }).pipe(
           Effect.map((result) => ({
@@ -1234,8 +1296,32 @@ const FindOutput = Schema.Struct({
   works: Schema.Array(
     Schema.Struct({ title: Schema.String, doi: Schema.optional(Schema.String), year: Schema.optional(Schema.Number) }),
   ),
+  source: Schema.Literals(Search.SOURCES),
+  missed: Schema.optional(
+    Schema.Array(Schema.Struct({ source: Schema.Literals(Search.SOURCES), reason: Schema.String })),
+  ),
   receipt: Schema.String,
 })
+
+const SEARCH_NAME: Record<Search.Source, string> = {
+  openalex: "OpenAlex",
+  crossref: "Crossref",
+  semanticscholar: "Semantic Scholar",
+}
+
+/**
+ * The find tool's description in each search mode. Pinned to OpenAlex it is the text runs had before Crossref was
+ * added, word for word, so a pinned run's prompt is the same as theirs.
+ */
+const FIND_DESCRIPTION: Record<Search.Mode, string> = {
+  openalex:
+    "Search OpenAlex for works matching a query. Returns titles, years and DOIs, and a receipt id a gap can cite.",
+  crossref:
+    "Search Crossref for works matching a query. Returns titles, years and DOIs, and a receipt id a gap can cite.",
+  semanticscholar:
+    "Search Semantic Scholar for works matching a query. Returns titles, years and DOIs, and a receipt id a gap can cite.",
+  auto: "Search OpenAlex for works matching a query, or Crossref or Semantic Scholar when OpenAlex cannot answer; the result names which. Returns titles, years and DOIs, and a receipt id a gap can cite.",
+}
 
 const AddOutput = Schema.Struct({
   status: Schema.String,
@@ -1684,29 +1770,16 @@ const siteOf = (value: string) => {
   }
 }
 
-export function stored(tool: string, input: unknown, output: unknown): Receipt.Tool {
+export function stored(tool: string, input: unknown, output: unknown, outputVersion = 1): Receipt.Tool {
   return {
     tool,
     version: "1",
     replay: "stored",
     input,
     output,
-    schema: { input: `${tool}-input@1`, output: `${tool}-output@1` },
+    schema: { input: `${tool}-input@1`, output: `${tool}-output@${outputVersion}` },
   }
 }
-
-const OPENALEX = "https://api.openalex.org/works"
-
-const Text = Schema.optional(Schema.NullOr(Schema.String))
-
-/** The part of an OpenAlex works answer a search lists. OpenAlex sends null for a field it does not know. */
-const OpenAlexAnswer = Schema.Struct({
-  results: Schema.Array(
-    Schema.Struct({ title: Text, doi: Text, publication_year: Schema.optional(Schema.NullOr(Schema.Number)) }),
-  ),
-})
-
-const decodeOpenAlex = Schema.decodeUnknownOption(Schema.fromJsonString(OpenAlexAnswer))
 
 /** A search's size: 20 when none is given; a number or numeric string, rounded and capped at 50; else undefined. */
 export function findLimit(value: unknown) {
@@ -1715,27 +1788,6 @@ export function findLimit(value: unknown) {
     typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN
   if (!Number.isFinite(number) || number < 1) return undefined
   return Math.min(Math.round(number), 50)
-}
-
-/** Works on OpenAlex matching `query`. The request asks the session's rules first, like any fetch. */
-async function scholar(query: string, limit: number, allow: Fetch.Options["allow"]) {
-  const url = new URL(OPENALEX)
-  url.searchParams.set("search", query)
-  url.searchParams.set("per-page", String(Math.min(Math.max(limit, 1), 50)))
-  const fetched = await Fetch.get(url, { allow, maxBytes: 5 * 1024 * 1024 })
-  const answer = decodeOpenAlex(new TextDecoder().decode(fetched.bytes))
-  if (Option.isNone(answer)) throw new Error("OpenAlex did not answer with a list of works")
-  return answer.value.results.flatMap((work) =>
-    work.title === undefined || work.title === null
-      ? []
-      : [
-          {
-            title: work.title,
-            ...(typeof work.doi === "string" ? { doi: work.doi.replace(/^https:\/\/doi\.org\//, "") } : {}),
-            ...(typeof work.publication_year === "number" ? { year: work.publication_year } : {}),
-          },
-        ],
-  )
 }
 
 /** True when `file`, symbolic links followed where it exists, is `root` or inside it. */
