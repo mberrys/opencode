@@ -4,13 +4,13 @@ import { Option, Schema } from "effect"
 import { Fetch } from "./fetch.js"
 
 /**
- * Scholarly search with a second source (thread "Add a second paper search source", 2026-12-10).
+ * Scholarly search with a second source.
  *
  * OpenAlex charges for search: $0.001 a query, out of $1 a day with a free key ($0.10 without one), reset at 00:00 UTC.
  * Its single-work lookups (DOI, open-access copies, standing, cards) cost nothing, so only search needs a second
  * source. Crossref is the second: free, no key, and already the library's citation service. Semantic Scholar is the
  * third: free, better ranking for a topic query, but about one request a second (with `S2_API_KEY`) or
- * a shared unkeyed pool without one. Michael chose this order (2026-12-10).
+ * a shared unkeyed pool without one.
  *
  * The two indexes rank differently and hold different works, so a search's results depend on which one answered. That
  * makes the source a variable of any comparison between runs: every result names the source that served it and the

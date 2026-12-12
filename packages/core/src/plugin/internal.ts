@@ -216,7 +216,7 @@ export type InternalPlugin = Plugin<Requirements | Scope.Scope>
 
 /**
  * With the research flag on, a research agent's session compacts automatically when its context reaches 400k tokens,
- * not near the top of the window (Michael, 2026-12-04). Other agents, such as a coding session's, keep core's default.
+ * not near the top of the window. Other agents, such as a coding session's, keep core's default.
  * It is a fixed count, whatever the window, and the user's own `compaction.buffer` still applies: a smaller window,
  * or a larger buffer, compacts sooner.
  */
@@ -240,7 +240,7 @@ const Research = {
   }),
 }
 
-// Registered last, so its `http.request` hook sees the request body as sent, after every rewrite (check C1), its
+// Registered last, so its `http.request` hook sees the request body as sent, after every rewrite, its
 // agent transform puts the writer's rules after every rule config added, and its unattended permission hook runs after
 // every other plugin's.
 const ResearchCapture = {
@@ -252,7 +252,7 @@ const ResearchCapture = {
     // A session `opencode research run` marked unattended never waits on a person: asks are denied and kept, tools
     // narrowed to the research team's. Last, so no later permission hook turns its denial back into an ask.
     yield* research.Unattended.plugin.effect(ctx)
-    // After config's agent rules, so a config that allows tools for every agent does not reach the writer (#22).
+    // After config's agent rules, so a config that allows tools for every agent does not reach the writer.
     yield* ctx.agent.transform((editor) => research.Team.seal(editor))
   }),
 }

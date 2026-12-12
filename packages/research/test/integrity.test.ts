@@ -34,8 +34,8 @@ const WORK = {
   type: "journal-article",
   abstract: "<jats:p>Union decline explains about a fifth of the rise.</jats:p>",
 }
-// Two works C8 quoted second-hand: a 2024 replication reporting Ranehill et al. (2015), and an umbrella review
-// reporting Hviid et al. and Taylor et al. Their abstracts carry the words C8's claims quoted.
+// Two works an evaluation run quoted second-hand: a 2024 replication reporting Ranehill et al. (2015), and an umbrella review
+// reporting Hviid et al. and Taylor et al. Their abstracts carry the words the evaluation's claims quoted.
 const BAREL = {
   title: ["Power posing revisited"],
   author: [{ family: "Barel", given: "Efrat" }, { family: "Cohen", given: "Dana" }],
@@ -842,7 +842,7 @@ describe("attribution (version 5)", () => {
     return { ...lib, western: claimed.claim }
   }
 
-  test("a sentence crediting the quote to an author who wrote none of its sources is refused (C8 run C1-Q2-r1)", async () => {
+  test("a sentence crediting the quote to an author who wrote none of its sources is refused (evaluation case)", async () => {
     const lib = await western()
     const refusal = refused(() =>
       lib.compose([{ text: "Ranehill et al. find that union decline explains about a fifth of the rise.", claim: lib.western }]),
@@ -941,7 +941,7 @@ describe("author citations", () => {
     // Brexit is no author in the library: a thing, not a citation; so is a place after "the".
     expect(check("Union decline sped up after Brexit (2016).")).toEqual([undefined])
     expect(check("Density in the United States (2019) fell.", [western], "the United States")).toEqual([undefined])
-    // The one-author form of the C8 case: the quote reports Ranehill, and the sentence credits Ranehill alone.
+    // The one-author form of that case: the quote reports Ranehill, and the sentence credits Ranehill alone.
     const quoted = "Ranehill et al. (2015) found no effect on testosterone."
     expect(check("Ranehill (2015) found no effect.", [western], quoted)).toMatchObject([{ kind: "author", name: "Ranehill" }])
     expect(check("(Ranehill, 2015) found no effect.", [western], quoted)).toMatchObject([{ kind: "author", name: "Ranehill" }])
@@ -988,7 +988,7 @@ describe("author citations", () => {
 })
 
 describe("second-hand reports (version 6)", () => {
-  // Fixtures from #141's classification of the 37 version 5 findings on C8's answers: 1 true misattribution, 2
+  // Fixtures from #141's classification of the 37 version 5 findings on the evaluation's answers: 1 true misattribution, 2
   // unhedged second-hand, 34 hedged second-hand. The cited source is Barel et al. (2024), which reports Ranehill 2015.
   const barel = { authors: [{ family: "Barel" }, { family: "Cohen" }], year: 2024, title: "Power posing revisited" }
   const REPORTS = "Ranehill et al. (2015) found no effect of power posing on testosterone or cortisol."
@@ -1021,7 +1021,7 @@ describe("second-hand reports (version 6)", () => {
     }
   })
 
-  test("the C8 misattribution and unhedged second-hand reports are still refused", () => {
+  test("the evaluation's misattribution and unhedged second-hand reports are still refused", () => {
     // C1-Q2-r1: the quote is Barel's and does not name Ranehill, and the sentence does not say it is reported.
     expect(flagged("Ranehill et al. describe the original study's hormone results.", SILENT, true)).toMatchObject([
       { kind: "author", name: "Ranehill" },
@@ -1043,7 +1043,7 @@ describe("second-hand reports (version 6)", () => {
   })
 })
 
-describe("the four findings left on C8's answers (version 6)", () => {
+describe("the four findings left on the evaluation's answers (version 6)", () => {
   /** A claim quoting one sentence of a work's abstract, on the run's one sub-question. */
   async function quoting(lib: Awaited<ReturnType<typeof run>>, doi: string, sentence: number) {
     const added = await Add.add(
@@ -1083,7 +1083,7 @@ describe("the four findings left on C8's answers (version 6)", () => {
     }).checks.find((item) => item.check === "attribution")!
   }
 
-  test("each is refused as C8 wrote it, with a repair that names the source quoted, and passes once repaired", async () => {
+  test("each is refused as the evaluation run wrote it, with a repair that names the source quoted, and passes once repaired", async () => {
     const lib = await run()
     const reports = await quoting(lib, "10.1000/barel2024", 0)
     const original = await quoting(lib, "10.1000/barel2024", 1)

@@ -46,16 +46,16 @@ has not judged as its evidence now stands, refuses the draft too, unless a later
 evidence (integrity version 4; earlier verdicts replay with the abstract-or-secondary rule they ran). With no model
 again, a sentence that names an author or a year as a citation ("Ranehill et al.", "Western (2011)", "(Western and
 Rosenfeld, 2011)") must match the stored authors and year of the sources its claim quotes (integrity version 5, after
-C8 found quotes from a 2024 paper credited to "Ranehill et al."): a name none of them wrote, or a year more than three
+an evaluation run found quotes from a 2024 paper credited to "Ranehill et al."): a name none of them wrote, or a year more than three
 years from that author's source, refuses the draft. It passes a name from the source's title, an author of a source
 another sentence cites (a contrast), and a second-hand report the sentence owns up to ("Smith (2024), citing Ranehill
-et al. (2015)", with the name in the quote). Integrity version 6 (Michael, 2026-12-07) also passes a name the claim's
+et al. (2015)", with the name in the quote). Integrity version 6 also passes a name the claim's
 quotes contain when the sentence says the finding is reported ("as reported in", "according to", "cited by", "as
-summarised in a review", "a commentary reports that"): on C8's answers, 34 of version 5's 37 findings were such honest
+summarised in a review", "a commentary reports that"): on that evaluation's answers, 34 of version 5's 37 findings were such honest
 second-hand reports. A name the quotes never contain, or one credited as if cited directly, still refuses the draft;
 version 5 verdicts replay as version 5. A single name before a year counts as an author only when the library
 holds a work by that name, or when the claim's quotes name it and the sentence names no author of the cited sources
-(the one-author form of the C8 case), so "Brexit (2016)" and "the United States (2019)" are left alone; words before
+(the one-author form of that case), so "Brexit (2016)" and "the United States (2019)" are left alone; words before
 a comma ("Similarly, Western (2011)") are not read as co-authors, and a given name never matches; a source with no stored authors leaves the sentence
 unchecked, and only the program's and the researcher's metadata count, never an agent's. The finding names the
 sources by author, year and title. The writer fixes it, or the researcher accepts the finding with a reason at a terminal
@@ -72,7 +72,7 @@ position asked about, so a lookup that later fails never hides a notice. `resear
 a notice and those never looked up; the answer shows each notice beside the claims that cite the source and marks it in
 the references. The claim's tier is not changed: a retraction is a finding the researcher accepts or the writer fixes.
 
-Each source also has an authority card and a rating (#59), with no model. The card is what Crossref and OpenAlex record
+Each source also has an authority card and a rating, with no model. The card is what Crossref and OpenAlex record
 about the work's venue, peer review, preprint status, reception, standing, authors and field, each field with the stored
 answer and date it came from, or `unknown` with the reason. Rubric v1, the draft on #59 as adopted, grades it A to D
 (or unknown) with written reasons; what the metadata cannot settle is unknown, and an unknown never fails a gate.
@@ -123,10 +123,10 @@ readers get its room back.
 Each critic session may spend one share: at three quarters of it the program refuses its searches and reads, so it
 can still record and judge, and at the whole share it stops the critic. The run keeps exactly one share per
 sub-question owed, so no critic eats into another's (the lead's own calls still come out of it). The lead is told to send the critic for a sub-question as soon as its reader
-returns. A protocol written before the share existed keeps none. C8 (2026-12-07) is why: at standard effort 15 of 16
+returns. A protocol written before the share existed keeps none. An evaluation run is why: at standard effort 15 of 16
 runs reached the wrap-up with readers still running, and only 11 of 54 sub-questions got the critic's judgment. The
-35% is an estimate (the deep gate run spent 48% of its calls on critics), to be measured on the next live runs. The deep run's input-token limit is 60M (Michael, 2026-12-06; it was 25M, which left a deep run with 4 of
-its 8 sub-questions because cache reads count in full). The standard run's limits are 260 model calls and 13M input tokens (Michael, 2026-12-07; they were 200 and 10M,
+35% is an estimate (a deep live run spent 48% of its calls on critics), to be measured on the next live runs. The deep run's input-token limit is 60M (it was 25M, which left a deep run with 4 of
+its 8 sub-questions because cache reads count in full). The standard run's limits are 260 model calls and 13M input tokens (they were 200 and 10M,
 which could not fit four readers and their critics before the wrap-up).
 
 `research run` checks the agents' permissions before it starts. If the user's config denies the subagent tool
