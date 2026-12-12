@@ -67,8 +67,8 @@ export function line(tallies: readonly { readonly name: string; readonly calls: 
 }
 
 /**
- * How an answer names each provider. Read over a sentence the method check cut at punctuation, so ClinicalTrials.gov
- * may arrive as "ClinicalTrials".
+ * How an answer names each provider, as the method check reads a name from a sentence: whole from version 7
+ * ("ClinicalTrials.gov"), while a name cut at a full stop ("ClinicalTrials") still matches.
  */
 export const MENTION: Record<Search.Provider, RegExp> = {
   openalex: /\bopen\s?alex\b/i,
