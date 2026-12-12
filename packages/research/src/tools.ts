@@ -1140,7 +1140,8 @@ export const install = Effect.fn("ResearchTools.install")(function* (
       output: StatusOutput,
       execute: (_input, tool) =>
         Effect.flatMap(runOf(tool.sessionID), usageFor).pipe(
-          Effect.flatMap((usage) =>
+          Effect.flatMap((usage) => Effect.map(unattendedSession(tool.sessionID), (quiet) => ({ usage, quiet }))),
+          Effect.flatMap(({ usage, quiet }) =>
             run(tool, (call) => {
               const graph = store().graph()
               const integrity = Integrity.latest(store(), graph, call.context.run)
@@ -1154,6 +1155,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
                   agent,
                   receipt,
                 })),
+                ...(quiet && Pinned.rebindingOff() ? { rebinding: "off" as const } : {}),
               }
             }),
           ),
@@ -1161,7 +1163,9 @@ export const install = Effect.fn("ResearchTools.install")(function* (
             output: result,
             content:
               result.protocol === undefined
-                ? "no protocol yet: write one with research_protocol"
+                ? ["no protocol yet: write one with research_protocol", result.rebinding === "off" ? REBINDING_OFF : ""]
+                    .filter((line) => line !== "")
+                    .join("\n")
                 : [
                     `${result.question}: ${result.claims} claims, ${result.gaps} gaps`,
                     `asked ${result.account.asked.length}: ${result.account.answered.length} answered, ${result.account.disclosed.length} disclosed, ${result.account.missing.length} neither`,
@@ -1176,6 +1180,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
                     ...integrityLines(result.integrity),
                     ...standingLines(result.standing),
                     ...deniedLines(result.denied),
+                    result.rebinding === "off" ? REBINDING_OFF : "",
                     budgetLine(result.budget),
                   ]
                     .filter((line) => line !== "")
@@ -1519,7 +1524,15 @@ const StatusOutput = Schema.Struct({
       receipt: Schema.String,
     }),
   ),
+  /**
+   * `off` in an unattended run whose library fetches go through a proxy for some hosts: the proxy resolves their names,
+   * so the library cannot pin them to the address it checked, and DNS rebinding protection is the proxy's to give.
+   */
+  rebinding: Schema.optional(Schema.Literal("off")),
 })
+
+const REBINDING_OFF =
+  "A proxy is set (HTTPS_PROXY, HTTP_PROXY or ALL_PROXY), so library fetches to hosts NO_PROXY does not name go through it and are not pinned to the address checked for them: DNS rebinding protection is off for those hosts, and the proxy's own rules decide."
 
 /** The run's denials, as `research_status` prints them. */
 function deniedLines(

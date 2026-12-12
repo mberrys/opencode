@@ -3,7 +3,7 @@ export * as LoopPlugin from "./loop.js"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { CommandInvocation } from "@opencode/plugin/effect/command"
-import { isContextOverflowFailure } from "@opencode/ai/effect"
+import { AIError } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionIdleBackground } from "@opencode/plugin/effect/session"
 import { Agent } from "@opencode/schema/agent"
@@ -1091,7 +1091,10 @@ export const Plugin = define({
       // step can leave more history than the model takes (as goal.ts handles it).
       const result = yield* ctx.session.generate({ sessionID: Session.ID.make(sessionID), prompt }).pipe(
         Effect.map((value) => ({ text: value.text })),
-        Effect.catchIf(isContextOverflowFailure, () => Effect.succeed("overflow" as const)),
+        Effect.catchIf(
+          (error) => error instanceof AIError && error.details.kind === "context-overflow",
+          () => Effect.succeed("overflow" as const),
+        ),
         Effect.option,
       )
       const overflow = Option.isSome(result) && result.value === "overflow"

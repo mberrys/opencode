@@ -113,6 +113,20 @@ export function crossref(answer: string): CrossrefWork | undefined {
   }
 }
 
+/**
+ * The records of a Crossref works search (`message.items`), each as `crossref` maps one work. Records with no title
+ * are left out.
+ */
+export function crossrefItems(answer: string): CrossrefWork[] {
+  const parsed = safeParse(answer) as { message?: { items?: unknown } } | undefined
+  const items = parsed?.message?.items
+  if (!Array.isArray(items)) return []
+  return items.flatMap((item) => {
+    const work = crossref(JSON.stringify({ message: item }))
+    return work === undefined ? [] : [work]
+  })
+}
+
 /** Crossref's work types, as CSL types. */
 function cslType(type: string | undefined) {
   if (type === "journal-article") return "article-journal"

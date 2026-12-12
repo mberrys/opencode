@@ -7,6 +7,7 @@ import { ServerConnection } from "../../../services/server-connection"
 import { waitForPlugins } from "../../../services/plugin-startup"
 import { Arm } from "@opencode/research/arm"
 import { Evidence } from "@opencode/research/evidence"
+import { Pinned } from "@opencode/research-library"
 import { UNATTENDED } from "@opencode/schema/session-metadata"
 import { open, runsSince, short } from "./shared"
 import { Preflight } from "./preflight"
@@ -60,6 +61,14 @@ export default Runtime.handler(
     // so and stop, rather than override the user's config or run a team that cannot work.
     const blocked = Preflight.blocked(agents.data)
     if (blocked.length > 0) return yield* report(Preflight.message(blocked))
+    // Behind a proxy the library cannot pin a fetch to the address it checked, since the proxy resolves the name: say so
+    // before the run starts. research_status says it too, from the server's own settings.
+    if (Pinned.rebindingOff())
+      yield* Effect.sync(() =>
+        process.stderr.write(
+          "A proxy is set, so library fetches to hosts NO_PROXY does not name go through it: DNS rebinding protection is off for those hosts, and the proxy's own rules decide.\n",
+        ),
+      )
     // SIGINT and SIGTERM interrupt this fiber; the abort signal cancels the run first. A failed run is reported.
     const since = new Date()
     yield* Effect.tryPromise({

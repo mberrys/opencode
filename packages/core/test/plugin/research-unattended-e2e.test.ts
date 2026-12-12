@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -24,6 +24,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Provider } from "@opencode/core/provider"
+import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
@@ -120,6 +121,7 @@ const pluginSupervisor = makeLocationNode({
   ),
   deps: [
     Agent.node,
+    Bus.node,
     Config.node,
     Environment.node,
     FileAccess.node,
@@ -130,6 +132,7 @@ const pluginSupervisor = makeLocationNode({
     Model.node,
     Permission.node,
     PluginHooks.node,
+    RipgrepBinary.node,
     Session.node,
     SessionStore.node,
     Shell.node,
@@ -159,7 +162,11 @@ const modelLayer = Layer.succeed(
     resolve: (_session, _available, request) =>
       Effect.succeed(
         SessionRunnerModel.resolved(
-          LanguageModel.make({ id: request.agent, provider: "test", route: OpenAIChat.route }),
+          LanguageModel.make({
+            id: request.agent,
+            provider: "test",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
             cost: [],
@@ -205,7 +212,7 @@ describe("an unattended research run, through the session runner", () => {
             Global.node.replace(Layer.succeedContext(global)),
             offlineModels,
             PluginSupervisor.node.replace(pluginSupervisor),
-            LayerNodePlatform.llmClient.replace(Layer.succeedContext(llmContext)),
+            LayerNodePlatform.aiClient.replace(Layer.succeedContext(llmContext)),
             SessionRunnerModel.node.replace(modelLayer),
           ]),
           yield* Effect.scope,

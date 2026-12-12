@@ -15,6 +15,7 @@ import { Render } from "./render.js"
 import { Resolve } from "./resolve.js"
 import { Card } from "./card.js"
 import { Standing } from "./standing.js"
+import { Title } from "./title.js"
 import { Tree } from "./tree.js"
 
 export interface Input {
@@ -44,6 +45,11 @@ export interface Options extends Receipt.Actor {
   readonly attestation?: { readonly level: "tty" | "tui-gesture" | "unattested"; readonly surface: string }
   /** False skips looking up whether the work was retracted, corrected or drew an expression of concern (#59). */
   readonly standing?: false
+  /**
+   * False never asks Crossref for the record of a PDF that came with no citation and no DOI, by the title read from
+   * the PDF (#159). Its record is used only when the copy carries its title, an author and its year.
+   */
+  readonly titleSearch?: false
   /**
    * Reads PDF pages that have no text layer; false never runs OCR. Unless given, the installed Tesseract, or else the
    * one this package carries (`Ocr.engine`).
@@ -129,7 +135,28 @@ interface Draft {
   readonly openalex?: Standing.Answer
   /** What Crossref and OpenAlex answered about the DOI's standing and card. Recorded only if the DOI is confirmed. */
   readonly standing?: Card.Asked
+  /** The title read from a PDF that came with no citation, and Crossref's answer when it was asked by that title. */
+  readonly proposed?: Proposed
   readonly notes: readonly string[]
+}
+
+interface Proposed {
+  readonly considered: Title.Considered
+  readonly search?: Searched
+}
+
+/** A Crossref search by a PDF's title: what was asked, its answer, and how each record it named compared. */
+interface Searched {
+  readonly query: string
+  readonly response?: Uint8Array
+  readonly error?: string
+  readonly tried: readonly {
+    readonly doi: string
+    readonly verdict: Match.Verdict
+    readonly author: Match.Result
+    readonly year: Match.Result
+  }[]
+  readonly taken?: { readonly doi: string; readonly cited: Cited }
 }
 
 interface Claimed {
@@ -273,15 +300,106 @@ function keyOf(scheme: string, value: string) {
 }
 
 async function commitHeld(store: Store.Store, input: Input, options: Options, started: string, known: Held) {
-  const output = { status: "existing" as const, source: known.source, copy: known.copy }
+  const retitled = await retitle(store, options, known.source, known.copy)
+  const output = {
+    status: "existing" as const,
+    source: retitled?.source ?? known.source,
+    copy: known.copy,
+    ...(retitled?.doi === undefined ? {} : { doi: retitled.doi }),
+  }
   const metadata =
-    input.title === undefined ? [] : [title(store, options, store.graph().get(known.source, "source"), input.title)]
-  const written = Receipt.commit(store, options, started, tool(input, output), metadata)
+    input.title === undefined
+      ? []
+      : [title(store, options, retitled?.revision ?? store.graph().get(known.source, "source"), input.title)]
+  const written = Receipt.commit(store, options, started, tool(input, output), [
+    ...(retitled?.revisions ?? []),
+    ...metadata,
+  ])
   return {
     ...output,
+    ...(retitled?.standing === undefined ? {} : { standing: checkOf(store, retitled.standing) }),
     receipt: written.receipt,
     seq: written.seq,
-    notes: ["the library already holds this work's full text, so it was not fetched again"],
+    notes: ["the library already holds this work's full text, so it was not fetched again", ...(retitled?.notes ?? [])],
+  }
+}
+
+/**
+ * A PDF the library already holds, whose source has no title, gets one now (#159), as an add of it would give: a new
+ * revision of the same source, so whatever cites it by id still does, with the title artifact and, when Crossref's
+ * record was found and confirmed by the title, its verdict. Undefined when the source has a title or none was read.
+ */
+async function retitle(
+  store: Store.Store,
+  options: Options,
+  sourceRef: Ref.Exact,
+  copyRef: Ref.Exact,
+  representation?: ResearchRecord.Revision<"representation">,
+) {
+  const graph = store.graph()
+  const head = (graph.latest(sourceRef.objectId)?.revision ??
+    graph.get(sourceRef, "source")) as ResearchRecord.Revision<"source">
+  if (head.body.fields.title !== undefined) return undefined
+  const copy = graph.get(copyRef, "copy")
+  if (copy.body.mediaType !== Extract.PDF_MIME) return undefined
+  const bytes = store.readBlob(copy.body.blob as Canonical.Digest)
+  const draft: Draft = {
+    type: head.body.type,
+    identifiers: head.body.identifiers,
+    page: {},
+    copy: { bytes, mediaType: copy.body.mediaType, content: copy.body.content, from: copy.body.retrieved.from },
+    notes: [],
+  }
+  const extraction = await extract(draft, options)
+  const proposed = await proposeTitle(draft, extraction, options)
+  const value = proposed.proposed?.considered.proposal?.title
+  const checked = check(proposed, extraction)
+  const cited = checked?.trusted === true ? checked.cited : undefined
+  // Nothing new to record: a later add tries again, rather than piling up artifacts that found nothing.
+  if (proposed.proposed === undefined || (value === undefined && cited === undefined)) return undefined
+  const source = ResearchRecord.create(
+    {
+      projectId: store.projectId,
+      kind: "source",
+      schema: "source@1",
+      objectId: head.objectId,
+      parent: ResearchRecord.refOf(head),
+      author: { voice: "program", id: options.program },
+      context: options.context,
+      body: {
+        type: cited?.type ?? head.body.type,
+        identifiers: checked?.trusted === true ? identifiersOf(head.body.identifiers, checked) : head.body.identifiers,
+        fields: {
+          ...head.body.fields,
+          ...(value === undefined ? {} : originate({ title: value }, { by: "file", copy: copy.body.blob })),
+          ...(cited === undefined
+            ? {}
+            : originate(cited.fields, {
+                by: "service",
+                service: cited.name,
+                response: store.admit(cited.response).digest,
+              })),
+        },
+      },
+    },
+    store.algorithm,
+  ) as ResearchRecord.Revision<"source">
+  const over = [source, copy, representation ?? textOf(graph, copy)]
+  const read = titled(store, options, proposed.proposed, over)
+  const verdict = checked === undefined ? undefined : written(store, options, checked, over)
+  const standing = standingOf(store, options, proposed, source)
+  return {
+    source: ResearchRecord.refOf(source),
+    revision: source,
+    revisions: [
+      source,
+      read.artifact,
+      ...(verdict === undefined ? [] : [verdict.artifact]),
+      ...(standing?.revisions ?? []),
+    ],
+    notes: [...read.notes, ...(verdict === undefined ? [] : [verdict.note]), ...(standing?.notes ?? [])],
+    ...(verdict === undefined ? {} : { doi: verdict.doi }),
+    ...(standing === undefined ? {} : { standing }),
   }
 }
 
@@ -303,26 +421,35 @@ async function commit(store: Store.Store, input: Input, options: Options, starte
       checked === undefined
         ? undefined
         : again(store, graph, options, checked, copy, representation ?? textOf(graph, copy))
+    // Bytes held from before titles were read, or whose text is only now extracted, get a title now, when no DOI is
+    // being checked against them.
+    const retitled =
+      rechecked !== undefined
+        ? undefined
+        : await retitle(store, options, existing.source, existing.copy, representation)
     // The standing asked for while fetching is recorded against the source as it now stands: a DOI confirmed only now included.
     const head =
       rechecked?.revision ??
+      retitled?.revision ??
       (graph.latest(existing.source.objectId)?.revision as ResearchRecord.Revision<"source"> | undefined) ??
       graph.get(existing.source, "source")
-    const standing = standingOf(store, options, draft, head)
+    const standing = retitled?.standing ?? standingOf(store, options, draft, head)
     const output = {
       status: "existing" as const,
-      source: rechecked?.source ?? existing.source,
+      // The head as it now stands, so a title or DOI added by an earlier add shows in what this one reports.
+      source: ResearchRecord.refOf(head),
       copy: existing.copy,
       ...(representation === undefined ? {} : { representation: ResearchRecord.refOf(representation) }),
       ...(rechecked === undefined ? {} : { doi: rechecked.doi }),
+      ...(retitled?.doi === undefined ? {} : { doi: retitled.doi }),
     }
     // A proposed title still counts: it is recorded against the source that already holds the bytes.
-    const metadata =
-      input.title === undefined ? [] : [title(store, options, graph.get(output.source, "source"), input.title)]
+    const metadata = input.title === undefined ? [] : [title(store, options, head, input.title)]
     const committed = Receipt.commit(store, options, started, tool(input, output), [
       ...(representation === undefined ? [] : [representation]),
       ...(rechecked?.revisions ?? []),
-      ...(standing?.revisions ?? []),
+      ...(retitled?.revisions ?? []),
+      ...(retitled?.standing === undefined ? (standing?.revisions ?? []) : []),
       ...metadata,
     ])
     return {
@@ -336,10 +463,12 @@ async function commit(store: Store.Store, input: Input, options: Options, starte
         ...(extracted?.notes ?? []),
         ...(standing?.notes ?? []),
         ...(rechecked === undefined ? [] : [rechecked.note]),
-      ],
+        ...(retitled?.notes ?? []),
+      ].filter((note, index, all) => all.indexOf(note) === index),
     }
   }
-  const revisions = build(store, input, options, draft, await extract(draft, options))
+  const extraction = await extract(draft, options)
+  const revisions = build(store, input, options, await proposeTitle(draft, extraction, options), extraction)
   const output = {
     status: revisions.status,
     source: ResearchRecord.refOf(revisions.source),
@@ -534,6 +663,12 @@ async function fromPage(url: string, input: Input, options: Options): Promise<Dr
   const fetched = await Fetch.get(url, options)
   const redirected = fetched.url.href === new URL(url).href ? [] : [`${url} redirected to ${fetched.url.href}`]
   const mediaType = mediaTypeOfResponse(fetched)
+  // A URL that promises a PDF and answered with neither a PDF nor a page did not give the work: a stand-in stored in its
+  // place would hide the failure behind a source (#154). A page is followed first, since a viewer or a landing page
+  // (also one a redirect moved to) may lead to the PDF; it is refused below when it does not.
+  const promised = Resolve.promisesPdf(new URL(url))
+  if (promised && mediaType !== Extract.PDF_MIME && mediaType !== Extract.HTML_MIME)
+    throw notPdf(url, fetched, mediaType, input.doi, skipped?.notes ?? [])
   if (mediaType !== Extract.HTML_MIME)
     return {
       type: mediaType === Extract.PDF_MIME ? "document" : "webpage",
@@ -545,6 +680,15 @@ async function fromPage(url: string, input: Input, options: Options): Promise<Dr
   const landing = await follow(fetched, options, input.doi, skipped?.notes ?? [])
   const found = Metadata.ofPage(Metadata.page(landing.html, landing.url.href), true)
   const doi = { doi: input.doi, tagged: stringField(found.fields.DOI) }
+  // The PDF's own URL served a page (a viewer) that led to no PDF: the page is not the work either.
+  if (landing.pdf === undefined && promised)
+    throw notPdf(
+      url,
+      fetched,
+      mediaType,
+      input.doi,
+      landing.notes.filter((note) => note !== PAGE_STORED),
+    )
   if (landing.pdf === undefined)
     return {
       type: found.type,
@@ -567,6 +711,31 @@ async function fromPage(url: string, input: Input, options: Options): Promise<Dr
     ...(landing.openalex === undefined ? {} : { openalex: landing.openalex }),
     notes: [...redirected, ...landing.notes],
   }
+}
+
+const PAGE_STORED = "no PDF of the full text was found, so the page itself is stored"
+
+/**
+ * The refusal of a URL that promised a PDF and gave something else, after any page it served was followed. Nothing is
+ * stored.
+ */
+function notPdf(
+  url: string,
+  fetched: Fetch.Fetched,
+  mediaType: string,
+  doi: string | undefined,
+  notes: readonly string[] = [],
+) {
+  const what = mediaType === Extract.HTML_MIME ? "an HTML page" : `${fetched.mediaType || "an unnamed type"}, not a PDF`
+  const where =
+    fetched.url.href === new URL(url).href
+      ? `${url} promised a PDF but answered with ${what}`
+      : `${url} promised a PDF but redirected to ${fetched.url.href}, ${what}`
+  const why = mediaType === Extract.HTML_MIME ? " (a maintenance, sign-in or error page?)" : ""
+  const led = notes.length === 0 ? "" : `, which led to no PDF (${notes.join("; ")})`
+  // An add made by DOI already took that route to this URL: only the file is left to try.
+  const next = doi === undefined ? "Add the PDF as a file, or add the work by its DOI" : "Add the PDF as a file"
+  return new Fetch.FetchError("unwanted", `${where}${why}${led}, so nothing was stored. ${next}`)
 }
 
 /**
@@ -726,7 +895,7 @@ async function follow(
     const pdf = await attempt(fromOpenAlex)
     if (pdf !== undefined) return done(pdf)
   }
-  notes.push("no PDF of the full text was found, so the page itself is stored")
+  notes.push(PAGE_STORED)
   return done()
 }
 
@@ -773,9 +942,26 @@ async function fromDoi(doi: string, options: Options): Promise<Draft> {
   const notes: string[] = []
   // Crossref gives the citation and OpenAlex the open-access copies; they are different hosts, so both are asked at once.
   const sink: { openalex?: Standing.Answer } = {}
-  const [service, located] = await Promise.all([crossref(doi, options), openAccess(doi, options, notes, sink)])
-  if (service === undefined) throw new Error(`Crossref does not know the DOI ${doi}`)
-  const cited = { name: "crossref", type: service.work.type, fields: service.work.fields, response: service.response }
+  const [fromCrossref, openlyAt] = await Promise.all([crossref(doi, options), openAccess(doi, options, notes, sink)])
+  // arXiv's and Zenodo's DOIs are DataCite's: asked when Crossref does not know the DOI.
+  const fromDatacite = fromCrossref === undefined ? await datacite(doi, options) : undefined
+  if (fromCrossref === undefined && fromDatacite === undefined)
+    throw new Error(`neither Crossref nor DataCite knows the DOI ${doi}`)
+  const service =
+    fromCrossref !== undefined
+      ? { name: "crossref", work: fromCrossref.work, response: fromCrossref.response }
+      : {
+          name: "datacite",
+          work: { type: fromDatacite!.type, fields: fromDatacite!.fields },
+          response: fromDatacite!.response,
+        }
+  const cited = { name: service.name, type: service.work.type, fields: service.work.fields, response: service.response }
+  // An arXiv DOI names its PDF, which is tried first.
+  const arxiv = /^10\.48550\/arxiv\.(.+)$/i.exec(doi.trim())?.[1]
+  const located = [
+    ...(arxiv === undefined ? [] : [{ url: new URL(`https://arxiv.org/pdf/${arxiv}`), how: "arXiv" }]),
+    ...openlyAt.filter((each) => arxiv === undefined || !each.url.href.startsWith(`https://arxiv.org/pdf/${arxiv}`)),
+  ]
   // An open-access copy is the full text; the citation still comes from Crossref. A PDF whose opening does not carry
   // the DOI's title is another work (a landing page's or a shadow source's wrong file), and is turned away.
   for (const candidate of located) {
@@ -797,7 +983,7 @@ async function fromDoi(doi: string, options: Options): Promise<Draft> {
       type: service.work.type,
       identifiers: identifiers({ doi }),
       page: {},
-      service: { fields: service.work.fields, response: service.response },
+      service: { name: service.name, fields: service.work.fields, response: service.response },
       copy: { bytes: pdf.bytes, mediaType: Extract.PDF_MIME, content: "full-text", from: pdf.url.href },
       claimed: { doi, lookup: cited, anchored: true },
       extraction,
@@ -805,12 +991,12 @@ async function fromDoi(doi: string, options: Options): Promise<Draft> {
       notes: [...notes, `the PDF was found through ${candidate.how}: ${pdf.url.href}`],
     }
   }
-  const abstract = service.work.abstract
+  const abstract = fromCrossref?.work.abstract
   return {
     type: service.work.type,
     identifiers: identifiers({ doi }),
     page: {},
-    service: { fields: service.work.fields, response: service.response },
+    service: { name: service.name, fields: service.work.fields, response: service.response },
     ...(sink.openalex === undefined ? {} : { openalex: sink.openalex }),
     ...(abstract === undefined
       ? {}
@@ -824,7 +1010,7 @@ async function fromDoi(doi: string, options: Options): Promise<Draft> {
         }),
     notes: [
       abstract === undefined
-        ? "Crossref supplied no abstract and no full text; add a file or a URL to quote from it"
+        ? `${service.name === "crossref" ? "Crossref" : "DataCite"} supplied no abstract and no full text; add a file or a URL to quote from it`
         : "only the abstract is stored, so every quote from it is flagged abstract-only",
       ...notes,
     ],
@@ -918,8 +1104,13 @@ function build(store: Store.Store, input: Input, options: Options, draft: Draft,
   const response = service === undefined ? undefined : store.admit(service.response).digest
   const landing = draft.landing === undefined ? undefined : store.admit(draft.landing.response).digest
   const copyBlob = draft.copy === undefined ? undefined : store.admit(draft.copy.bytes).digest
+  const proposedTitle = draft.proposed?.considered.proposal?.title
   const fields = {
     ...(copyBlob === undefined ? {} : originate(draft.page, { by: "file", copy: copyBlob })),
+    // Read from the PDF itself; a landing page's or a registry's title, when there is one, replaces it below.
+    ...(copyBlob === undefined || proposedTitle === undefined
+      ? {}
+      : originate({ title: proposedTitle }, { by: "file", copy: copyBlob })),
     ...(landing === undefined || draft.landing === undefined
       ? {}
       : originate(draft.landing.fields, { by: "service", service: "landing-page", response: landing })),
@@ -935,7 +1126,14 @@ function build(store: Store.Store, input: Input, options: Options, draft: Draft,
   const metadata = input.title === undefined ? [] : [title(store, options, source, input.title)]
   const built = assemble(store, options, draft, extraction, source, copyBlob)
   const standing = standingOf(store, options, draft, source)
-  const extra = { all: standing?.revisions ?? [], notes: standing?.notes ?? [] }
+  const read =
+    draft.proposed === undefined
+      ? undefined
+      : titled(store, options, draft.proposed, [source, built.copy, built.representation])
+  const extra = {
+    all: [...(read === undefined ? [] : [read.artifact]), ...(standing?.revisions ?? [])],
+    notes: [...(read?.notes ?? []), ...(standing?.notes ?? [])],
+  }
   const withStanding = standing === undefined ? {} : { standing }
   if (checked === undefined)
     return {
@@ -1170,7 +1368,15 @@ function noteOf(checked: Checked, fields: readonly string[], kept: string | unde
     return `neither Crossref nor DataCite knows the DOI ${doi}, so it is kept as ${UNVERIFIED}; the source needs review`
   if (checked.verdict === "mismatch")
     return `the DOI ${doi} does not match the copy (${failed}): one of them is another work. Its citation was not used, the DOI is kept as ${UNVERIFIED}, and the source needs review`
-  const why = lookup !== "unknown" && "error" in lookup ? lookup.error : "the copy has no title or text to compare"
+  const short = checked.compared?.fields.find((item) => item.field === "title")?.short
+  const why =
+    lookup !== "unknown" && "error" in lookup
+      ? lookup.error
+      : short === "found"
+        ? `its title has fewer than ${Match.RULES.mainTitleWords} content words, so the copy's opening must also name its authors and year, and it does not name both`
+        : short === "missing"
+          ? `its title has fewer than ${Match.RULES.mainTitleWords} content words and is not in the copy's opening`
+          : "the copy has no title or text to compare"
   if (checked.claimed.anchored)
     return `the copy could not be checked against the DOI ${doi} (${why}); the source needs review`
   return `the DOI ${doi} could not be checked against the copy (${why}), so it is kept as ${UNVERIFIED}; the source needs review`
@@ -1289,6 +1495,133 @@ async function crossref(doi: string, options: Options) {
   if (fetched === undefined) return undefined
   const work = Metadata.crossref(new TextDecoder().decode(fetched.bytes))
   return work === undefined ? undefined : { work, response: fetched.bytes }
+}
+
+/**
+ * A PDF that came with no title from a page or a registry gets one read from itself (#159). With no DOI given, Crossref
+ * is asked by that title, and a record it names is used only when the copy's opening carries the record's title, one
+ * of its authors and its year: the check a given DOI gets (#55), with the year required, never against the guess.
+ */
+async function proposeTitle(draft: Draft, extraction: Extraction | undefined, options: Options): Promise<Draft> {
+  if (draft.copy?.mediaType !== Extract.PDF_MIME || hasTitle(draft)) return draft
+  const metadata = await Pdf.metadata(draft.copy.bytes).catch(() => ({}))
+  const considered = Title.propose(metadata, extraction?.blocks ?? [], extraction?.ocr ?? [])
+  const proposal = considered.proposal
+  const doi =
+    draft.claimed !== undefined || draft.identifiers.some((each) => each.scheme === "doi" || each.scheme === UNVERIFIED)
+  if (proposal === undefined || doi || options.titleSearch === false || extraction === undefined)
+    return { ...draft, proposed: { considered } }
+  const search = await searchByTitle(proposal.title, extraction, options)
+  const taken = search.taken
+  // A DOI found by the title is looked up for its standing as a given one is while fetching (`acquire`).
+  const standing =
+    taken === undefined || options.standing === false
+      ? undefined
+      : await Card.lookup(taken.doi, options, { crossref: { bytes: taken.cited.response } })
+  return {
+    ...draft,
+    proposed: { considered, search },
+    ...(taken === undefined ? {} : { claimed: { doi: taken.doi, lookup: taken.cited } }),
+    ...(standing === undefined ? {} : { standing }),
+  }
+}
+
+/** Whether a page, a landing page or a registry already gave the work a title. */
+function hasTitle(draft: Draft) {
+  return [draft.page.title, draft.landing?.fields.title, draft.service?.fields.title].some(
+    (value) => typeof value === "string" && value.trim() !== "",
+  )
+}
+
+async function searchByTitle(query: string, extraction: Extraction, options: Options): Promise<Searched> {
+  const base = (options.crossref ?? CROSSREF).replace(/\/+$/, "")
+  const url = `${base}?query.bibliographic=${encodeURIComponent(query)}&rows=${Title.RULES.searchRows}`
+  const fetched = await Fetch.get(url, { ...options, maxBytes: 2 * 1024 * 1024 }).catch((error: unknown) => ({
+    error: message(error),
+  }))
+  if ("error" in fetched) return { query, error: fetched.error, tried: [] }
+  const tried: { doi: string; verdict: Match.Verdict; author: Match.Result; year: Match.Result }[] = []
+  for (const item of Metadata.crossrefItems(new TextDecoder().decode(fetched.bytes))) {
+    const doi = stringField(item.fields.DOI)
+    if (doi === undefined) continue
+    // Compared with the copy's text alone: the title read from the PDF is what was asked, so it proves nothing.
+    const compared = compareCopy(doi, item.fields, { fields: {} }, extraction)
+    const result = (field: Match.Field) => compared.fields.find((each) => each.field === field)?.result ?? "unchecked"
+    const author = result("author")
+    const year = result("year")
+    tried.push({ doi, verdict: compared.verdict, author, year })
+    // A year missing from the text proves nothing for a given DOI, but a search names reprints and book chapters of
+    // the same title by the same author: the copy must carry the record's year too.
+    if (compared.verdict !== "match" || author !== "match" || year !== "match") continue
+    // The record is fetched on its own, so the source cites the same answer a given DOI's would.
+    const found = await crossref(doi, options).catch(() => undefined)
+    if (found === undefined) continue
+    const cited = { name: "crossref", type: found.work.type, fields: found.work.fields, response: found.response }
+    return { query, response: fetched.bytes, tried, taken: { doi, cited } }
+  }
+  return { query, response: fetched.bytes, tried }
+}
+
+/** What was read for a PDF's title and why, as a program artifact over the source, its copy and its text. */
+function titled(
+  store: Store.Store,
+  options: Options,
+  proposed: Proposed,
+  over: readonly (ResearchRecord.Revision | undefined)[],
+) {
+  const { considered, search } = proposed
+  const proposal = considered.proposal
+  const output = {
+    ...(proposal === undefined ? {} : { title: proposal.title, method: proposal.method }),
+    candidates: considered.candidates,
+    ...(search === undefined
+      ? {}
+      : {
+          search: {
+            query: search.query,
+            ...(search.response === undefined ? {} : { response: store.admit(search.response).digest }),
+            ...(search.error === undefined ? {} : { error: search.error }),
+            tried: search.tried,
+            ...(search.taken === undefined ? {} : { taken: search.taken.doi }),
+          },
+        }),
+    rules: Title.RULES,
+  }
+  const artifact = Receipt.program(store, options, "artifact", {
+    inputs: over
+      .filter((revision) => revision !== undefined)
+      .map(ResearchRecord.refOf)
+      .toSorted(Ref.compare),
+    output: {
+      digest: store.admit(new TextEncoder().encode(Canonical.json(output))).digest,
+      schema: Title.SCHEMA,
+      mediaType: "application/json",
+    },
+    transformation: Title.TRANSFORMATION,
+  })
+  return { artifact, notes: titleNotes(proposed) }
+}
+
+function titleNotes({ considered, search }: Proposed) {
+  const proposal = considered.proposal
+  const read =
+    proposal === undefined
+      ? "the PDF came with no title, and none could be read from it: its metadata names none that its text carries, and no line stands out in size"
+      : proposal.method === "layout"
+        ? `the PDF came with no title, so "${proposal.title}" was taken from the largest type on its first page`
+        : `the PDF came with no title, so "${proposal.title}" was read from its ${proposal.method === "xmp" ? "XMP metadata" : "document information"}, which its text also carries`
+  if (search === undefined) return [read]
+  if (search.error !== undefined)
+    return [read, `Crossref could not be asked for the work by its title: ${search.error}`]
+  if (search.taken !== undefined)
+    return [
+      read,
+      `Crossref's record ${search.taken.doi} names a title, an author and a year the copy carries, so its citation is used`,
+    ]
+  return [
+    read,
+    "Crossref names no record whose title, author and year the copy carries, so the title read from the PDF stands",
+  ]
 }
 
 function originate(fields: Metadata.Fields, origin: unknown) {
