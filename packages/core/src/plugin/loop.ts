@@ -29,7 +29,7 @@ import JUDGE from "./loop/judge.txt"
  * consecutive failures, or when a node cannot be repaired. Budgets are also sent to Claude in the API's own terms,
  * `output_config.task_budget` and `effort`.
  *
- * Loops grow the skills (after #51): at the end the lead proposes lessons, which stay proposals
+ * Loops grow the skills: at the end the lead proposes lessons, which stay proposals
  * until the researcher adopts them with `/loop adopt`. See `LoopModel.proposalBlocker` for the guards.
  *
  * Loop mode supersedes upstream's `/goal`. internal.ts no longer registers GoalPlugin; goal.ts and

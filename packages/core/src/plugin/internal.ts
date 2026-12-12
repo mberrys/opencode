@@ -233,7 +233,7 @@ const Research = {
   }),
 }
 
-// Registered last, so its `http.request` hook sees the request body as sent, after every rewrite (check C1), its
+// Registered last, so its `http.request` hook sees the request body as sent, after every rewrite, its
 // agent transform puts the writer's rules after every rule config added, and its unattended permission hook runs after
 // every other plugin's.
 const ResearchCapture = {
@@ -245,7 +245,7 @@ const ResearchCapture = {
     // A session `opencode research run` marked unattended never waits on a person: asks are denied and kept, tools
     // narrowed to the research team's. Last, so no later permission hook turns its denial back into an ask.
     yield* research.Unattended.plugin.effect(ctx)
-    // After config's agent rules, so a config that allows tools for every agent does not reach the writer (#22).
+    // After config's agent rules, so a config that allows tools for every agent does not reach the writer.
     yield* ctx.agent.transform((editor) => research.Team.seal(editor))
   }),
 }

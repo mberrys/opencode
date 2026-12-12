@@ -72,7 +72,7 @@ position asked about, so a lookup that later fails never hides a notice. `resear
 a notice and those never looked up; the answer shows each notice beside the claims that cite the source and marks it in
 the references. The claim's tier is not changed: a retraction is a finding the researcher accepts or the writer fixes.
 
-Each source also has an authority card and a rating (#59), with no model. The card is what Crossref and OpenAlex record
+Each source also has an authority card and a rating, with no model. The card is what Crossref and OpenAlex record
 about the work's venue, peer review, preprint status, reception, standing, authors and field, each field with the stored
 answer and date it came from, or `unknown` with the reason. Rubric v1, the draft on #59 as adopted, grades it A to D
 (or unknown) with written reasons; what the metadata cannot settle is unknown, and an unknown never fails a gate.

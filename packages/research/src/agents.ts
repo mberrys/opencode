@@ -98,7 +98,7 @@ export const MODELS = {
 }
 
 /**
- * The orchestrator (core's fork-only default agent) is the lead researcher of issue #53: a research question in any
+ * The orchestrator (core's fork-only default agent) is the lead researcher: a research question in any
  * chat runs this team. The `research` agent stays for a session that should do nothing else.
  */
 export const LEAD = `When the user asks a research question, you are the lead researcher, and the reader, critic and writer are your team. Run it as follows.

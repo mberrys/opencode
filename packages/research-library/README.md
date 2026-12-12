@@ -29,7 +29,7 @@ tags (Highwire `citation_*`, Open Graph, `<title>`) are read too. Fields are sto
 ### Checking a given DOI (`Match`)
 
 A DOI given with a file or a URL is looked up (Crossref, then DataCite) and its citation is matched, field by field and
-without a model, against the copy it came with (#55). A real DOI for another work passes a link check; it does not
+without a model, against the copy it came with. A real DOI for another work passes a link check; it does not
 pass this. The copy's own citation tags are compared first; failing those, the opening of its text (a PDF's first two
 pages, otherwise its first 8,000 characters, stopping at a reference list, which names other works).
 
@@ -102,7 +102,7 @@ Measured with `bench/title-eval.ts` and `bench/title-search-eval.ts` (Dec 2026):
 
 On the corpus PDFs with known DOIs (40), the search found the right DOI for 16 and a wrong one for none. Known limits: a
 bilingual paper's first title may be the one not registered; the layout rule can run a title into an author line set
-in the same large type; a TeX ligature or split glyph survives into the title (#158); OCR'd scans and cover sheets in
+in the same large type; a TeX ligature or split glyph survives into the title; OCR'd scans and cover sheets in
 body type (NBER's, a repository's) get no title.
 
 ### A source's standing (`standing.ts`, #59)
