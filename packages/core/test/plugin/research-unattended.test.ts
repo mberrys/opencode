@@ -148,7 +148,7 @@ const protocol = await tools.research.protocol({
     { id: "unions", text: "How much did union decline contribute?" },
     { id: "trade", text: "How much did trade contribute?" },
   ],
-  criteria: [],
+  criteria: ["Studies of the United States"],
   plan: "Read the labour economics literature.",
   effort: "deep",
 })
@@ -175,8 +175,10 @@ const read = await tools.library.read({ address: short })
 const search = await tools.library.search({ query: "trade unions" })
 const cites = await tools.library.cites({ source: short })
 const standing = await tools.library.standing({}).then(() => "ok", (error) => String(error))
+// Screening asks nobody and fetches nothing: an unattended run screens what it added.
+const screened = await tools.library.screen({ sources: [short], call: "include" })
 const raw = await fetch("https://evil.example/raw").then(() => "fetched", (error) => String(error))
-return { find, both, trial, protocol, typed, local, added, many, secret, secretMany, seen, arxiv, record, grep, short, outline, read, search, cites, standing, raw }
+return { find, both, trial, protocol, typed, local, added, many, secret, secretMany, seen, arxiv, record, grep, short, outline, read, search, cites, standing, screened, raw }
 `
 
 const READER = (address: string) => `
@@ -371,6 +373,7 @@ describe("an unattended research run", () => {
       expect(lead.local).not.toBe("added")
       expect(lead.raw).not.toBe("fetched")
       expect(lead.added.status).toBe("added")
+      expect(lead.screened.counts).toMatchObject({ included: 1, unscreened: 0 })
       expect(lead.many.works[0].ok).toBe(false)
       expect(lead.secret).toContain("not a DOI this unattended run has seen")
       expect(lead.secretMany).toContain("not a DOI this unattended run has seen")

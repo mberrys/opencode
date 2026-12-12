@@ -10,6 +10,7 @@ import { Critic } from "./critic.js"
 import { cutIn, facts } from "./facts.js"
 import { Integrity } from "./integrity.js"
 import { Ratings } from "./ratings.js"
+import { Screening } from "./screening.js"
 
 /** One tool call: who acts, in which context, and the call's idempotency key. */
 export type Call = Receipt.Actor
@@ -758,6 +759,8 @@ export function status(graph: Graph.Graph, run: string, now = new Date(), usage?
     open: budget.over ? bare : [...owed, ...bare],
     unfinished: budget.over ? owed : [],
     budget,
+    // The PRISMA-style counts under the run's protocol (#171): added, included, excluded, unsure and unscreened.
+    ...(protocol === undefined ? {} : { screening: Screening.counts(graph, run)! }),
   }
 }
 
