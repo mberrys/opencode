@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Stream } from "effect"
 import type { Tool } from "@opencode/schema/tool"
 import type { SessionContext, SessionGenerate, SessionModelResolve } from "@opencode/plugin/effect/session"
 import { Agent } from "@opencode/core/agent"
@@ -93,7 +93,17 @@ const install = Effect.fnUntraced(function* (experimental: unknown, replies: Rep
         })) as never,
     },
   })
-  yield* AgentPlugin.Plugin.effect(plugin)
+  yield* AgentPlugin.Plugin.effect(plugin).pipe(
+    Effect.provideService(
+      Flag.Service,
+      // SAFETY: the agent plugin reads only the flag changes stream and flag values.
+      Flag.Service.of({
+        enabled: () => Effect.succeed(research),
+        changes: () => Stream.empty,
+        current: () => ({ full_codemode: { enabled: false } }),
+      } as never),
+    ),
+  )
   yield* ConsultPlugin.Plugin.effect(plugin).pipe(
     Effect.provideService(
       Config.Service,

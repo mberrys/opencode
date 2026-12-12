@@ -62,7 +62,7 @@ export function record(store: Store.Store, call: Receipt.Actor, input: Input) {
       ].map((ref) => [Ref.key(ref), ref]),
     ).values(),
   ].toSorted(Ref.compare)
-  const objectId = `artifact-${Canonical.digest({ ratings: output.ratings, rubric: output.rubric, inputs }).slice("sha256:".length, "sha256:".length + 16)}`
+  const objectId = `artifact-${Canonical.hexOf(Canonical.digest({ ratings: output.ratings, rubric: output.rubric, inputs }, store.algorithm)).slice(0, 16)}`
   const existing = graph.latest(objectId)
   if (existing?.revision.kind === "artifact") {
     const artifact = existing.revision as ResearchRecord.Revision<"artifact">
@@ -85,7 +85,14 @@ export function record(store: Store.Store, call: Receipt.Actor, input: Input) {
       skills: [...(call.skills ?? []), Rating.source(Rating.V1)],
     },
     started,
-    { tool: TOOL, version: VERSION, replay: "rerun", input, output, schema: { input: `${TOOL}-input@1`, output: SCHEMA } },
+    {
+      tool: TOOL,
+      version: VERSION,
+      replay: "rerun",
+      input,
+      output,
+      schema: { input: `${TOOL}-input@1`, output: SCHEMA },
+    },
     [artifact],
   )
   return { artifact, output }

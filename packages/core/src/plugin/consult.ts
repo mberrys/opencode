@@ -1,6 +1,6 @@
 export * as ConsultPlugin from "./consult.js"
 
-import { isContextOverflowFailure } from "@opencode/ai/effect"
+import { isContextOverflow } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
@@ -278,7 +278,7 @@ export const Plugin = define({
                   duration: TIMEOUT,
                   orElse: () => Effect.succeed("timeout" as const),
                 }),
-                Effect.catchIf(isContextOverflowFailure, () => Effect.succeed("prompt_too_long" as const)),
+                Effect.catchIf(isContextOverflow, () => Effect.succeed("prompt_too_long" as const)),
                 Effect.catch((error) => Effect.succeed(failure(error))),
                 Effect.ensuring(Effect.sync(() => pending.delete(sessionID))),
               )

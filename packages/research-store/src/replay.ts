@@ -150,7 +150,7 @@ function check(reader: Store.Reader, receipt: Receipt, options: Options): Checke
   if (options.rerun === undefined) return unverifiable(`no rerun for ${step.tool}`)
   const output = options.rerun(step.tool, step.version, input)
   if (output === undefined) return unverifiable(`${step.tool} ${step.version} cannot run here`)
-  if (Canonical.blobDigest(output) === step.output.digest)
+  if (Canonical.isDigest(step.output.digest) && Canonical.blobMatches(output, step.output.digest))
     return { status: "match" as const, detail: "the rerun's output has the recorded digest" }
   return { status: "mismatch" as const, detail: "the rerun's output differs from the recorded one" }
 }
@@ -206,7 +206,7 @@ function compare(step: ScriptStep, answer: Engine): Checked {
   if (step.result === "none") return unverifiable("the script recorded no result to compare")
   if (answer === undefined) return unverifiable(`no engine for ${step.engine.id} ${step.engine.version} here`)
   if (!(answer instanceof Uint8Array)) return unverifiable(answer.unverifiable)
-  if (Canonical.blobDigest(answer) === step.result.digest)
+  if (Canonical.isDigest(step.result.digest) && Canonical.blobMatches(answer, step.result.digest))
     return { status: "match" as const, detail: "the script's result has the recorded digest" }
   return { status: "mismatch" as const, detail: "the script's result differs from the recorded one" }
 }

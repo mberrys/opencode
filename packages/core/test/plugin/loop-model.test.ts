@@ -149,6 +149,21 @@ describe("loop model", () => {
     expect(text).toContain("$1.25")
   })
 
+  test("status says what the spend counts: the loop, the lead alone and the sessions under it", () => {
+    const total = { own: 0.4, below: 1.1, sessions: 3 }
+    const loop = state([baseline], { costAtStart: 0.25 })
+    expect(LoopModel.loopSpend(loop, total)).toBeCloseTo(1.25)
+    const text = LoopModel.status(loop, total, 60_000)
+    expect(text).toContain("$1.25 of $5.00")
+    expect(text).toContain("Spend: $1.25 by this loop, which counts the lead and every session under it")
+    expect(text).toContain("this session tree has spent $1.50")
+    expect(text).toContain("the lead alone $0.40, and 3 sessions under it (subagents, critic, workers) $1.10")
+    expect(LoopModel.report(loop, total, 60_000)).toContain("Spend: $1.25 by this loop")
+    // The figure the lead sees each turn stays short.
+    expect(LoopModel.status(loop, 1.25, 60_000)).not.toContain("Spend:")
+    expect(LoopModel.spendLine(state([]), { own: 0.1, below: 0, sessions: 1 })).toContain("1 session under it")
+  })
+
   test("task budget turns dollars left into tokens within the API's bounds", () => {
     expect(LoopModel.taskBudget(1, "claude-sonnet-5-5")).toBe(100_000)
     expect(LoopModel.taskBudget(0, "claude-sonnet-5-5")).toBe(LoopModel.MIN_TASK_BUDGET)

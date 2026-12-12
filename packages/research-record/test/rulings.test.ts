@@ -353,3 +353,11 @@ describe("flags from what the evidence cites", () => {
     })
   })
 })
+
+describe("a tier is a claim's", () => {
+  test("any other kind is refused, not read as an unsupported claim", () => {
+    const graph = graphWith()
+    expect(refusal(() => tierOf(graph, refOf("source")))).toBe("wrong-kind")
+    expect(refusal(() => tierOf(graph, refOf("evidence")))).toBe("wrong-kind")
+  })
+})

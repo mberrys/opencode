@@ -39,6 +39,8 @@ export function derive(input: {
   readonly facts: Facts
 }): Derived {
   const graph = input.graph
+  // Any other kind would read as an unsupported claim with no flags, which says something the record does not.
+  graph.get(input.claim, "claim")
   if (graph.entry(input.claim).seq > input.asOfSeq)
     throw new ContractError("invalid-history", "the claim is later than the fence")
   const rulings = attested(graph, input.asOfSeq)

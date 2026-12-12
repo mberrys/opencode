@@ -151,6 +151,14 @@ export function openAlexLocations(response: string): Candidate[] {
   return found.slice(0, MAX_CANDIDATES)
 }
 
+/**
+ * Whether a URL promises a PDF: its path ends in `.pdf`. Such a URL answered with anything else (a maintenance page, a
+ * sign-in page, a soft error page) has not given the work, however the answer reads (#154).
+ */
+export function promisesPdf(url: URL) {
+  return /\.pdf$/i.test(url.pathname)
+}
+
 /** Whether `bytes` are a PDF, whatever the server called them. */
 export function isPdf(bytes: Uint8Array) {
   // A PDF's header is within its first 1024 bytes.
@@ -212,11 +220,12 @@ function attribute(tag: string, name: string): string | undefined {
   return match ? (match[2] ?? match[3] ?? match[4]) : undefined
 }
 
+/**
+ * The ampersand entities an `href` may hold, decoded in one pass: `&amp;#38;` is the text `&#38;`, never `&`, so a
+ * second pass over the first one's output would decode one level too many.
+ */
 function decodeEntities(value: string) {
-  return value
-    .replace(/&amp;/g, "&")
-    .replace(/&#38;/g, "&")
-    .replace(/&#x26;/gi, "&")
+  return value.replace(/&(?:amp|#0*38|#x0*26);/gi, "&")
 }
 
 function safeJson(text: string): unknown {

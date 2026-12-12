@@ -75,16 +75,19 @@ export function program<K extends ResearchRecord.Kind>(
   body: unknown,
   id = objectId(kind),
 ) {
-  return ResearchRecord.create({
-    projectId: store.projectId,
-    kind,
-    schema: `${kind}@1`,
-    objectId: id,
-    parent: "none",
-    author: { voice: "program", id: actor.program },
-    context: actor.context,
-    body,
-  }) as ResearchRecord.Revision<K>
+  return ResearchRecord.create(
+    {
+      projectId: store.projectId,
+      kind,
+      schema: `${kind}@1`,
+      objectId: id,
+      parent: "none",
+      author: { voice: "program", id: actor.program },
+      context: actor.context,
+      body,
+    },
+    store.algorithm,
+  ) as ResearchRecord.Revision<K>
 }
 
 /**
@@ -94,7 +97,13 @@ export function program<K extends ResearchRecord.Kind>(
  * The revisions go in the same commit as the receipt, which names them in `written`.
  */
 export function skills(store: Store.Store, actor: Actor) {
-  const prepared = [...new Map((actor.skills ?? []).map(Skill.prepare).map((item) => [item.pin.digest, item])).values()]
+  const prepared = [
+    ...new Map(
+      (actor.skills ?? [])
+        .map((source) => Skill.prepare(source, store.algorithm))
+        .map((item) => [item.pin.digest, item]),
+    ).values(),
+  ]
   const revisions = prepared
     .filter((item) => !Skill.stored(store, item.pin.digest))
     .flatMap((item) => {

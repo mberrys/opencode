@@ -160,6 +160,37 @@ describe("a DOI's citation against a copy's opening text", () => {
     expect(Match.compare(DOI, CLAIMED, { fields: {}, text: scattered }).verdict).toBe("unchecked")
   })
 
+  test("a short title found as a phrase is confirmed only with the authors and the year (#150)", () => {
+    const short: Metadata.Fields = {
+      title: "What is a Dispositive?",
+      author: [{ family: "Raffnsøe", given: "Sverre" }],
+      issued: { "date-parts": [[2008]] },
+    }
+    const opening = "Foucault Studies, No. 5, pp. 44-66, January 2008 Sverre Raffnsøe What is a Dispositive? ABSTRACT"
+    expect(Match.compare("10.22439/fs.v0i5.1403", short, { fields: {}, text: opening }).verdict).toBe("match")
+    // Without the author, or with the title only in pieces, a short title proves nothing.
+    const noAuthor = Match.compare("10.22439/fs.v0i5.1403", short, {
+      fields: {},
+      text: "Foucault Studies, 2008. What is a Dispositive? ABSTRACT",
+    })
+    expect(noAuthor.verdict).toBe("unchecked")
+    expect(noAuthor.fields.find((item) => item.field === "title")?.short).toBe("found")
+    const scattered = Match.compare("10.22439/fs.v0i5.1403", short, {
+      fields: {},
+      text: "Sverre Raffnsøe 2008. What is it? A dispositive, then.",
+    })
+    expect(scattered.verdict).toBe("unchecked")
+    expect(scattered.fields.find((item) => item.field === "title")?.short).toBe("missing")
+    // Inside another word is not the phrase: "Art" is not in "Party", even with the author and year beside it.
+    const inside = Match.compare(
+      "10.22439/fs.v0i5.1403",
+      { ...short, title: "Art", author: [{ family: "Smith", given: "Jo" }], issued: { "date-parts": [[2020]] } },
+      { fields: {}, text: "Party organization Smith 2020" },
+    )
+    expect(inside.verdict).toBe("unchecked")
+    expect(inside.fields.find((item) => item.field === "title")?.short).toBe("missing")
+  })
+
   test("a surname missing from the text proves nothing", () => {
     const compared = Match.compare(
       DOI,

@@ -73,18 +73,21 @@ export async function rule(
     ruling: input.ruling,
   }
   // A decision's object id is derived from the claim, so a later ruling on the same claim revises the earlier one.
-  const objectId = ResearchRecord.decisionObjectId(body)
+  const objectId = ResearchRecord.decisionObjectId(body, store.algorithm)
   const previous = store.latest(objectId)
-  const decision = ResearchRecord.create({
-    projectId: store.projectId,
-    kind: "decision",
-    schema: "decision@1",
-    objectId,
-    parent: previous === undefined ? "none" : ResearchRecord.refOf(previous),
-    author: { voice: "researcher", id: input.researcher },
-    context: "none",
-    body,
-  })
+  const decision = ResearchRecord.create(
+    {
+      projectId: store.projectId,
+      kind: "decision",
+      schema: "decision@1",
+      objectId,
+      parent: previous === undefined ? "none" : ResearchRecord.refOf(previous),
+      author: { voice: "researcher", id: input.researcher },
+      context: "none",
+      body,
+    },
+    store.algorithm,
+  )
   const written = Receipt.command(
     store,
     actor(input.researcher),
@@ -148,18 +151,21 @@ export async function accept(
     rests: finding.restsDigest,
     verdict: read.artifact,
   }
-  const objectId = ResearchRecord.decisionObjectId(body)
+  const objectId = ResearchRecord.decisionObjectId(body, store.algorithm)
   const previous = store.latest(objectId)
-  const decision = ResearchRecord.create({
-    projectId: store.projectId,
-    kind: "decision",
-    schema: "decision@1",
-    objectId,
-    parent: previous === undefined ? "none" : ResearchRecord.refOf(previous),
-    author: { voice: "researcher", id: input.researcher },
-    context: "none",
-    body,
-  })
+  const decision = ResearchRecord.create(
+    {
+      projectId: store.projectId,
+      kind: "decision",
+      schema: "decision@1",
+      objectId,
+      parent: previous === undefined ? "none" : ResearchRecord.refOf(previous),
+      author: { voice: "researcher", id: input.researcher },
+      context: "none",
+      body,
+    },
+    store.algorithm,
+  )
   const written = Receipt.command(
     store,
     actor(input.researcher),
@@ -198,6 +204,21 @@ export async function add(
       attestation: { level: interactive ? "tty" : "unattested", surface: "opencode research add" },
     },
   )
+}
+
+/**
+ * What `research add` prints. Bytes the library already held say so first, in words a script can look for
+ * (`already in the library`): several URLs that answer with the same bytes (one error page for all) resolve to one
+ * source, and a build that took them for added works would miss them silently (#154).
+ */
+export function report(added: Add.Added) {
+  if (added.status === "existing")
+    return [`already in the library: source ${short(added.source.objectId)}`, ...added.notes]
+  return [
+    `${added.status}: source ${short(added.source.objectId)}`,
+    added.representation === undefined ? "no text extracted" : "text extracted",
+    ...added.notes,
+  ]
 }
 
 /** The researcher at a terminal, outside any run. */

@@ -88,8 +88,9 @@ export async function blocks(bytes: Uint8Array, options: Options = {}): Promise<
   // pdf.js runs its worker in-process ("fake worker") by importing `./pdf.worker.mjs` next to itself, which is not
   // there once the CLI is bundled. Handing it the worker module first works bundled and unbundled alike.
   globalThis.pdfjsWorker ??= await import("pdfjs-dist/legacy/build/pdf.worker.mjs")
-  // pdf.js takes ownership of the buffer it is given, so it reads a copy.
-  const task = getDocument({ data: bytes.slice(), disableFontFace: true, useSystemFonts: false, verbosity: 0 })
+  // pdf.js takes ownership of the buffer it is given, so it reads a copy. `new Uint8Array` also turns a Node Buffer
+  // (what Bun reads files and responses into) into the plain Uint8Array pdf.js insists on; `Buffer.slice` would not.
+  const task = getDocument({ data: new Uint8Array(bytes), disableFontFace: true, useSystemFonts: false, verbosity: 0 })
   const pages: Page[] = []
   // Pages with no text layer (or, forced, every page): each one's slot, to fill if OCR reads a scan on it.
   const textless = new Map<number, Page>()
@@ -146,6 +147,28 @@ export async function blocks(bytes: Uint8Array, options: Options = {}): Promise<
 }
 
 /**
+ * The title a PDF's metadata gives: its Info dictionary's `Title` and its XMP packet's `dc:title`, each as written.
+ * Either may be a program's default or a stale template's, so it is a candidate to check, never the title itself.
+ */
+export async function metadata(bytes: Uint8Array): Promise<{ readonly info?: string; readonly xmp?: string }> {
+  const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs")
+  globalThis.pdfjsWorker ??= await import("pdfjs-dist/legacy/build/pdf.worker.mjs")
+  const task = getDocument({ data: new Uint8Array(bytes), disableFontFace: true, useSystemFonts: false, verbosity: 0 })
+  try {
+    const document = await task.promise
+    const found = await document.getMetadata()
+    const info = (found.info as { Title?: unknown } | undefined)?.Title
+    const xmp = found.metadata?.get("dc:title")
+    return {
+      ...(typeof info === "string" && info.trim() !== "" ? { info } : {}),
+      ...(typeof xmp === "string" && xmp.trim() !== "" ? { xmp } : {}),
+    }
+  } finally {
+    await task.destroy()
+  }
+}
+
+/**
  * Reads the scans on the given pages with the engine, a few pages at once, and puts each page's lines in its slot.
  * `scanned` is the pages that carry a scan (or one that cannot be read whole); `read` those the engine read.
  *
@@ -160,7 +183,7 @@ async function ocr(bytes: Uint8Array, textless: ReadonlyMap<number, Page>, engin
   if (textless.size === 0) return { read, scanned }
   const { getDocument, OPS } = await import("pdfjs-dist/legacy/build/pdf.mjs")
   const task = getDocument({
-    data: bytes.slice(),
+    data: new Uint8Array(bytes),
     disableFontFace: true,
     useSystemFonts: false,
     verbosity: 0,

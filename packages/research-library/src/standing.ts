@@ -313,7 +313,7 @@ export function doisOf(graph: Graph.Graph, sourceObjectId: string, asOfSeq = gra
 export function read(store: Store.Reader, graph: Graph.Graph, sourceObjectId: string, asOfSeq = graph.lastSeq): Read {
   const dois = doisOf(graph, sourceObjectId, asOfSeq)
   const latest = newest(store, graph, sourceObjectId, new Set(dois.map(Match.normalDoi)), asOfSeq)
-  return derive(sourceObjectId, dois, latest.crossref, latest.openalex)
+  return derive(store.algorithm, sourceObjectId, dois, latest.crossref, latest.openalex)
 }
 
 /** Each service's newest stored answer about the source for one of `wanted`, newest first so the walk stops early. */
@@ -371,6 +371,7 @@ function parse<T>(store: Store.Reader, artifact: ResearchRecord.Revision<"artifa
 }
 
 function derive(
+  algorithm: Canonical.Algorithm,
   sourceObjectId: string,
   dois: readonly string[],
   fromCrossref: { readonly artifact: ResearchRecord.Revision<"artifact">; readonly parsed: Parsed } | undefined,
@@ -392,12 +393,16 @@ function derive(
     ...(retracted === undefined || openalexRef === undefined ? {} : { openalex: { retracted, origin: openalexRef } }),
     noticeOf: fromCrossref?.parsed.noticeOf ?? [],
     read,
-    key: keyOf(notices, retracted),
+    key: keyOf(notices, retracted, algorithm),
   }
 }
 
 /** The notices as one short digest: each notice once (kind and notice DOI, else its date), and OpenAlex's flag. */
-function keyOf(notices: readonly Pick<Notice, "kind" | "notice" | "date">[], retracted: boolean | undefined) {
+function keyOf(
+  notices: readonly Pick<Notice, "kind" | "notice" | "date">[],
+  retracted: boolean | undefined,
+  algorithm: Canonical.Algorithm,
+) {
   const items = [
     ...new Set([
       ...notices.map(
@@ -406,7 +411,7 @@ function keyOf(notices: readonly Pick<Notice, "kind" | "notice" | "date">[], ret
       ...(retracted === true ? ["openalex-retracted"] : []),
     ]),
   ].toSorted()
-  return Canonical.digest(items).slice("sha256:".length, "sha256:".length + 12)
+  return Canonical.hexOf(Canonical.digest(items, algorithm)).slice(0, 12)
 }
 
 /**

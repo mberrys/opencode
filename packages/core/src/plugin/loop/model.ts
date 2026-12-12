@@ -37,6 +37,9 @@ export type Direction = typeof Direction.Type
 export const Limits = Schema.Struct({ rounds: Schema.Finite, minutes: Schema.Finite, usd: Schema.Finite })
 export type Limits = typeof Limits.Type
 
+/** All-time spend in USD of the lead (`own`) and of the `sessions` at any depth below it (`below`). */
+export type Tally = { readonly own: number; readonly below: number; readonly sessions: number }
+
 /** Fixed when the loop starts and never changed after: the run command is the experiment's contract. */
 export const Contract = Schema.Struct({
   command: Schema.String,
@@ -431,14 +434,36 @@ export function pruneBlocker(loop: State, item: Node | undefined, id: string) {
   return undefined
 }
 
-export function status(loop: State, spentUsd: number, now: number) {
+/** The loop's own spend: the lead's tree since the loop started. Budgets are checked against this. */
+export function loopSpend(loop: State, total: Tally) {
+  return Math.max(0, total.own + total.below - loop.costAtStart)
+}
+
+/**
+ * Says what the loop's dollar figure counts, so it is compared with the right part of an API bill (#35): the lead alone
+ * reads lower, and so does a bill for a window that misses the spend before the loop started.
+ */
+export function spendLine(loop: State, total: Tally) {
+  const all = total.own + total.below
+  const sessions = `${total.sessions} session${total.sessions === 1 ? "" : "s"}`
+  return [
+    `Spend: $${loopSpend(loop, total).toFixed(2)} by this loop, which counts the lead and every session under it`,
+    `since the loop started. All time, this session tree has spent $${all.toFixed(2)}:`,
+    `the lead alone $${total.own.toFixed(2)}, and ${sessions} under it (subagents, critic, workers) $${total.below.toFixed(2)}.`,
+  ].join(" ")
+}
+
+/** With a `Tally` in place of a dollar figure, the status also says what the figure counts (`spendLine`). */
+export function status(loop: State, spent: number | Tally, now: number) {
   const minutes = (now - loop.startedAt) / 60_000
+  const spentUsd = typeof spent === "number" ? spent : loopSpend(loop, spent)
   return [
     `Loop ${loop.status}: ${loop.goal}`,
     loop.reason ? `Reason: ${loop.reason}` : undefined,
     loop.kind === "objective"
       ? `${loop.quick ? "Quick" : "Objective"} loop: reviewer round ${loop.judged ?? 0} of ${judgeLimit(loop)} · ${minutes.toFixed(0)} of ${loop.limits.minutes} minutes · $${spentUsd.toFixed(2)} of $${loop.limits.usd.toFixed(2)}`
       : `Round ${loop.round} of ${loop.limits.rounds} · ${minutes.toFixed(0)} of ${loop.limits.minutes} minutes · $${spentUsd.toFixed(2)} of $${loop.limits.usd.toFixed(2)} · ${loop.failures} consecutive failures of ${MAX_FAILURES}`,
+    typeof spent === "number" ? undefined : spendLine(loop, spent),
     loop.kind === "objective"
       ? "Judged by a reviewer from evidence (no metric)."
       : loop.contract
@@ -451,7 +476,7 @@ export function status(loop: State, spentUsd: number, now: number) {
 }
 
 /** The write-up at stop: every node, failures included, as OpenResearch's reports do. */
-export function report(loop: State, spentUsd: number, now: number) {
+export function report(loop: State, spent: number | Tally, now: number) {
   const sections = loop.nodes.map((item) => {
     const comparison = compare(loop, item)
     return [
@@ -476,7 +501,7 @@ export function report(loop: State, spentUsd: number, now: number) {
   return [
     `# Loop report: ${loop.goal}`,
     "",
-    status(loop, spentUsd, now),
+    status(loop, spent, now),
     "",
     "Reviews are same-lab (Anthropic models only), which is weaker than OpenResearch's cross-lab review.",
     "",

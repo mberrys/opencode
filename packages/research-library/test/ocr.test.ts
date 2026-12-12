@@ -101,6 +101,14 @@ describe("OCR in the PDF extractor", () => {
     expect(Tree.decode(Tree.encode(tree)).ocr).toEqual([1])
   })
 
+  test("a scan handed over as a Node Buffer is read by OCR too", async () => {
+    const { engine, seen } = stub(() => [{ text: "Union decline", box: [100, 100, 300, 124], baseline: 124, size: 24 }])
+    const read = await Pdf.blocks(Buffer.from(SCAN), { ocr: engine })
+    expect(seen).toHaveLength(1)
+    expect(read.ocr).toEqual({ engine: "stub-1-eng", pages: [1] })
+    expect(read.blocks.map((block) => block.text)).toEqual(["Union decline"])
+  })
+
   test("a page with a text layer is read as before: no engine is asked and nothing is marked", async () => {
     const { engine, seen } = stub(() => [])
     const plain = await Pdf.blocks(PAPER)

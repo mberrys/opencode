@@ -27,6 +27,11 @@ describe("reading a PDF's text layer", () => {
     ])
   })
 
+  test("reads a Node Buffer, which is what Bun reads files and responses into", async () => {
+    const read = await Pdf.blocks(Buffer.from(PAPER))
+    expect(read.blocks[0]).toMatchObject({ kind: "heading", text: "Union decline and wage inequality" })
+  })
+
   test("keeps each line's page and box, in byte offsets once the tree is built", async () => {
     const { tree, text } = Tree.build((await Pdf.blocks(PAPER)).blocks)
     const bytes = new TextEncoder().encode(text)
