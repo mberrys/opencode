@@ -1220,7 +1220,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
                 : result.claims
                     .map((item) =>
                       [
-                        `claim ${item.claim}${item.subquestion === undefined ? "" : ` (${item.subquestion})`}, ${item.tier}, by ${item.by}, critic: ${item.critic}`,
+                        `claim ${item.claim}${item.subquestion === undefined ? "" : ` (${item.subquestion})`}, ${item.tier}${item.flags.length === 0 ? "" : ` (${item.flags.join(", ")})`}, by ${item.by}, critic: ${item.critic}`,
                         item.text,
                         ...item.evidence.map((cite) =>
                           cite.quote === undefined
@@ -1629,6 +1629,7 @@ const ClaimsOutput = Schema.Struct({
       subquestion: Schema.optional(Schema.String),
       by: Schema.String,
       tier: Schema.String,
+      flags: Schema.Array(Schema.String),
       critic: Schema.String,
       evidence: Schema.Array(
         Schema.Struct({
@@ -1733,6 +1734,10 @@ const StatusOutput = Schema.Struct({
       }),
     ),
     unchecked: Schema.Array(Schema.String),
+    /** Cited sources whose DOI was not confirmed against their copy: claims quoting them carry `doi-unverified`. */
+    unconfirmed: Schema.Array(
+      Schema.Struct({ source: Schema.String, doi: Schema.String, claims: Schema.Array(Schema.String) }),
+    ),
   }),
   /** What this unattended run asked for and was denied, because nobody was present to approve it. */
   denied: Schema.Array(
@@ -1789,6 +1794,15 @@ function standingLines(standing: ReturnType<typeof Integrity.standing>) {
       ? []
       : [
           `${standing.unchecked.length} cited ${standing.unchecked.length === 1 ? "source was" : "sources were"} never looked up for retractions (library_standing looks them up): ${standing.unchecked.join(", ")}`,
+        ]),
+    ...(standing.unconfirmed.length === 0
+      ? []
+      : [
+          "sources whose DOI the library could not confirm against their copy, so the DOI may name another work (claims quoting them carry doi-unverified; library_add with the right DOI confirms one):",
+          ...standing.unconfirmed.map(
+            (item) =>
+              `- source ${item.source}: DOI ${item.doi}; cited by ${item.claims.map((claim) => `claim ${claim}`).join(", ")}`,
+          ),
         ]),
   ]
 }

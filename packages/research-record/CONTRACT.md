@@ -15,8 +15,11 @@ A revision of `research-record@1` only adds a variant to a closed union (a judgm
 | 3        | 2026-12-06 | A second hash algorithm, SHA3-256, beside SHA-256 (see Hash algorithm)                        |
 | 4        | 2026-12-10 | The `claim-basis@2` snapshot basis rule, whose members load on their own (see Snapshot basis) |
 | 5        | 2026-12-12 | The `review` judgment and the `review-acceptance` decision (see Review)                       |
+| 6        | 2026-12-12 | The `doi-unverified` tier flag (see Tier)                                                     |
 
 Revision 5 departs from its first sketch in one name: the acceptance names the `answer` it was read against, where the sketch had `verdict` (an integrity acceptance's verdict is a program artifact; a review's subject is the answer itself).
+
+Revision 6 changes derivation and adds no variant. A claim reading a copy of a source whose DOI was not confirmed now carries the `doi-unverified` flag, which a revision 5 reader cannot show, so an export names revision 6 and such a reader knows it may be missing a flag. No snapshot rule changes: under `claim-basis@2` every revision of a reached source at the fence is a member, so the head the flag reads is already in a snapshot; under `claim-basis@1` it may not be, as for the effective citation.
 
 Revision 3 is the one revision that widens a field rather than adding a variant: `Digest` also admits `sha3-256:`. It was made before the contract froze so that moving new projects off SHA-256 later needs no new schema. Every earlier revision is a SHA-256 revision and keeps its id.
 
@@ -197,7 +200,7 @@ Evidence counts unless a standing `challenge-ruling` upheld a challenge to that 
 
 A computation's inputs are numbers its author supplied, so the fragments its artifact names are what ground it: a computation over no fragment cannot outrank a quote. Its fragments count toward the flags below the same as cited ones.
 
-Flags qualify a tier and render wherever it does: `abstract-only`, `secondary`, `ocr`, `agent-metadata`, `contested` (an open challenge to any of the claim's evidence, or an upheld challenge to evidence an adoption read), `stale` (an unresolved re-find, until the fragment object is placed on that text; an ambiguous re-find is the researcher's to place, not stale), `rejected` (the standing adoption ruling rejects this exact claim revision). A corrected claim starts neither adopted nor rejected.
+Flags qualify a tier and render wherever it does: `abstract-only`, `secondary`, `ocr`, `agent-metadata`, `doi-unverified` (the head at the fence of a source whose copy the claim's fragments come from keeps a DOI under the identifier scheme `doi-unverified`: a DOI given for the copy that its check could not confirm, which may name another work; a later source revision that confirms a DOI drops that identifier and so clears the flag; revision 6), `contested` (an open challenge to any of the claim's evidence, or an upheld challenge to evidence an adoption read), `stale` (an unresolved re-find, until the fragment object is placed on that text; an ambiguous re-find is the researcher's to place, not stale), `rejected` (the standing adoption ruling rejects this exact claim revision). A corrected claim starts neither adopted nor rejected.
 
 ### Snapshot basis
 

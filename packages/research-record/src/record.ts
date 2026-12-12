@@ -15,8 +15,10 @@ export const CONTRACT = "research-record@1"
  * Revision 4 added the `claim-basis@2` snapshot basis rule, whose members are a record a reader can load on their own.
  * Revision 5 added the `review` judgment (an independent reader's findings on a composed answer) and the
  * `review-acceptance` decision (the researcher accepts one finding).
+ * Revision 6 added the `doi-unverified` tier flag: a derivation change with no new variant, so every revision 5 record
+ * parses and keeps its ids, and a revision 5 reader shows no such flag.
  */
-export const REVISION = 5
+export const REVISION = 6
 
 const check = <T>(predicate: (value: T) => boolean, message: string) =>
   Schema.makeFilter<T>((value) => predicate(value) || message)

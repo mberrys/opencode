@@ -206,6 +206,7 @@ const FLAG: Record<string, string> = {
   secondary: "secondary source",
   ocr: "the text comes from OCR",
   "agent-metadata": "the agent filled in the citation details and nobody checked them",
+  "doi-unverified": "the library could not confirm the source's DOI against its copy, so the DOI may name another work",
   contested: "contested",
   stale: "the source changed after the reader quoted it",
   rejected: "you rejected this claim",
