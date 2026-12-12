@@ -6,7 +6,8 @@ The research harness's library: it acquires works into the research record and r
 
 ## Adding a work (`Add`)
 
-`library_add` takes a DOI, a URL or a file. `library_add_many` takes several DOIs or URLs and fetches them 6 at a time;
+`library_add` takes a DOI, a URL, a file or a ClinicalTrials.gov id (`trial`, see `trial.ts`). `library_add_many` takes
+several DOIs, URLs or trial ids and fetches them 6 at a time;
 works on one site still wait their turn, and one failing does not stop the rest. Each add commits, with its receipt, a
 source, a copy of the bytes, and the text extracted from them, as far as each could be had. Identical bytes resolve to
 the source that already holds them.
@@ -176,6 +177,9 @@ The rubric is pinned like a skill (`Rating.source()`: `SKILL.md` and `rubric.jso
 package records the cited sources' ratings when an answer is composed (`research.rating@1`, a `research.rating` receipt
 that pins the rubric and that replay reruns), and the answer names that artifact among its inputs.
 
+Rubric v1 is frozen (2026-12-11): its code, parameters and 30 rated cases are pinned, and any change to a rating fails
+the freeze test until it is made v2. See [FREEZE.md](FREEZE.md).
+
 ### Finding the full text (`resolve.ts`)
 
 A URL may be a paper's landing page. The PDF is found from, in order: the page's citation tags (OJS, Highwire, Atypon,
@@ -219,6 +223,8 @@ most 5), and bodies are capped at 50 MiB.
 - The extractor's version names pdf.js too, since another pdf.js can lay the same bytes out differently.
 - The structure tree (`research-tree@1`) is built once per copy and extractor version and stored, so nothing later
   depends on re-running extraction.
+- Extractor `3+pdfjs-6.4.299` is frozen (2026-12-11): `pdf.ts`, `ocr.ts` and the pdf.js version are pinned, so a
+  heuristic change fails the freeze test until `VERSION` is bumped. See [FREEZE.md](FREEZE.md).
 
 Known limits: reading order follows the PDF's content stream, which is wrong for some two-column layouts and tables;
 sentence splitting leaves abbreviations for later; and quote boxes are whole lines.
@@ -243,6 +249,22 @@ so adding a work never changes an address already written down. A sentence's add
 
 `Find.warm` decodes every text in the background when a record opens, so the first search is as fast as later ones.
 `bench/scale.ts` checks search and grep over 1,000 works and 10 million words.
+
+## Searching providers (`Search`, `Searched`, `Trial`)
+
+`Search.find` asks one provider, or in `auto` the chain OpenAlex, Crossref, Semantic Scholar; `Search.findAll` asks
+several at once and keeps each one's answer, one failing not stopping the rest. Providers: `openalex`, `crossref`,
+`semanticscholar`, `europepmc`, `clinicaltrials` (`Search.PROVIDERS`). Every result carries the raw answer it was read
+from, and `Search.read(provider, bytes)` reads an answer exactly as a search does.
+
+`Searched.store` writes each answer as a program `artifact` (no inputs, transformation `search.<provider>@1`, blob
+schema `search-response-body@1`), reusing the artifact already written for the same bytes, and gives the output entries
+of `library.find-output@3`, each with its origin `{ by: "service", service, response }`. `Searched.recheck` is the
+replay hook (`Replay.Options.recheck`) that reads the stored answers again and compares the recorded works, with no
+network. `Searched.providers` reads which providers a find receipt shows answering, for versions 1 to 3.
+
+`Trial.read` turns a ClinicalTrials.gov API v2 study into citation fields and text blocks; `Add` uses it for `trial`.
+The Europe PMC and ClinicalTrials.gov shapes follow their documentation and await a live check.
 
 ## Computing (`Compute`)
 
