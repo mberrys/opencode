@@ -12,8 +12,9 @@ export const CONTRACT = "research-record@1"
  * Revision 2 added the `integrity` and `disputed-part` judgments and the `integrity-acceptance` decision.
  * Revision 3 let a digest name SHA3-256 as well as SHA-256 (`sha3-256:`). A project uses one algorithm throughout, and a
  * revision whose digests name two is refused. Every revision 2 record is a SHA-256 record and keeps its ids.
+ * Revision 4 added the `claim-basis@2` snapshot basis rule, whose members are a record a reader can load on their own.
  */
-export const REVISION = 3
+export const REVISION = 4
 
 const check = <T>(predicate: (value: T) => boolean, message: string) =>
   Schema.makeFilter<T>((value) => predicate(value) || message)
@@ -282,8 +283,11 @@ export const Receipt = Schema.Struct({
   ]),
 })
 
+/** The snapshot basis rules, oldest first. `Basis.claim` computes each. */
+export const BASIS_RULES = ["claim-basis@1", "claim-basis@2"] as const
+
 export const Snapshot = Schema.Struct({
-  basisRule: Schema.Literal("claim-basis@1"),
+  basisRule: Schema.Literals(BASIS_RULES),
   output: Ref.Exact,
   selected: Schema.NonEmptyArray(Ref.Exact),
   asOfSeq: Count,
@@ -360,6 +364,15 @@ export function parsePreimage(input: unknown): Preimage {
       throw new ContractError(
         "unsupported-schema",
         `${kind} type ${type} is not in revision ${REVISION} of ${CONTRACT}; a reader of a later revision may know it`,
+      )
+  }
+  if (result._tag === "Failure" && kind === "snapshot") {
+    const body = (input as { readonly body?: unknown }).body
+    const rule = Canonical.isPlainObject(body) ? body.basisRule : undefined
+    if (typeof rule === "string" && !(BASIS_RULES as readonly string[]).includes(rule))
+      throw new ContractError(
+        "unsupported-schema",
+        `basis rule ${rule} is not in revision ${REVISION} of ${CONTRACT}; a reader of a later revision may know it`,
       )
   }
   if (result._tag === "Failure")

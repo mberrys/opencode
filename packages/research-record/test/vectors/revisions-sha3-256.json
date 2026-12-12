@@ -2224,6 +2224,103 @@
         },
         "revisionId": "sha3-256:1ccd61a149a5b21d662dbcdf07ec299e29d9813269be32bbc8f686abe2606e44"
       }
+    },
+    {
+      "name": "snapshot carried",
+      "seq": 11,
+      "revision": {
+        "projectId": "project-1",
+        "kind": "snapshot",
+        "schema": "snapshot@1",
+        "objectId": "snapshot-2",
+        "parent": "none",
+        "author": {
+          "voice": "program",
+          "id": "research@2.3.0"
+        },
+        "context": {
+          "run": "run-1",
+          "session": "session-research",
+          "message": "message-1",
+          "call": "call-export",
+          "initiator": {
+            "voice": "researcher",
+            "id": "owner"
+          }
+        },
+        "body": {
+          "basisRule": "claim-basis@2",
+          "output": {
+            "projectId": "project-1",
+            "objectId": "artifact-answer",
+            "revisionId": "sha3-256:e38a805621f2306eebb1363b552c9d8f08833c49e22874c4104bf6a5004bec66"
+          },
+          "selected": [
+            {
+              "projectId": "project-1",
+              "objectId": "claim-1",
+              "revisionId": "sha3-256:29909970492a645d9de43cb1ac597eae8e8d9c6a512e3708e9cc9fd09486640b"
+            }
+          ],
+          "asOfSeq": 10,
+          "members": {
+            "basis": [
+              {
+                "projectId": "project-1",
+                "objectId": "claim-1",
+                "revisionId": "sha3-256:29909970492a645d9de43cb1ac597eae8e8d9c6a512e3708e9cc9fd09486640b"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "evidence-1",
+                "revisionId": "sha3-256:caee30f6ec88527168a7b76d49362523931721e506b278f29d846fa7d32065c0"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "judgment-challenge",
+                "revisionId": "sha3-256:aca9736084b9616d45ce4882c156eab799d89e469258254ebe15f18a076fc7a8"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "judgment-metadata",
+                "revisionId": "sha3-256:ad7278c0417480c39a92f31431a268e700f1d6a46fabf592d3448d2aecf56b67"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "judgment-support",
+                "revisionId": "sha3-256:89b5a2d0515c180bfd06a920488a8bdeb2ec71fd2ca1ff9b74ab12918224e8e9"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "receipt-claim",
+                "revisionId": "sha3-256:91b29821450edbffdec2a3876ce44186185a4bb9e2987dae0c7cd4b5f0496372"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "receipt-refused-refind-unresolved",
+                "revisionId": "sha3-256:f5ca0795dfd98d776f142dd4cfefa610baab4daa1a68af4e79a64af6883499ab"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "sha3-256:9a2bae2e333afeb8e3ec2426bf26b8e8d27d5d11c897cfff7db8820b0574696b",
+                "revisionId": "sha3-256:76efa9d6721d4cc89ff7423704fd18c1da98fc889c73d9ba157ca474b5d844fd"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "sha3-256:b66b70faedb40109b87bbe072e8c9a94ed19abfcb2c01bbe03b4ba125e316670",
+                "revisionId": "sha3-256:6c6325d07c9e67771ed30e752d7bf4a437ba719dbd55c63cab857e2b13ae50da"
+              },
+              {
+                "projectId": "project-1",
+                "objectId": "sha3-256:dcac6199a0e9632ac275de08db792f6aeeb1f3e9b199bcd00582a0f70d174e10",
+                "revisionId": "sha3-256:3f4e863ef8994b65754bfceea8f032b73dad95acd8aad499bcf6429b9fec98ce"
+              }
+            ],
+            "closureCount": 17
+          }
+        },
+        "revisionId": "sha3-256:c71510faa39caf66087c4058f7545a41f94db4ca194b6758f322bc2eb2ecd9bf"
+      }
     }
   ],
   "fragments": [
