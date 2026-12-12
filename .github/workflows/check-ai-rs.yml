@@ -30,7 +30,9 @@ concurrency:
 
 jobs:
   check:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # The fork (any repository but anomalyco/opencode) has no Blacksmith runners, so a job asking for one queues forever there; it runs on
+    # the GitHub-hosted image of the same OS instead.
+    runs-on: ${{ github.repository != 'anomalyco/opencode' && 'ubuntu-24.04' || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     defaults:
       run:
@@ -63,7 +65,9 @@ jobs:
         run: git diff --exit-code -- ../ai/test/fixtures/recordings
 
   feature-matrix:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # The fork (any repository but anomalyco/opencode) has no Blacksmith runners, so a job asking for one queues forever there; it runs on
+    # the GitHub-hosted image of the same OS instead.
+    runs-on: ${{ github.repository != 'anomalyco/opencode' && 'ubuntu-24.04' || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     defaults:
       run:

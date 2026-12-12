@@ -242,9 +242,11 @@ export const Plugin = define({
         let cursor: unknown = undefined
         for (;;) {
           const page: Page | undefined = yield* ctx.session
-            .list((cursor === undefined
-              ? { parentID: Session.ID.make(sessionID), limit: CHILD_PAGE }
-              : { cursor, limit: CHILD_PAGE }) as never)
+            .list(
+              (cursor === undefined
+                ? { parentID: Session.ID.make(sessionID), limit: CHILD_PAGE }
+                : { cursor, limit: CHILD_PAGE }) as never,
+            )
             .pipe(
               Effect.map((value) => value as Page),
               Effect.orElseSucceed(() => undefined),
@@ -1092,7 +1094,7 @@ export const Plugin = define({
       const result = yield* ctx.session.generate({ sessionID: Session.ID.make(sessionID), prompt }).pipe(
         Effect.map((value) => ({ text: value.text })),
         Effect.catchIf(
-          (error) => error instanceof AIError && error.details.kind === "context-overflow",
+          (error) => error instanceof AIError && error.reason._tag === "ContextOverflow",
           () => Effect.succeed("overflow" as const),
         ),
         Effect.option,
