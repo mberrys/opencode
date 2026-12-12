@@ -52,7 +52,7 @@ export const PROTOCOL = "research_protocol"
 
 /** How the protocol's `skills` reads to the lead: what it does and every skill there is to choose from. */
 const SKILLS = [
-  "The method skills this run works under, by id, chosen before the first search and pinned on every receipt. Leave it out for the defaults. Each skill goes to the agents of its roles.",
+  "The method skills this run works under, by id, chosen before the first search and pinned on every receipt. Leave it out for the defaults. A list replaces the defaults, so it must give every role at least one skill. Each skill goes to the agents of its roles.",
   ...registry.map(
     (skill) =>
       `- ${skill.id} (${skill.roles.join(", ")}${skill.default ? "; default" : ""}${skill.required ? "; always included" : ""}): ${skill.description}`,

@@ -194,6 +194,20 @@ export function choose(ids: readonly string[] | undefined): readonly string[] {
     throw new Error(
       `every run works under ${missing.map((skill) => skill.id).join(", ")}: the program recognizes the ${missing.flatMap((skill) => skill.roles).join(", ")}'s work by its pin. Add it to skills.`,
     )
+  // A list replaces the defaults, so a role it leaves without any skill would lose its method text and pins.
+  const bare = ROLES.filter((role) => roles[role].length > 0 && !ids.some((id) => find(id)!.roles.includes(role)))
+  if (bare.length > 0)
+    throw new Error(
+      `a skills list replaces the defaults, and this one leaves the ${bare.join(", ")} with no skill. ${bare
+        .map(
+          (role) =>
+            `For the ${role}: ${registry
+              .filter((skill) => skill.roles.includes(role))
+              .map((skill) => skill.id)
+              .join(" or ")}`,
+        )
+        .join(". ")}.`,
+    )
   return ids
 }
 

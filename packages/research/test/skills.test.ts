@@ -156,6 +156,9 @@ describe("a protocol's choice of skills", () => {
   test("must keep the critic's skill, since the program recognizes the critic's work by its pin", () => {
     expect(() => choose(DEFAULT.filter((id) => id !== "find-detractors"))).toThrow("find-detractors")
     expect(choose(MAPPING)).toEqual(MAPPING)
+    // A list replaces the defaults: one that leaves a role without any skill is refused, naming what it could take.
+    expect(() => choose(["find-detractors"])).toThrow(/leaves the research, reader, writer with no skill/)
+    expect(() => choose(["scoping-review", "find-detractors"])).toThrow(/reader, writer with no skill/)
   })
 
   test("a non-default skill changes the lead's prompt and pins, and leaves the other agents' alone", () => {

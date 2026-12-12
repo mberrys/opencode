@@ -24,7 +24,8 @@ export function swap(system: { text: string }[], agent: string, skills: readonly
   if (before === after) return
   const part = before === "" ? undefined : system.find((item) => item.text.includes(before))
   if (part !== undefined) {
-    part.text = part.text.replace(before, after)
+    // A function replacement, so `$&` or `$1` in a skill's text reaches the agent as written.
+    part.text = part.text.replace(before, () => after)
     return
   }
   // The defaults were not found as written (another plugin rewrote the part): the run's skills still reach the agent.
