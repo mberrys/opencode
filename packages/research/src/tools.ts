@@ -23,6 +23,7 @@ import { Cause, Duration, Effect, Option, Schema } from "effect"
 import fs from "node:fs"
 import { isIP } from "node:net"
 import path from "node:path"
+import { Answer } from "./answer.js"
 import { Evidence } from "./evidence.js"
 import { GATE, local } from "./gate.js"
 import { Integrity } from "./integrity.js"
@@ -497,11 +498,15 @@ export const install = Effect.fn("ResearchTools.install")(function* (
   const searchMode = Search.mode()
 
   /** What `research_status` returns for `run`, read from the record without writing to it. */
-  const statusOf = (run: string, usage: Evidence.RunUsage | undefined, quiet: boolean) => {
+  const statusOf = (run: string, usage: Evidence.RunUsage | undefined, quiet: boolean, settled = false) => {
     const graph = store().graph()
     const integrity = Integrity.latest(store(), graph, run)
+    // Read after the run (the research API), an answered run is held to the budget its answer recorded, not to the
+    // clock now: otherwise the minutes since the answer count as spent and a finished run reads as over budget.
+    const answered = settled ? Answer.latest(graph, run) : undefined
+    const recorded = answered === undefined ? undefined : Answer.budgetOf(store(), answered)
     return {
-      ...Evidence.status(graph, run, new Date(), usage),
+      ...Evidence.status(graph, run, new Date(), usage, recorded),
       ...(integrity === undefined ? {} : { integrity }),
       standing: Integrity.standing(store(), graph, run),
       denied: Evidence.denials(store(), run).map(({ action, resources, agent, receipt }) => ({
@@ -1318,7 +1323,7 @@ export const install = Effect.fn("ResearchTools.install")(function* (
     status: (run: string, quiet: boolean) =>
       existing() === undefined
         ? Effect.succeed(undefined)
-        : Effect.map(usageFor(run), (usage) => statusOf(run, usage, quiet)),
+        : Effect.map(usageFor(run), (usage) => statusOf(run, usage, quiet, true)),
   }
 })
 

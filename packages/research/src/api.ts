@@ -47,7 +47,8 @@ export const install = Effect.fn("ResearchApi.install")(function* (
    */
   const resolve = Effect.fn("ResearchApi.resolve")(function* (id: string) {
     const graph = existing()?.graph()
-    if (graph !== undefined && graph.inRun(id).length > 0) {
+    // A record run is one with a protocol: "none" and other ids that only tag revisions outside a run are not runs.
+    if (graph !== undefined && id !== "none" && Evidence.protocolOf(graph, id) !== undefined) {
       const lead = Evidence.sessionsOf(graph, id).lead
       return { run: id, lead: lead === undefined ? Option.none() : yield* session(lead), leadID: lead }
     }
@@ -56,7 +57,13 @@ export const install = Effect.fn("ResearchApi.install")(function* (
       ?.inSession(id)
       .findLast((entry) => entry.revision.kind === "protocol" && entry.revision.context !== "none")
     const run = own === undefined || own.revision.context === "none" ? undefined : own.revision.context.run
-    if (Option.isNone(lead) && run === undefined) return undefined
+    if (run === undefined) {
+      // Without a protocol, only a research session in this directory is a run still scoping; any other session id
+      // (an ordinary chat, a session of another project) is not a research run.
+      const info = Option.getOrUndefined(lead)
+      if (info === undefined || info.agent !== "research" || info.location.directory !== ctx.location.directory)
+        return undefined
+    }
     return { run, lead, leadID: id }
   })
 

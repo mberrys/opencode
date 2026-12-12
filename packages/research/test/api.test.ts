@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test"
 import { Add, Find } from "@opencode/research-library"
 import { Layout, Store } from "@opencode/research-store"
 import { Research } from "@opencode/schema/research"
@@ -210,6 +210,38 @@ describe("research API", () => {
       ok: false,
       error: { type: "not_found", message: "no answer yet for the research run ses-missing" },
     })
+  })
+
+  test("an ordinary session and ids that only tag revisions outside a run are not research runs", async () => {
+    const api = await host()
+    api.sessions.set("ses-chat", {
+      id: "ses-chat",
+      agent: "build",
+      location: { directory: api.directory },
+      cost: 9,
+      tokens: none,
+      time: {},
+    })
+    expect(await api.rpc("status", { id: "ses-chat" })).toMatchObject({ ok: false, error: { type: "not_found" } })
+    await api.rpc("start", { question: "Why did wage inequality rise?" })
+    await answered(api.open(), api.directory, "ses-1")
+    expect(await api.rpc("status", { id: "none" })).toMatchObject({ ok: false, error: { type: "not_found" } })
+  })
+
+  test("an answered run read hours later is held to the budget its answer recorded, not the clock", async () => {
+    const api = await host()
+    await api.rpc("start", { question: "Why did wage inequality rise?" })
+    await answered(api.open(), api.directory, "ses-1")
+    setSystemTime(new Date(Date.now() + 3 * 60 * 60 * 1000))
+    try {
+      const later = await api.rpc("status", { id: "ses-1" })
+      if (!later.ok) throw new Error(later.error.message)
+      const budget = (later.value as Research.Status).budget as { minutes: { used: number }; over: boolean }
+      expect(budget.minutes.used).toBeLessThan(60)
+      expect(budget.over).toBe(false)
+    } finally {
+      setSystemTime()
+    }
   })
 
   test("an answered run reports its account and cost, by session or by run id, and serves its answer", async () => {
