@@ -70,9 +70,9 @@ to 50 sources the run added and a call, include, exclude or unsure, with a reaso
 writes one `screening` judgment per source against the protocol, in one commit. It refuses a run with no protocol, a
 protocol that states no criteria, and a source the run did not add. Screening a source again revises its judgment, so
 the record keeps every earlier call. `research_status` and `opencode research run` report the counts a PRISMA-style flow
-needs: sources added, included, excluded, unsure and unscreened. From integrity version 7 an answer may call the run a
+needs: sources added, included, excluded, unsure and unscreened. From integrity version 8 an answer may call the run a
 systematic review only once every source it added is included or excluded (a source left unsure is undecided), and the
-verdict names the screening judgments it passed on; version 6 verdicts replay as version 6.
+verdict names the screening judgments it passed on; version 7 and earlier verdicts replay as they ran.
 
 Whether a source was retracted, corrected, or drew an expression of concern is looked up, without a model, when
 `library_add` confirms its DOI, and again on demand with `library_standing`: Crossref's update metadata (`updated-by`,
@@ -183,30 +183,83 @@ Research agents compact at about 400k tokens of context (see [orchestrator.md](o
 | `evidence` | `quote`, `compute`, `claim`, `gap`, `dispute`, `stands`, `check`                                  |
 | `research` | `protocol`, `claims`, `status`, `answer`                                                          |
 
-### Search sources
+### Search providers
 
-`library_find` searches OpenAlex first. OpenAlex charges for search ($0.001 a query, out of $1 a day with a free
-`OPENALEX_API_KEY`, $0.10 without one, reset at 00:00 UTC); its single-work lookups, which `add`, cards and standing
-use, are free. When OpenAlex cannot answer (credit spent, down, or refused by the session's rules), search goes to
-Crossref, then Semantic Scholar. Once OpenAlex refuses for spent credit, search skips it until 00:00 UTC.
+`library_find` searches one or more providers (#173):
 
-To keep searches cheap: a search repeated within 24 hours (same source, query and size) is answered from the process's
-cache, and its receipt says when it was fetched (`cachedAt`); each source is asked only for the fields a result shows;
-Semantic Scholar's requests are spaced 1.1 s apart process-wide, as its key allows about one a second; and a 429 is
-retried once after the wait the server names (up to 30 s), otherwise it moves to the next source.
+| Provider          | What it indexes                                                                       |
+| ----------------- | ------------------------------------------------------------------------------------- |
+| `openalex`        | General scholarly index; the default.                                                 |
+| `crossref`        | DOI registrations; the first fallback.                                                |
+| `semanticscholar` | General scholarly index; the second fallback.                                         |
+| `europepmc`       | The life sciences: PubMed, PMC, preprints. Results carry a PubMed id when it has one. |
+| `clinicaltrials`  | ClinicalTrials.gov registrations. Results carry a trial id (`NCT` and eight digits).  |
 
-| Variable                   | Effect                                                                                                                                |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `OPENCODE_RESEARCH_SEARCH` | `auto` (default): the order above. `openalex`, `crossref` or `semanticscholar`: that source only, and an error when it cannot answer. |
-| `OPENALEX_API_KEY`         | OpenAlex's key, sent as a query parameter that never reaches a receipt.                                                               |
-| `S2_API_KEY`               | Semantic Scholar's key (`SEMANTIC_SCHOLAR_API_KEY` also read), sent only as a header to its API.                                      |
-| `CROSSREF_MAILTO`          | An address for Crossref's polite pool. None is sent without it.                                                                       |
+With no `provider` (or `auto`) it searches OpenAlex first. OpenAlex charges for search ($0.001 a query, out of $1 a day
+with a free `OPENALEX_API_KEY`, $0.10 without one, reset at 00:00 UTC); its single-work lookups, which `add`, cards and
+standing use, are free. When OpenAlex cannot answer (credit spent, down, or refused by the session's rules), search goes
+to Crossref, then Semantic Scholar. Once OpenAlex refuses for spent credit, search skips it until 00:00 UTC. `auto` never
+falls into Europe PMC or ClinicalTrials.gov: a biomedical or trial search is asked for by name.
+
+Naming one provider searches it alone, and it is an error when it cannot answer. Naming several (`provider: ["openalex",
+"europepmc"]`) searches each at once and keeps each one's results apart, so the record shows a deliberate search of
+several databases rather than the first that answered: no single database finds every relevant study (Bramer et al.
+2017), and trial registries hold the unpublished and ongoing trials journals miss. One provider failing does not stop
+the others; the call fails only when none answers.
+
+To keep searches cheap: a search repeated within 24 hours (same provider, query and size) is answered from the
+process's cache, and its receipt says when it was fetched (`cachedAt`); each provider is asked only for the fields a
+result shows; requests to Semantic Scholar (1.1 s), Crossref (1.1 s, or 0.35 s in its polite pool), Europe PMC (0.35 s)
+and ClinicalTrials.gov (1.2 s) go one at a time, spaced that far apart process-wide; and a 429 is retried once after the
+wait the server names (up to 30 s). Europe PMC and ClinicalTrials.gov publish no fixed per-second allowance, so their
+gaps are conservative choices.
+
+| Variable                   | Effect                                                                                                                           |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENCODE_RESEARCH_SEARCH` | `auto` (default): the order above. A provider's name pins the run to it: that provider only, and an error when it cannot answer. |
+| `OPENALEX_API_KEY`         | OpenAlex's key, sent as a query parameter that never reaches a receipt.                                                          |
+| `S2_API_KEY`               | Semantic Scholar's key (`SEMANTIC_SCHOLAR_API_KEY` also read), sent only as a header to its API.                                 |
+| `CROSSREF_MAILTO`          | An address for Crossref's polite pool. None is sent without it, and it is left out of the recorded request.                      |
 
 The indexes rank differently and hold different works: on eight union-decline queries, OpenAlex's and Crossref's top 20
-shared a tenth of their titles on average. So every `library.find` receipt (output `library.find-output@2`) records the
-source that answered and any that failed first. Pin the source (`OPENCODE_RESEARCH_SEARCH`) in experiments, and don't
-pool runs whose searches came from different sources. Pinned to `openalex`, the tool's description is the same text
-runs had before the other sources were added.
+shared a tenth of their titles on average. So results from different providers are never pooled into one list, and
+every `library.find` receipt records which provider each list came from. Pin the provider (`OPENCODE_RESEARCH_SEARCH`)
+in experiments, and don't pool runs whose searches came from different providers. A pinned run's tool has no `provider`
+input and keeps its earlier description (pinned to `openalex`, the text runs had before the other sources were added),
+so its prompt does not change; a call that names another provider is refused.
+
+#### What a search keeps in the record
+
+Each provider's raw answer is stored as a blob, in a program `artifact` with no inputs whose transformation names the
+provider (`search.europepmc@1`), and the `library.find` receipt names those artifacts in `written`. Its output
+(`library.find-output@3`) lists, per provider, the works read from the answer, the request (without credentials or the
+polite-pool address), and the answer's origin in the contract's own spelling, `{ by: "service", service, response }`.
+So:
+
+- `verify` fails a record that lost an answer, since the contract requires an artifact's bytes.
+- `opencode research replay` (and `evidence_check`) reads each stored answer again with that provider's reader and
+  requires the works the receipt recorded, with no network. Receipts from before this (output version 2 or 1) are still
+  checked for intact files.
+- `research_status` lists each provider the run's receipts show answering, with its searches and works, so the method
+  sentence can name every database searched. The integrity check (version 7) holds a sentence that says the run
+  searched a provider no receipt shows answering, or any database no tool searches.
+
+None of this changes `research-record@1`: an artifact, its transformation and a blob schema are names the contract
+leaves to the layer that owns them, so every earlier record keeps its ids.
+
+#### Trial registrations
+
+`library_add` (and `library_add_many`) take `trial`, a ClinicalTrials.gov id from a search result. The registration is
+added as a source of CSL type `dataset`, identified as `nct`. Its copy is the registry's JSON record byte for byte, which
+is also the origin of every citation field (title, short title, lead sponsor as author, first-submitted date, last
+update as `version`, status); its text is the record's fields laid out as sections (summary, description, conditions,
+design, interventions, outcomes, eligibility, status), so a quote cites the registry's words by address like any other
+text. The registry revises records in place: fetched again with other bytes, a record is another copy. An unattended run
+may add a trial id it was not shown, unlike a DOI: the registry's host is fixed, so an id carries nothing to a third
+party; it counts toward the run's cap on adds.
+
+The Europe PMC and ClinicalTrials.gov readers follow those services' documented response shapes; they have not yet been
+checked against a live answer.
 
 A passage's address names a sentence, such as `ab12:1/p1/s2`. Every passage comes back with its address, and a quote is
 cut by it. See [packages/research-library/README.md](../packages/research-library/README.md) for how works are added.

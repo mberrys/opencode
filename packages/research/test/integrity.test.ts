@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { Add, Find, Receipt, Standing } from "@opencode/research-library"
+import { Add, Find, Receipt, Search, Searched, Standing } from "@opencode/research-library"
 import { Polite } from "../../research-library/src/polite.js"
 import { Canonical, ResearchRecord } from "@opencode/research-record"
 import { Store } from "@opencode/research-store"
@@ -38,7 +38,10 @@ const WORK = {
 // reporting Hviid et al. and Taylor et al. Their abstracts carry the words C8's claims quoted.
 const BAREL = {
   title: ["Power posing revisited"],
-  author: [{ family: "Barel", given: "Efrat" }, { family: "Cohen", given: "Dana" }],
+  author: [
+    { family: "Barel", given: "Efrat" },
+    { family: "Cohen", given: "Dana" },
+  ],
   issued: { "date-parts": [[2024, 3]] },
   DOI: "10.1000/barel2024",
   type: "journal-article",
@@ -47,7 +50,11 @@ const BAREL = {
 }
 const UMBRELLA = {
   title: ["Vaccines and autism: an umbrella review"],
-  author: [{ family: "Modabbernia", given: "Amirhossein" }, { family: "Velthorst", given: "Eva" }, { family: "Reichenberg", given: "Abraham" }],
+  author: [
+    { family: "Modabbernia", given: "Amirhossein" },
+    { family: "Velthorst", given: "Eva" },
+    { family: "Reichenberg", given: "Abraham" },
+  ],
   issued: { "date-parts": [[2017, 1]] },
   DOI: "10.1000/umbrella2017",
   type: "journal-article",
@@ -314,7 +321,9 @@ describe("the integrity check before an answer", () => {
       "method, sentence 1: the answer calls the run systematic, but its protocol states no inclusion criteria",
     )
     expect(refusedDraft.message).toContain("searched PubMed, but no tool here searches it")
-    expect(refusedDraft.message).toContain("searched OpenAlex, but the run has no such search receipt")
+    expect(refusedDraft.message).toContain(
+      "searched OpenAlex, but no receipt shows OpenAlex answering a search of this run",
+    )
     expect(refusedDraft.message).toContain("the answer says 3 studies, but the run added 0 sources")
     // "3" is the method check's count, not an invented number as well.
     expect(refusedDraft.message).not.toContain('"3"')
@@ -323,6 +332,134 @@ describe("the integrity check before an answer", () => {
     expect(() =>
       lib.compose([{ text: "A systematic review found density fell from 35% to 11%.", claim: lib.claimed.claim }]),
     ).not.toThrow()
+  })
+
+  test("names only the databases whose answers the run's receipts hold (version 7, #173)", async () => {
+    expect(Integrity.VERSION).toBe("8")
+    const lib = await run()
+    // A library_find receipt as the tool writes it: Europe PMC answered, ClinicalTrials.gov did not.
+    const searcher = call("session-reader", lib.started.run)
+    const answer = new TextEncoder().encode(
+      JSON.stringify({ resultList: { result: [{ title: "Union density.", pubYear: "2011" }] } }),
+    )
+    const result: Search.Result = {
+      works: Search.read("europepmc", answer),
+      source: "europepmc",
+      missed: [],
+      response: {
+        bytes: answer,
+        url: "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=unions",
+        mediaType: "application/json",
+      },
+    }
+    const kept = Searched.store(lib.store, searcher, [result])
+    Receipt.commit(
+      lib.store,
+      searcher,
+      Receipt.now(searcher),
+      Tools.stored(
+        Searched.TOOL,
+        { query: "unions", limit: 5, provider: ["europepmc", "clinicaltrials"] },
+        {
+          asked: ["europepmc", "clinicaltrials"],
+          searches: kept.entries,
+          missed: [{ source: "clinicaltrials", reason: "503" }],
+        },
+        Searched.OUTPUT_VERSION,
+      ),
+      kept.revisions,
+    )
+    const message = refused(() =>
+      lib.compose([
+        { text: "We searched Europe PMC and Crossref." },
+        { text: "We also searched ClinicalTrials.gov for registered trials." },
+      ]),
+    ).message
+    expect(message).not.toContain("searched Europe PMC")
+    // Version 7 reads dotted names whole, so the registry is "ClinicalTrials.gov", not cut at its first full stop.
+    expect(message).toContain("searched ClinicalTrials.gov, but no receipt shows ClinicalTrials.gov answering")
+    expect(message).toContain("searched Crossref, but no receipt shows Crossref answering")
+    expect(message).toContain("name only the searches the run made: Europe PMC (library_find), or the library")
+    expect(() => lib.compose([{ text: "We searched Europe PMC." }])).not.toThrow()
+
+    // Version 6, where only OpenAlex counted as searched, replays as it ran: Europe PMC is a database no tool searched.
+    const graph = lib.store.graph()
+    const v6 = Integrity.check(
+      lib.store,
+      graph,
+      {
+        run: lib.started.run,
+        asOfSeq: graph.lastSeq,
+        sentences: [{ text: "We searched Europe PMC.", claim: "none" }],
+        budgetOver: false,
+      },
+      "6",
+    )
+    const findings = v6.checks.find((item) => item.check === "method")!.findings
+    expect(findings.map((item) => item.detail)).toEqual([
+      "the answer says the run searched Europe PMC, but no tool here searches it (OpenAlex and the project's library only)",
+    ])
+  })
+
+  test("reads every database a method sentence lists, and replays older versions with the cut they ran (#181)", async () => {
+    // A comma list, "and", "or", the Oxford comma, dotted names and a passive list: every item is read.
+    const lists: [string, string[]][] = [
+      ["We searched PubMed, Scopus and OpenAlex.", ["PubMed", "Scopus", "OpenAlex"]],
+      ["We searched PubMed, Scopus, and OpenAlex.", ["PubMed", "Scopus", "OpenAlex"]],
+      ["We searched PubMed, Scopus or OpenAlex, which returned 40 studies.", ["PubMed", "Scopus", "OpenAlex"]],
+      ["We searched both PubMed and Scopus; we read 4.", ["PubMed", "Scopus"]],
+      ["We searched Europe PMC, ClinicalTrials.gov and Crossref.", ["Europe PMC", "ClinicalTrials.gov", "Crossref"]],
+      ["We searched Web of Science, PubMed, and Embase (via Ovid).", ["Web of Science", "PubMed", "Embase"]],
+      ["We searched OpenAlex, the project's library and Crossref.", ["OpenAlex", "the project's library", "Crossref"]],
+      ["PubMed, Scopus, and ClinicalTrials.gov were searched in May.", ["PubMed", "Scopus", "ClinicalTrials.gov"]],
+      ["In total, PubMed and Scopus were searched.", ["PubMed", "Scopus"]],
+      // A comma before a new clause or a qualifier ends the list; a preposition never opens one.
+      ["We searched PubMed, then screened 30 papers.", ["PubMed"]],
+      ["We searched PubMed, Scopus, limited to English, and found 4 studies.", ["PubMed", "Scopus"]],
+      ["We searched PubMed, 2010-2020.", ["PubMed"]],
+      ["We searched OpenAlex: 40 hits.", ["OpenAlex"]],
+      ["We searched in May.", []],
+    ]
+    for (const [text, names] of lists) expect([text, Integrity.searchedNames(text)]).toEqual([text, names])
+
+    // Version 6 and earlier cut each list at the first comma or full stop, as their receipts ran.
+    const cut: [string, string[]][] = [
+      ["We searched PubMed, Scopus and OpenAlex.", ["PubMed"]],
+      ["We searched PubMed and Scopus.", ["PubMed", "Scopus"]],
+      ["We also searched ClinicalTrials.gov for registered trials.", ["ClinicalTrials"]],
+      ["PubMed, Scopus and OpenAlex were searched.", ["OpenAlex"]],
+    ]
+    for (const version of ["1", "6"] as const)
+      for (const [text, names] of cut) expect([text, Integrity.searchedNames(text, version)]).toEqual([text, names])
+
+    // A long run of names costs a bounded scan, not one per position.
+    const long = "We searched " + "Alpha, ".repeat(20_000) + "and Beta were searched."
+    const started = performance.now()
+    expect(Integrity.searchedNames(long).length).toBeGreaterThan(20_000)
+    expect(performance.now() - started).toBeLessThan(2_000)
+
+    // End to end: a run with no search receipts is told about every database the sentence names, not only the first.
+    const lib = await run()
+    const message = refused(() => lib.compose([{ text: "We searched PubMed, Scopus, and OpenAlex." }])).message
+    expect(message).toContain("searched PubMed, but no tool here searches it")
+    expect(message).toContain("searched Scopus, but no tool here searches it")
+    expect(message).toContain("searched OpenAlex, but no receipt shows OpenAlex answering")
+    // The same sentence under version 6 replays with only its first item checked.
+    const graph = lib.store.graph()
+    const v6 = Integrity.check(
+      lib.store,
+      graph,
+      {
+        run: lib.started.run,
+        asOfSeq: graph.lastSeq,
+        sentences: [{ text: "We searched PubMed, Scopus, and OpenAlex.", claim: "none" }],
+        budgetOver: false,
+      },
+      "6",
+    )
+    expect(v6.checks.find((item) => item.check === "method")!.findings.map((item) => item.key)).toEqual([
+      "searched:pubmed",
+    ])
   })
 
   test("refuses evidence the critic has not judged as it stands, or judged thin, until a gap discloses the failed search", async () => {
@@ -648,7 +785,9 @@ describe("sources with a notice (#59)", () => {
     expect(view.references[0]?.standing).toBe("retracted")
     const markdown = AnswerRender.markdown(view)
     expect(markdown).toMatch(/^\*\*Retracted\.\*\* .* is retracted \(notice 10\.1093\/sf\/retraction1/m)
-    expect(markdown).toMatch(/^- .* \*\*Retracted\.\*\* \*Grade .*; object of study only \(.*not scholarly: retracted \(notice/m)
+    expect(markdown).toMatch(
+      /^- .* \*\*Retracted\.\*\* \*Grade .*; object of study only \(.*not scholarly: retracted \(notice/m,
+    )
     // The answer was composed under the cited source's rating, which the rubric's failed gate makes an object of study.
     expect(view.references[0]).toMatchObject({ use: "object-of-study" })
     expect(AnswerRender.html(view)).toContain('<strong class="notice notice-serious">Retracted.</strong>')
@@ -754,7 +893,7 @@ describe("sources with a notice (#59)", () => {
     )
     const v5 = JSON.parse(new TextDecoder().decode(Integrity.rerun(lib.store)(Integrity.TOOL, "5", bytes)!))
     expect(v5.checks.map((item: { check: string }) => item.check)).toEqual([...Integrity.CHECKS])
-    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "8", bytes)).toBeUndefined()
+    expect(Integrity.rerun(lib.store)(Integrity.TOOL, "9", bytes)).toBeUndefined()
   })
 })
 
@@ -845,7 +984,9 @@ describe("attribution (version 5)", () => {
   test("a sentence crediting the quote to an author who wrote none of its sources is refused (C8 run C1-Q2-r1)", async () => {
     const lib = await western()
     const refusal = refused(() =>
-      lib.compose([{ text: "Ranehill et al. find that union decline explains about a fifth of the rise.", claim: lib.western }]),
+      lib.compose([
+        { text: "Ranehill et al. find that union decline explains about a fifth of the rise.", claim: lib.western },
+      ]),
     )
     expect(refusal.message).toContain(
       'attribution, sentence 1: the sentence names Ranehill et al., but Ranehill wrote none of the sources its claim quotes: Western (2011), "Union decline and wage inequality"',
@@ -869,11 +1010,11 @@ describe("attribution (version 5)", () => {
   test("a year more than three years from the source's is refused; a nearby edition passes", async () => {
     const lib = await western()
     const refusal = refused(() =>
-      lib.compose([
-        { text: "Union decline explains about a fifth of the rise (Western, 2024).", claim: lib.western },
-      ]),
+      lib.compose([{ text: "Union decline explains about a fifth of the rise (Western, 2024).", claim: lib.western }]),
     )
-    expect(refusal.message).toContain("the sentence dates Western's work to 2024, but the source its claim quotes is from 2011")
+    expect(refusal.message).toContain(
+      "the sentence dates Western's work to 2024, but the source its claim quotes is from 2011",
+    )
     expect(
       lib.compose([{ text: "Union decline explains about a fifth of the rise (Western, 2013).", claim: lib.western }])
         .answer,
@@ -882,7 +1023,9 @@ describe("attribution (version 5)", () => {
 
   test("a source with no stored authors cannot be checked, so naming anyone passes; version 4 never checked", async () => {
     const lib = await run()
-    const sentences = [{ text: "Ranehill et al. report that union density fell by about two thirds.", claim: lib.claimed.claim }]
+    const sentences = [
+      { text: "Ranehill et al. report that union density fell by about two thirds.", claim: lib.claimed.claim },
+    ]
     expect(lib.compose(sentences).answer).toMatch(/^artifact-/)
     const lib2 = await western()
     const graph = lib2.store.graph()
@@ -898,12 +1041,19 @@ describe("attribution (version 5)", () => {
       budgetOver: false,
     }
     expect(Integrity.check(lib2.store, graph, input, "4").checks.map((item) => item.check)).not.toContain("attribution")
-    expect(Integrity.check(lib2.store, graph, input).checks.at(-1)).toMatchObject({ check: "attribution", status: "fail" })
+    expect(Integrity.check(lib2.store, graph, input).checks.at(-1)).toMatchObject({
+      check: "attribution",
+      status: "fail",
+    })
   })
 })
 
 describe("author citations", () => {
-  const western = { authors: [{ family: "Western", given: "Bruce" }], year: 2011, title: "Union decline and wage inequality" }
+  const western = {
+    authors: [{ family: "Western", given: "Bruce" }],
+    year: 2011,
+    title: "Union decline and wage inequality",
+  }
   const context = (sentence: string, quoted = "", library = [western]) => ({
     sentence,
     quoted,
@@ -911,7 +1061,9 @@ describe("author citations", () => {
     library: () => library,
   })
   const check = (sentence: string, sources = [western], quoted = "", library = [western]) =>
-    Attribution.mentions(sentence).map((mention) => Attribution.problem(mention, sources, context(sentence, quoted, library)))
+    Attribution.mentions(sentence).map((mention) =>
+      Attribution.problem(mention, sources, context(sentence, quoted, library)),
+    )
 
   test("reads et al., narrative and bracketed citations, and leaves out words and acronyms", () => {
     expect(Attribution.mentions("In Ranehill et al.'s replication, the effect vanished.")).toEqual([
@@ -925,10 +1077,9 @@ describe("author citations", () => {
       [["Western", "Rosenfeld"], 2011],
       [["Card"], 2004],
     ])
-    expect(Attribution.mentions("García Márquez (1967) and van der Berg et al., 2001 differ.").map((item) => item.names)).toEqual([
-      ["García Márquez"],
-      ["van der Berg"],
-    ])
+    expect(
+      Attribution.mentions("García Márquez (1967) and van der Berg et al., 2001 differ.").map((item) => item.names),
+    ).toEqual([["García Márquez"], ["van der Berg"]])
     for (const text of [
       "The OECD (2019) agrees.",
       "Cohen's d was 0.4 and Cronbach's alpha 0.8.",
@@ -943,11 +1094,15 @@ describe("author citations", () => {
     expect(check("Density in the United States (2019) fell.", [western], "the United States")).toEqual([undefined])
     // The one-author form of the C8 case: the quote reports Ranehill, and the sentence credits Ranehill alone.
     const quoted = "Ranehill et al. (2015) found no effect on testosterone."
-    expect(check("Ranehill (2015) found no effect.", [western], quoted)).toMatchObject([{ kind: "author", name: "Ranehill" }])
-    expect(check("(Ranehill, 2015) found no effect.", [western], quoted)).toMatchObject([{ kind: "author", name: "Ranehill" }])
-    expect(check("Smith (2016) finds the same.", [western], "", [western, { authors: [{ family: "Smith" }] }])).toMatchObject([
-      { kind: "author", name: "Smith" },
+    expect(check("Ranehill (2015) found no effect.", [western], quoted)).toMatchObject([
+      { kind: "author", name: "Ranehill" },
     ])
+    expect(check("(Ranehill, 2015) found no effect.", [western], quoted)).toMatchObject([
+      { kind: "author", name: "Ranehill" },
+    ])
+    expect(
+      check("Smith (2016) finds the same.", [western], "", [western, { authors: [{ family: "Smith" }] }]),
+    ).toMatchObject([{ kind: "author", name: "Smith" }])
     // "et al." is a citation whatever the name.
     expect(check("Smith et al. find the same.")).toMatchObject([{ kind: "author", name: "Smith" }])
   })
@@ -980,7 +1135,10 @@ describe("author citations", () => {
     const sentence = "Unlike Card et al., this study finds a large effect."
     expect(
       Attribution.mentions(sentence).map((mention) =>
-        Attribution.problem(mention, [western], { ...context(sentence), elsewhere: [{ authors: [{ family: "Card" }] }] }),
+        Attribution.problem(mention, [western], {
+          ...context(sentence),
+          elsewhere: [{ authors: [{ family: "Card" }] }],
+        }),
       ),
     ).toEqual([undefined])
     expect(check("Ranehill et al. find it.", [western, { authors: [] }])).toEqual([undefined])
@@ -1036,8 +1194,7 @@ describe("second-hand reports (version 6)", () => {
     ])
   })
 
-  test("the verdict is version 7 by default; \"describe\" alone does not say a finding is reported", () => {
-    expect(Integrity.VERSION).toBe("7")
+  test('"describe" alone does not say a finding is reported', () => {
     expect(Attribution.reports("Ranehill et al. describe the original results.")).toBe(false)
     expect(Attribution.reports("as described by Barel et al.")).toBe(true)
   })
@@ -1066,7 +1223,11 @@ describe("the four findings left on C8's answers (version 6)", () => {
     return Evidence.claim(
       lib.store,
       { ...session, key: `call-${(calls += 1)}` },
-      { text: `Claim from ${doi}, sentence ${sentence + 1}.`, evidence: [{ fragment, role: "supports" }], subquestion: "unions" },
+      {
+        text: `Claim from ${doi}, sentence ${sentence + 1}.`,
+        evidence: [{ fragment, role: "supports" }],
+        subquestion: "unions",
+      },
     ).claim
   }
 
@@ -1100,8 +1261,12 @@ describe("the four findings left on C8's answers (version 6)", () => {
       },
     ])
     expect(t.status).toBe("fail")
-    expect(t.findings[0]!.detail).toContain("the quoted words are Barel and Cohen (2024)'s, and they do not name Ranehill")
-    expect(t.findings[0]!.close).toContain('credit the words to Barel and Cohen (2024) ("Barel and Cohen (2024) describe…")')
+    expect(t.findings[0]!.detail).toContain(
+      "the quoted words are Barel and Cohen (2024)'s, and they do not name Ranehill",
+    )
+    expect(t.findings[0]!.close).toContain(
+      'credit the words to Barel and Cohen (2024) ("Barel and Cohen (2024) describe…")',
+    )
     expect(
       attribution(lib, [
         {
@@ -1124,7 +1289,9 @@ describe("the four findings left on C8's answers (version 6)", () => {
     ])
     expect(u.findings.map((item) => item.sentence)).toEqual([1, 2])
     expect(u.findings[0]!.detail).toContain("Ranehill's finding reaches the record only through Barel and Cohen (2024)")
-    expect(u.findings[0]!.close).toContain('say that it is reported: "Ranehill et al. (2015), as reported by Barel and Cohen (2024), …"')
+    expect(u.findings[0]!.close).toContain(
+      'say that it is reported: "Ranehill et al. (2015), as reported by Barel and Cohen (2024), …"',
+    )
     expect(u.findings[1]!.close).toContain("as reported by Modabbernia et al. (2017)")
     expect(
       attribution(lib, [
@@ -1153,6 +1320,9 @@ describe("the four findings left on C8's answers (version 6)", () => {
     expect(attribution(lib, follow).status).toBe("pass")
     // Alone, or after a sentence on another source, it has no hedge to take.
     expect(attribution(lib, [follow[1]!]).status).toBe("fail")
-    expect(attribution(lib, [{ text: "Union density fell by about two thirds.", claim: lib.claimed.claim }, follow[1]!]).status).toBe("fail")
+    expect(
+      attribution(lib, [{ text: "Union density fell by about two thirds.", claim: lib.claimed.claim }, follow[1]!])
+        .status,
+    ).toBe("fail")
   })
 })

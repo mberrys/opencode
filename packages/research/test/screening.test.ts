@@ -228,7 +228,7 @@ describe("a systematic review passes integrity only when every added source is s
     expect(lib.store.verify().ok).toBe(true)
   })
 
-  test("a source left unsure is undecided: version 7 refuses it, version 6 receipts replay as they ran", async () => {
+  test("a source left unsure is undecided: version 8 refuses it, version 6 receipts replay as they ran", async () => {
     const lib = await reviewed()
     lib.screen({ sources: lib.shorts.slice(0, 9), call: "include" })
     lib.screen({ sources: [lib.shorts[9]], call: "unsure" })
@@ -240,9 +240,13 @@ describe("a systematic review passes integrity only when every added source is s
     const v6 = lib.check("6")
     expect(lib.method(v6).status).toBe("pass")
     expect(v6.screened).toBeUndefined()
+    // Version 7 (the databases a method sentence names) does not read screening decisions either.
+    const v7 = lib.check("7")
+    expect(lib.method(v7).status).toBe("pass")
+    expect(v7.screened).toBeUndefined()
   })
 
-  test("version 7 refuses a systematic review that included none of its sources; version 6 passes it as it ran", async () => {
+  test("version 8 refuses a systematic review that included none of its sources; version 6 passes it as it ran", async () => {
     const lib = await reviewed()
     lib.screen({ sources: lib.shorts, call: "exclude", reason: "Not an empirical study." })
     const findings = lib.method(lib.check()).findings
@@ -250,9 +254,10 @@ describe("a systematic review passes integrity only when every added source is s
       "the answer calls the run systematic, but screening included none of the 10 sources it added",
     )
     expect(lib.method(lib.check("6")).status).toBe("pass")
+    expect(lib.method(lib.check("7")).status).toBe("pass")
   })
 
-  test("version 7 finds a sentence resting on a source screening excluded or left unsure", async () => {
+  test("version 8 finds a sentence resting on a source screening excluded or left unsure", async () => {
     const lib = await reviewed()
     lib.screen({ sources: lib.shorts.slice(1), call: "include" })
     lib.screen({ sources: [lib.shorts[0]], call: "exclude", reason: "Not an empirical study." })

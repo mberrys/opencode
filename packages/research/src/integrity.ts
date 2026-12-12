@@ -1,11 +1,12 @@
 export * as Integrity from "./integrity.js"
 
 import { Canonical, Graph, Ref, ResearchRecord, Tier } from "@opencode/research-record"
-import { Standing } from "@opencode/research-library"
+import { Search, Standing } from "@opencode/research-library"
 import type { Store } from "@opencode/research-store"
 import { Attribution } from "./attribution.js"
 import { Critic } from "./critic.js"
 import { facts } from "./facts.js"
+import { Searches } from "./searches.js"
 
 /**
  * The integrity check an answer passes before it renders (board issue #63, slice A). Two checks the record decides
@@ -38,16 +39,28 @@ import { facts } from "./facts.js"
  * reports): a name none of the cited sources' authors bears passes when the claim's quotes contain it and the sentence
  * says the finding is reported ("as reported in", "according to", "cited by"). Version 5 receipts replay as version 5.
  *
- * Version 7 (#171, screening): a sentence calling the run a systematic review passes only when every source the run
+ * Version 7 lets the method check read which databases the run searched (#173): library_find can search OpenAlex,
+ * Crossref, Semantic Scholar, Europe PMC and ClinicalTrials.gov, one or several per call, and its receipts store each
+ * provider's answer. A sentence that says the run searched one of them passes only when a receipt shows that
+ * provider answering; naming any other database is still a finding. Version 6 receipts replay as version 6, where
+ * only OpenAlex counted as searched.
+ *
+ * Version 7 also reads every database a method sentence lists (#181). Earlier versions cut the list at the first comma
+ * or full stop, so "we searched PubMed, Scopus and OpenAlex" checked only PubMed and ClinicalTrials.gov arrived as
+ * "ClinicalTrials". From version 7 the list runs to a clause boundary (`;`, `:`, a full stop that ends the sentence, a
+ * comma before a new clause) and is split at commas, "and", "or" and the Oxford comma; a passive list ("PubMed and
+ * Scopus were searched") is read whole too. Version 6 and earlier replay with the cut they ran.
+ *
+ * Version 8 (screening): a sentence calling the run a systematic review passes only when every source the run
  * added has a screening judgment under its protocol whose head makes a decision, include or exclude. A source left
  * `unsure` is still undecided, so it counts as unscreened (PRISMA 2020, item 8: the selection process decides on each
  * record). A passing sentence lists the screening judgments it passed on in the verdict's `screened`, so the verdict
- * names what it read. Version 6 receipts replay as version 6.
+ * names what it read. Version 7 receipts replay as version 7.
  */
 
 export const TOOL = "research.integrity"
-export const VERSION = "7"
-export const VERSIONS = ["1", "2", "3", "4", "5", "6", "7"] as const
+export const VERSION = "8"
+export const VERSIONS = ["1", "2", "3", "4", "5", "6", "7", "8"] as const
 export type Version = (typeof VERSIONS)[number]
 export const SCHEMA = "research-integrity@1"
 export const TRANSFORMATION = "research.integrity@1"
@@ -117,7 +130,7 @@ export interface Verdict {
    */
   readonly standing?: readonly StandingRead[]
   /**
-   * Version 7: the screening judgments a sentence calling the run a systematic review passed on, one entry per such
+   * Version 8: the screening judgments a sentence calling the run a systematic review passed on, one entry per such
    * sentence, numbered from 1. Absent when no such sentence passed.
    */
   readonly screened?: readonly { readonly sentence: number; readonly judgments: readonly Ref.Exact[] }[]
@@ -168,7 +181,15 @@ export function check(store: Store.Reader, graph: Graph.Graph, input: Input, ver
       findings: unique,
     }
   }
-  const method = methodFindings(graph, input, protocol, claims, Number(version) >= 7)
+  const method = methodFindings(
+    graph,
+    input,
+    protocol,
+    claims,
+    version,
+    Number(version) >= 7 ? store : undefined,
+    Number(version) >= 8,
+  )
   const critic = input.critic ?? Critic.pin(store.algorithm).digest
   // Version 4 on: the critic, a model, judges whether evidence is thin. Earlier versions replay with the rule they ran.
   const judging = Number(version) >= 4
@@ -528,6 +549,55 @@ const RUN_COUNT =
 const SEARCHED =
   /\b(?:searched|searches? of|searching|queried|a query of|queries of)[ \n](.+?)(?=[ \n](?:for|with|using|on|in|to|from|between|which|that|and found|and identified|but)\b|[,.;:]|$)/gi
 const PASSIVE = /((?:[A-Z][\w-]*\s?){1,4})\s+(?:was|were)\s+searched\b/g
+
+/**
+ * Version 7 on (#181): the same opening, but the list runs past commas and dotted names ("ClinicalTrials.gov") to a
+ * clause boundary. A comma ends it only before a new clause, which `CLAUSE` decides. A list never opens with a
+ * preposition, so "searched in May" names no database.
+ */
+const SEARCHED_LIST =
+  /\b(?:searched|searches? of|searching|queried|a query of|queries of)[ \n](?!(?:for|with|using|on|in|to|from|between)\b)(.+?)(?=[ \n](?:for|with|using|on|in|to|from|between|which|that|and found|and identified|but)\b|[;:]|\.(?=[ \n"')\]]|$)|$)/gi
+/**
+ * What may follow a comma that ends a list of databases: a new clause or a qualifier, never another database. Case
+ * matters: a lower-case word ending in -ing or -ed ("limited to", "covering") is a participle, while "PubMed" is a name.
+ */
+const CLAUSE =
+  /, ?(?=(?:(?:and|or) )?(?:[a-z]+(?:ing|ed)\b|\d|(?:then|but|yet|so|thus|hence|which|who|whose|where|when|while|whereas|after|before|since|because|although|though|as|if|unless|until|we|i|it|its|they|this|these|those|there|each|all|both|none|most|some|many|only|again|also|too|respectively|e\.g\.|i\.e\.|etc)\b))/
+/**
+ * Version 7 on: a passive list, "PubMed, Scopus and OpenAlex were searched". Each item is up to four capitalised words
+ * (dots allowed, so "ClinicalTrials.gov"), joined by a comma, "and", "or" or the Oxford comma.
+ */
+const NAME = String.raw`[A-Z][\w.-]*(?: [A-Z][\w.-]*){0,3}`
+const PASSIVE_LIST = new RegExp(String.raw`(?:^|[^\w.-])(${NAME}(?:(?: ?, ?(?:(?:and|or) )?| (?:and|or) )${NAME})*) $`)
+const PASSIVE_VERB = / (?:was|were) searched\b/g
+/** How far before "were searched" a passive list is read, so a long run of names costs a bounded scan. */
+const PASSIVE_REACH = 240
+
+/**
+ * The databases a sentence says the run searched, as written. Version 6 and earlier cut each list at the first comma
+ * or full stop, as they ran; version 7 on reads the whole list (#181).
+ */
+export function searchedNames(text: string, version: Version = VERSION): string[] {
+  const flat = spaced(text)
+  if (Number(version) < 7)
+    return [
+      ...[...flat.matchAll(SEARCHED)].flatMap((match) => split(match[1])),
+      ...[...flat.matchAll(PASSIVE)].flatMap((match) => split(match[1])),
+    ]
+  return [
+    ...[...flat.matchAll(SEARCHED_LIST)].flatMap((match) => splitList(untilClause(match[1]))),
+    ...[...flat.matchAll(PASSIVE_VERB)].flatMap((verb) => {
+      const list = flat.slice(Math.max(0, verb.index - PASSIVE_REACH), verb.index + 1).match(PASSIVE_LIST)
+      return list === null ? [] : splitList(list[1])
+    }),
+  ]
+}
+
+/** The list up to the first comma that opens a new clause: "PubMed, Scopus, limited to English" is PubMed and Scopus. */
+function untilClause(list: string) {
+  const at = list.search(CLAUSE)
+  return at === -1 ? list : list.slice(0, at)
+}
 const LIBRARY = /\b(?:librar(?:y|ies)|collection|corpus|stored|held|texts|our sources|the sources|full texts?)\b/i
 
 function methodFindings(
@@ -535,7 +605,10 @@ function methodFindings(
   input: Input,
   protocol: ResearchRecord.Revision<"protocol">,
   claims: Claims,
-  /** Version 7: only a decision (include or exclude) screens a source, and a passing sentence names its judgments. */
+  version: Version,
+  // Given from version 7 on: the providers are read from the find receipts' stored outputs.
+  providersFrom?: Store.Reader,
+  /** Version 8: only a decision (include or exclude) screens a source, and a passing sentence names its judgments. */
   decided = false,
 ) {
   const at = input.asOfSeq
@@ -548,6 +621,7 @@ function methodFindings(
   const added = addedIn(graph, input.run, at)
   const adds = ran(["library.add"]).map(ResearchRecord.refOf)
   const searches = ran(["library.find", "library.search", "library.grep"]).map(ResearchRecord.refOf)
+  const tallies = providersFrom === undefined ? undefined : Searches.tally(providersFrom, receipts)
   const screened = inRun(graph, input.run, at).flatMap((revision) =>
     revision.kind === "judgment" &&
     revision.body.type === "screening" &&
@@ -568,7 +642,7 @@ function methodFindings(
     const at1 = index + 1
 
     if (SYSTEMATIC.test(text) && !NEGATED.test(text)) {
-      // Version 7 reads one head judgment per source (the rule the screening counts use); earlier versions read every
+      // Version 8 reads one head judgment per source (the rule the screening counts use); earlier versions read every
       // screening revision in the run, as they ran.
       const unscreened = decided
         ? added.filter((source) => {
@@ -607,15 +681,38 @@ function methodFindings(
         })
     }
 
-    const flat = spaced(text)
-    const targets = [
-      ...[...flat.matchAll(SEARCHED)].flatMap((match) => split(match[1])),
-      ...[...flat.matchAll(PASSIVE)].flatMap((match) => split(match[1])),
-    ]
+    const targets = searchedNames(text, version)
     for (const target of targets) {
       const name = target.replace(/^(?:the|our|its|their)\s+/i, "").trim()
       if (name === "") continue
       const lower = name.toLowerCase()
+      const key = `searched:${lower.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`
+      if (tallies !== undefined) {
+        const provider = Searches.mentioned(name)
+        const backing =
+          provider !== undefined
+            ? (tallies.find((item) => item.provider === provider)?.receipts ?? [])
+            : LIBRARY.test(lower) || LIBRARY.test(target)
+              ? ran(["library.search", "library.grep"])
+              : /^[A-Z]/.test(name)
+                ? []
+                : ran(["library.find", "library.search", "library.grep"])
+        if (backing.length > 0) continue
+        const reached = tallies.map((item) => item.name)
+        findings.push({
+          key,
+          sentence: at1,
+          detail:
+            provider !== undefined
+              ? `the answer says the run searched ${Search.NAME[provider]}, but no receipt shows ${Search.NAME[provider]} answering a search of this run`
+              : /^[A-Z]/.test(name)
+                ? `the answer says the run searched ${name}, but no tool here searches it (library_find searches ${Search.PROVIDERS.map((each) => Search.NAME[each]).join(", ")}; library_search and library_grep the project's library)`
+                : `the answer says the run searched ${name}, but the run has no such search receipt`,
+          close: `name only the searches the run made: ${reached.length === 0 ? "" : `${reached.join(", ")} (library_find), or `}the library (library_search, library_grep)`,
+          rests: [protocolRef, ...searches],
+        })
+        continue
+      }
       const backing = /openalex/i.test(name)
         ? ran(["library.find"])
         : LIBRARY.test(lower) || LIBRARY.test(target)
@@ -625,7 +722,7 @@ function methodFindings(
             : ran(["library.find", "library.search", "library.grep"])
       if (backing.length > 0) continue
       findings.push({
-        key: `searched:${lower.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`,
+        key,
         sentence: at1,
         detail:
           /^[A-Z]/.test(name) && !/openalex/i.test(name)
@@ -658,7 +755,7 @@ function methodFindings(
       })
     }
   })
-  // Version 7: a sentence resting on a source that screening excluded, or left unsure, cites what the protocol's
+  // Version 8: a sentence resting on a source that screening excluded, or left unsure, cites what the protocol's
   // criteria did not admit. The judgment is the program's record, so the finding names it.
   if (decided)
     input.sentences.forEach((_, index) => {
@@ -696,6 +793,18 @@ export function counts(text: string, claim: ResearchRecord.Revision<"claim"> | u
  */
 function spaced(text: string) {
   return text.replace(/\s+/g, (run) => (/[\n\r\u2028\u2029]/.test(run) ? "\n" : " "))
+}
+
+/**
+ * Version 7 on: split at a comma, "and", "or", "as well as", "&" or the Oxford comma (", and"), drop a leading
+ * "both" or "either", so "both PubMed and Scopus" is two names, and a trailing note in brackets ("Embase (via Ovid)").
+ */
+function splitList(list: string) {
+  return list
+    .replace(/\s+/g, " ")
+    .split(/ ?, ?(?:(?:and|or) )?| (?:and|or|as well as|&) /)
+    .map((item) => item.replace(/^(?:both|either) /i, "").replace(/ ?\([^()]*\)$/, ""))
+    .filter((item) => item.trim() !== "")
 }
 
 function split(list: string) {
