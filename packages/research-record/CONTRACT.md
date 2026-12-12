@@ -167,7 +167,7 @@ A test walks every vector body and fails on a digest that is neither listed nor 
 
 ### Effective citation
 
-A source's citation fields come from its program revision, overridden by attested researcher `metadata` decisions, then by agent `metadata` judgments where neither has the field. Within one voice the latest commit wins. A field from a judgment carries the `agent-metadata` flag.
+A source's citation fields come from its program revision, overridden by attested researcher `metadata` decisions, then by agent `metadata` judgments where neither has the field. Within one voice the latest commit wins. Two agent judgments on the same field of one source in the same commit are ordered by revision id, and the greater wins, so every reader of the same revisions and sequences reads the same field; a researcher decision cannot tie, because its object id is derived from the source and field and one object has at most one revision in a commit. A field from a judgment carries the `agent-metadata` flag.
 
 ### Standing rulings
 
