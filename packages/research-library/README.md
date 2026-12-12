@@ -94,13 +94,13 @@ answer and each record's result, and the thresholds (`Title.RULES`).
 
 Measured with `bench/title-eval.ts` and `bench/title-search-eval.ts` (Dec 2026):
 
-| Set                                                                                 | Title right | Partial | Wrong | None |
-| ----------------------------------------------------------------------------------- | ----------- | ------- | ----- | ---- |
-| C3 corpus, 41 PDFs with known titles (rules tuned here, and on 24 other arXiv PDFs) | 25          | 2       | 1     | 13   |
-| 24 arXiv PDFs, untouched while tuning                                               | 24          | 0       | 0     | 0    |
-| The same 24, layout only (metadata ignored)                                         | 16          | 4       | 3     | 1    |
+| Set                                                                                   | Title right | Partial | Wrong | None |
+| ------------------------------------------------------------------------------------- | ----------- | ------- | ----- | ---- |
+| Test corpus, 41 PDFs with known titles (rules tuned here, and on 24 other arXiv PDFs) | 25          | 2       | 1     | 13   |
+| 24 arXiv PDFs, untouched while tuning                                                 | 24          | 0       | 0     | 0    |
+| The same 24, layout only (metadata ignored)                                           | 16          | 4       | 3     | 1    |
 
-On the C3 PDFs with known DOIs (40), the search found the right DOI for 16 and a wrong one for none. Known limits: a
+On the corpus PDFs with known DOIs (40), the search found the right DOI for 16 and a wrong one for none. Known limits: a
 bilingual paper's first title may be the one not registered; the layout rule can run a title into an author line set
 in the same large type; a TeX ligature or split glyph survives into the title (#158); OCR'd scans and cover sheets in
 body type (NBER's, a repository's) get no title.
@@ -159,7 +159,7 @@ not looked up yet, so the venue flag is always unknown unless a list is configur
 ### Authority rating (`rating.ts`, #59 part 2)
 
 `Rating.rate(card, rubric, venues?)` turns a card into a grade (A to D, or unknown) with written reasons, by rubric v1:
-the #59 draft as Michael adopted it on 2026-12-07 (social-science defaults). Gates: retracted, or the ISSN on a
+the #59 draft as adopted (social-science defaults). Gates: retracted, or the ISSN on a
 configured venue list, fails; no author or issuing body leaves it unknown, never failed. A grade is given only on a
 positive reading of the card: A for a peer-reviewed journal article (DOAJ, or presumed for a core journal) without an
 expression of concern, or a preprint later published in a core journal; B for a preprint with a listed institution or
@@ -169,7 +169,7 @@ A book, a conference paper, or a journal whose review is not on record is unknow
 accuracy (a correction), currency (a published version or newer version), reception (high from the 90th percentile, low
 under the 25th, too new under two years) and contest (Crossref comments and replies). Author pillars: affiliation is met
 by any institution the work lists for the author (a company included); peer review is met when the work is grade A;
-community respect is unknown until author records are looked up. `useOf` applies Michael's precedence: grade A stands
+community respect is unknown until author records are looked up. `useOf` applies this precedence: grade A stands
 whatever its authors; a declined author makes a B to D work an object of study only.
 
 The rubric is pinned like a skill (`Rating.source()`: `SKILL.md` and `rubric.json`), not given to agents. The research
@@ -223,8 +223,7 @@ most 5), and bodies are capped at 50 MiB.
 Known limits: reading order follows the PDF's content stream, which is wrong for some two-column layouts and tables;
 sentence splitting leaves abbreviations for later; and quote boxes are whole lines.
 
-PDF extraction is measured against the C3 corpus in studio-berry/research-assistant
-(`planning/checks/c3-pdf-extraction`). The pass limit is 2% damaged sentences; run 3 measured 0.45% on held-out files. OCR
+PDF extraction is measured against a 48-PDF test corpus kept outside this repository. The pass limit is 2% damaged sentences; run 3 measured 0.45% on held-out files. OCR
 was measured on the corpus scans with their text layers ignored (`forceOcr`): 1.95% of held-out sentences damaged
 (1.22% on journal articles, where the scans' own OCR layers score 1.41%; 3.14% on government bulletins, mostly tables),
 at about 2 s a page on one core.
